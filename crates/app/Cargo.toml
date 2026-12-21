@@ -28,6 +28,7 @@ features = [
     "BlobPropertyBag",
     "Url",
     "HtmlInputElement",
+    "HtmlImageElement",
     "HtmlAnchorElement",
     "HtmlSelectElement",
     "HtmlElement",

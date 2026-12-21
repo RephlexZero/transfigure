@@ -5,7 +5,6 @@ use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::JsFuture;
 use web_sys::js_sys;
 
-use super::Shape;
 use super::hero::{Header, Hero};
 use super::queue::Queue;
 use super::viewer::Viewer;
@@ -159,8 +158,8 @@ pub fn ConverterSection(children: Children) -> impl IntoView {
 
         <Show when=move || dragging.get()>
             <div class="drag-overlay">
-                <Shape ext="jpg" class="shape-accent"/>
-                <p>"Let go to add your files"</p>
+                <p class="giant" aria-hidden="true">".drop"</p>
+                <p>"Let go to add your files. They stay on this device."</p>
             </div>
         </Show>
 

@@ -55,6 +55,31 @@ pub fn Icon(icon: Ic, #[prop(default = "icon")] class: &'static str) -> impl Int
     }
 }
 
+/// The Transfigure mark: an alchemical triangle inside a circle, the circle
+/// in source ink and the triangle in result ink, overprinted slightly off
+/// register.
+#[component]
+pub fn Logo() -> impl IntoView {
+    view! {
+        <svg class="logo" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+            <circle
+                cx="11.4"
+                cy="12.6"
+                r="10"
+                stroke-width="1.8"
+                class="logo-src"
+            />
+            <path
+                d="M12 5.5 18 16.5H6Z"
+                stroke-width="1.4"
+                stroke-linejoin="round"
+                class="logo-res"
+            />
+            <path d="M9 13h6" stroke-width="1.6" class="logo-ink"/>
+        </svg>
+    }
+}
+
 #[component]
 pub fn GithubMark(#[prop(default = "icon")] class: &'static str) -> impl IntoView {
     view! {

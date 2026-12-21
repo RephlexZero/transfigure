@@ -1,11 +1,10 @@
 use leptos::prelude::*;
 
-use super::Shape;
 use super::converter::Picker;
 use super::icons::{Ic, Icon};
 use crate::state::{ARCHIVE_FORMATS, Batch, EDGE_SIZES};
 use crate::types::{FileView, Phase};
-use crate::utils::{format_size, format_size_delta, make_output_name};
+use crate::utils::{ext_label, format_size, format_size_delta, make_output_name};
 
 fn plural(n: usize, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
@@ -110,7 +109,7 @@ fn SetAll() -> impl IntoView {
                                 value=fmt
                                 prop:selected=move || batch.uniform_target.get().as_deref() == Some(fmt)
                             >
-                                {fmt.to_uppercase()}
+                                {ext_label(fmt)}
                             </option>
                         })
                         .collect::<Vec<_>>()
@@ -205,7 +204,7 @@ fn Row(id: usize) -> impl IntoView {
         Some(Phase::Failed(_)) => "Didn’t convert".to_string(),
         _ => format_size(size),
     };
-    let shape = {
+    let current_ext = {
         let ext = ext.clone();
         Signal::derive(move || match target.get() {
             Some(t) if busy.get() || is_done.get() => t,
@@ -227,12 +226,9 @@ fn Row(id: usize) -> impl IntoView {
             aria-current=move || (batch.shown_id() == Some(id)).then_some("true")
         >
             <button type="button" class="row-file" title=name.clone() on:click=move |_| batch.focus(id)>
-                <Shape
-                    ext=shape
-                    class=Signal::derive(move || {
-                        if busy.get() || is_done.get() { "shape-accent" } else { "shape-ink" }.to_string()
-                    })
-                />
+                <span class="row-ext" class:is-result=move || busy.get() || is_done.get()>
+                    {move || current_ext.with(|e| ext_label(e))}
+                </span>
                 <span class="row-text">
                     <span class="row-name">{name.clone()}</span>
                     <span class="row-meta">{meta}</span>
@@ -248,7 +244,7 @@ fn Row(id: usize) -> impl IntoView {
                     .into_iter()
                     .map(|fmt| view! {
                         <option value=fmt prop:selected=move || target.get().as_deref() == Some(fmt)>
-                            {fmt.to_uppercase()}
+                            {ext_label(fmt)}
                         </option>
                     })
                     .collect::<Vec<_>>()}

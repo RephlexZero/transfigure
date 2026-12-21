@@ -1,9 +1,9 @@
 use leptos::prelude::*;
 
-use super::Shape;
 use super::converter::Picker;
-use super::icons::GithubMark;
+use super::icons::{GithubMark, Logo};
 use crate::state::Batch;
+use crate::utils::ext_label;
 
 struct Family {
     name: &'static str,
@@ -51,7 +51,7 @@ fn output_label(fmt: &str) -> String {
     if fmt == "bin" {
         "Original file".into()
     } else {
-        fmt.to_uppercase()
+        ext_label(fmt)
     }
 }
 
@@ -89,8 +89,7 @@ pub fn FormatFinder() -> impl IntoView {
                                                     aria-pressed=move || (from.get() == ext).to_string()
                                                     on:click=move |_| from.set(ext)
                                                 >
-                                                    <Shape ext=ext/>
-                                                    {ext.to_uppercase()}
+                                                    {ext}
                                                 </button>
                                             })
                                             .collect::<Vec<_>>()}
@@ -100,8 +99,10 @@ pub fn FormatFinder() -> impl IntoView {
                             .collect::<Vec<_>>()}
                     </div>
                     <div class="becomes" aria-live="polite">
-                        <Shape ext=Signal::derive(move || from.get().to_string()) class="shape-ink big"/>
-                        <h3>{move || format!("{} can become", from.get().to_uppercase())}</h3>
+                        <h3>
+                            <span class="giant in">{move || ext_label(from.get())}</span>
+                            " can become"
+                        </h3>
                         <div class="chips">
                             {move || {
                                 let ext = from.get();
@@ -111,13 +112,12 @@ pub fn FormatFinder() -> impl IntoView {
                                         <button
                                             type="button"
                                             class="chip"
-                                            title=format!("Choose {} files to convert", ext.to_uppercase())
+                                            title=format!("Choose {} files to convert", ext_label(ext))
                                             on:click=move |_| {
                                                 batch.prefer(ext, to);
                                                 picker.open_for(ext);
                                             }
                                         >
-                                            <Shape ext=to/>
                                             {output_label(to)}
                                         </button>
                                     })
@@ -158,8 +158,8 @@ pub fn Privacy() -> impl IntoView {
                     </svg>
                     <div class="lid">
                         <div class="screen">
-                            <figure><Shape ext="heic" class="shape-ink"/><figcaption>"heic"</figcaption></figure>
-                            <figure class="is-result"><Shape ext="pdf" class="shape-accent"/><figcaption>"pdf"</figcaption></figure>
+                            <span class="giant in">".heic"</span>
+                            <span class="giant out">".pdf"</span>
                         </div>
                     </div>
                     <div class="deck"></div>
@@ -239,7 +239,8 @@ pub fn Footer() -> impl IntoView {
                     </div>
                 </div>
                 <p class="small">
-                    "Transfigure, AGPL-3.0. "
+                    <Logo/>
+                    "Transfigure, AGPL-3.0"
                     <a href="https://github.com/RephlexZero/transfigure" target="_blank" rel="noopener noreferrer">
                         "Source code"
                     </a>

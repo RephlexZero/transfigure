@@ -7,7 +7,6 @@ mod viewer;
 
 use leptos::prelude::*;
 
-use crate::shapes::polygon;
 use crate::state::Batch;
 use converter::ConverterSection;
 use info::{Faq, Footer, FormatFinder, Privacy};
@@ -23,20 +22,5 @@ pub fn App() -> impl IntoView {
             <Faq/>
             <Footer/>
         </ConverterSection>
-    }
-}
-
-/// A format's outline as a solid shape. Changing the format morphs it.
-#[component]
-pub fn Shape(
-    #[prop(into)] ext: Signal<String>,
-    #[prop(optional, into)] class: Signal<String>,
-) -> impl IntoView {
-    view! {
-        <span
-            class=move || format!("shape {}", class.get())
-            style=move || format!("clip-path:{}", ext.with(|e| polygon(e)))
-            aria-hidden="true"
-        ></span>
     }
 }

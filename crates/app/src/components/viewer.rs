@@ -1,6 +1,8 @@
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use leptos::prelude::*;
 
-use super::Shape;
 use super::icons::{Ic, Icon};
 use crate::state::Batch;
 use crate::types::Phase;
@@ -30,7 +32,6 @@ struct Scene {
 #[derive(Clone, Copy)]
 struct Turning {
     ext: Signal<String>,
-    class: Signal<String>,
     result: Memo<bool>,
     busy: Memo<bool>,
 }
@@ -57,14 +58,6 @@ impl Turning {
         });
         Self {
             ext,
-            class: Signal::derive(move || {
-                if result.get() {
-                    "shape-accent"
-                } else {
-                    "shape-ink"
-                }
-                .to_string()
-            }),
             result,
             busy: phase_is(|p| *p == Phase::Converting),
         }
@@ -185,12 +178,14 @@ fn render_scene(
     let Some(url) = object_url(&bytes, mime) else {
         return view! { <Emblem turning=turning/> }.into_any();
     };
-    {
-        let url = url.clone();
-        on_cleanup(move || {
+    let gone = Arc::new(AtomicBool::new(false));
+    on_cleanup({
+        let (url, gone) = (url.clone(), gone.clone());
+        move || {
+            gone.store(true, Ordering::Relaxed);
             let _ = web_sys::Url::revoke_object_url(&url);
-        });
-    }
+        }
+    });
     if s.kind == PreviewKind::Audio {
         return view! {
             <Emblem turning=turning/>
@@ -198,24 +193,32 @@ fn render_scene(
         }
         .into_any();
     }
+    // Asked for as a promise rather than an `error` event, which can arrive
+    // after the picture and its handler have been replaced.
+    if let Ok(probe) = web_sys::HtmlImageElement::new() {
+        probe.set_src(&url);
+        let decoded = probe.decode();
+        let s = s.clone();
+        wasm_bindgen_futures::spawn_local(async move {
+            let ok = wasm_bindgen_futures::JsFuture::from(decoded).await.is_ok();
+            if !ok && !gone.load(Ordering::Relaxed) {
+                let _ = undrawable.try_set(Some(s));
+            }
+        });
+    }
     let alt = if s.result {
         "Converted image"
     } else {
         "Original image"
     };
-    view! { <img src=url alt=alt on:error=move |_| undrawable.set(Some(s.clone()))/> }.into_any()
+    view! { <img src=url alt=alt/> }.into_any()
 }
 
-/// The file's format as its shape, for anything without a picture. It turns
-/// into the target's shape as the file converts.
+/// The file's format set large, for anything without a picture. It becomes
+/// the target, in the result colour, as the file converts.
 #[component]
 fn Emblem(turning: Turning) -> impl IntoView {
-    let Turning {
-        ext,
-        class,
-        result,
-        busy,
-    } = turning;
+    let Turning { ext, result, busy } = turning;
     view! {
         <div
             class="emblem"
@@ -223,10 +226,7 @@ fn Emblem(turning: Turning) -> impl IntoView {
             class:is-result=move || result.get()
             aria-hidden="true"
         >
-            <Shape ext=ext class=class/>
-            <span class="morph-label">
-                {move || ext.with(|e| if e.is_empty() { "?".to_string() } else { e.to_lowercase() })}
-            </span>
+            <span class="giant">{move || ext.with(|e| ext_label(e))}</span>
         </div>
     }
 }
@@ -262,12 +262,12 @@ fn Outcome() -> impl IntoView {
                 view! {
                     <div class="sizes">
                         <div class="size-row">
-                            <span>{ext.to_uppercase()}</span>
+                            <span>{ext_label(&ext)}</span>
                             <span class="bar"><i class="was" style=width(size)></i></span>
                             <span>{format_size(size)}</span>
                         </div>
                         <div class="size-row">
-                            <span>{target.to_uppercase()}</span>
+                            <span>{ext_label(&target)}</span>
                             <span class="bar"><i class="now" style=width(out_size)></i></span>
                             <span>{format_size(out_size)}</span>
                         </div>
@@ -373,8 +373,7 @@ fn Targets() -> impl IntoView {
                                     prop:disabled=move || batch.converting.get()
                                     on:click=move |_| batch.set_target(id, fmt.to_string())
                                 >
-                                    <Shape ext=fmt/>
-                                    {fmt.to_uppercase()}
+                                    {ext_label(fmt)}
                                 </button>
                             })
                             .collect::<Vec<_>>()}

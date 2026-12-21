@@ -2,17 +2,17 @@ use std::time::Duration;
 
 use leptos::prelude::*;
 
-use super::Shape;
 use super::converter::Picker;
-use super::icons::{GithubMark, Ic, Icon};
+use super::icons::{GithubMark, Ic, Icon, Logo};
 use crate::state::Batch;
+use crate::utils::ext_label;
 
 #[component]
 pub fn Header() -> impl IntoView {
     view! {
         <header class="site-head wrap">
             <a href="/" class="brand" aria-label="Transfigure home">
-                <span class="mark" aria-hidden="true"></span>
+                <Logo/>
                 "Transfigure"
             </a>
             <nav aria-label="Main">
@@ -34,9 +34,13 @@ pub fn Header() -> impl IntoView {
     }
 }
 
-/// What the big shape cycles through: each input turns into its output.
-const DEMO: [&str; 10] = [
-    "heic", "jpg", "m4a", "mp3", "docx", "pdf", "xlsx", "csv", "json", "yaml",
+/// Conversions the big type cycles through.
+const DEMO: [(&str, &str); 5] = [
+    ("heic", "jpg"),
+    ("m4a", "mp3"),
+    ("docx", "pdf"),
+    ("xlsx", "csv"),
+    ("json", "yaml"),
 ];
 
 /// One-click routes to the most wanted conversions.
@@ -77,12 +81,12 @@ pub fn Hero() -> impl IntoView {
                 step.update(|s| *s = (*s + 1) % DEMO.len());
             }
         },
-        Duration::from_millis(1700),
+        Duration::from_millis(3200),
     ) {
         on_cleanup(move || timer.clear());
     }
-    let current = move || DEMO[step.get()];
-    let is_result = move || step.get() % 2 == 1;
+    // Two copies of one animation, swapped each step so it plays again.
+    let odd = move || step.get() % 2 == 1;
 
     let try_samples = move |_| {
         batch.add(vec![
@@ -94,63 +98,65 @@ pub fn Hero() -> impl IntoView {
 
     view! {
         <div class="hero">
-            <div class="hero-text">
-                <h1>"Convert files without an upload"</h1>
-                <p class="lede">
-                    "Photos, audio, documents, spreadsheets and data. The converting happens "
-                    "in this tab, on your own device."
-                </p>
-                <div class="hero-actions">
-                    <button type="button" class="btn btn-main" on:click=move |_| picker.open()>
-                        "Choose files"
-                    </button>
-                    <button type="button" class="btn btn-line" on:click=try_samples>
-                        "Try with samples"
-                    </button>
-                </div>
-                <p class="hint">"You can also paste, or drop files and folders anywhere on the page."</p>
-                <div class="popular" role="group" aria-label="Popular conversions">
-                    {POPULAR
-                        .iter()
-                        .map(|&(from, to)| view! {
-                            <button
-                                type="button"
-                                on:click=move |_| {
-                                    batch.prefer(from, to);
-                                    picker.open_for(from);
-                                }
-                            >
-                                {format!("{} to {}", from.to_uppercase(), to.to_uppercase())}
-                            </button>
-                        })
-                        .collect::<Vec<_>>()}
-                </div>
-            </div>
-
-            <div class="hero-art">
+            <div class="press">
                 <button
                     type="button"
-                    class="morph"
-                    class:is-result=is_result
+                    class="giant pair"
+                    class:odd=odd
                     aria-label="Choose files to convert"
                     on:click=move |_| picker.open()
                 >
-                    <Shape
-                        ext=Signal::derive(move || current().to_string())
-                        class=Signal::derive(move || {
-                            if is_result() { "shape-accent" } else { "shape-ink" }.to_string()
-                        })
-                    />
-                    <span class="morph-label" aria-hidden="true">{current}</span>
+                    <span class="in">{move || ext_label(DEMO[step.get()].0)}</span>
+                    <Icon icon=Ic::ArrowRight class="pair-arrow"/>
+                    <span class="out">{move || ext_label(DEMO[step.get()].1)}</span>
                 </button>
                 <button
                     type="button"
-                    class="pause"
+                    class="icon-btn pause"
                     aria-label=move || if playing.get() { "Pause animation" } else { "Play animation" }
                     on:click=move |_| playing.update(|p| *p = !*p)
                 >
                     {move || view! { <Icon icon=if playing.get() { Ic::Pause } else { Ic::Play }/> }}
                 </button>
+            </div>
+            <div class="hero-text">
+                <div>
+                    <h1>"Convert files without an upload"</h1>
+                    <p class="lede">
+                        "Images, audio, documents, spreadsheets and data. The converting happens "
+                        "in this tab, on your own device."
+                    </p>
+                </div>
+                <div>
+                    <div class="hero-actions">
+                        <button type="button" class="btn btn-main" on:click=move |_| picker.open()>
+                            "Choose files"
+                        </button>
+                        <button type="button" class="btn btn-line" on:click=try_samples>
+                            "Try with samples"
+                        </button>
+                    </div>
+                    <p class="hint">"Or paste, or drop files and folders anywhere on the page."</p>
+                </div>
+            </div>
+            <div class="popular" role="group" aria-label="Popular conversions">
+                {POPULAR
+                    .iter()
+                    .map(|&(from, to)| view! {
+                        <button
+                            type="button"
+                            aria-label=format!("Convert {from} to {to}")
+                            on:click=move |_| {
+                                batch.prefer(from, to);
+                                picker.open_for(from);
+                            }
+                        >
+                            <span class="in">{ext_label(from)}</span>
+                            " → "
+                            <span class="out">{ext_label(to)}</span>
+                        </button>
+                    })
+                    .collect::<Vec<_>>()}
             </div>
         </div>
     }
