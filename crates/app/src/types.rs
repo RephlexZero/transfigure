@@ -91,8 +91,4 @@ impl FileView {
             phase: Phase::from(&f.status),
         }
     }
-
-    pub fn is_busy(&self) -> bool {
-        self.phase == Phase::Converting
-    }
 }

@@ -34,7 +34,9 @@ features = [
     "Document",
     "Element",
     "Navigator",
-    "KeyboardEvent",
+    "MediaQueryList",
+    "Storage",
+    "Clipboard",
     "ClipboardEvent",
     "console",
 ]

@@ -5,8 +5,11 @@ use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::JsFuture;
 use web_sys::js_sys;
 
+use super::Shape;
+use super::hero::{Header, Hero};
 use super::queue::Queue;
-use super::specimen::Specimen;
+use super::viewer::Viewer;
+use crate::engine;
 use crate::state::Batch;
 
 /// Opens the hidden file input. Shared through context so any "choose
@@ -21,41 +24,56 @@ impl Picker {
             el.click();
         }
     }
+
+    /// Open the file dialog showing only `from` files.
+    pub fn open_for(&self, from: &str) {
+        if let Some(input) = self.0.get_untracked() {
+            let el: &web_sys::HtmlInputElement = &input;
+            let accept: Vec<String> = converter::ALL_INPUT_FORMATS
+                .iter()
+                .filter(|e| converter::canonical(e) == from)
+                .map(|e| format!(".{e}"))
+                .collect();
+            el.set_accept(&accept.join(","));
+            el.click();
+            el.set_accept(&accept_all());
+        }
+    }
 }
 
-/// Read every file in a `FileList` and hand them over together once all
-/// have loaded, in the order given (reads finish in any order), so a dropped
-/// batch lands in one update.
-fn read_files(file_list: web_sys::FileList, batch: Batch) {
-    let count = file_list.length();
-    if count == 0 {
-        return;
-    }
-    let collected = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
-    let remaining = std::rc::Rc::new(std::cell::Cell::new(count));
+fn accept_all() -> String {
+    converter::ALL_INPUT_FORMATS
+        .iter()
+        .map(|ext| format!(".{ext}"))
+        .collect::<Vec<_>>()
+        .join(",")
+}
 
-    for i in 0..count {
-        let Some(file) = file_list.get(i) else {
-            remaining.set(remaining.get() - 1);
-            continue;
-        };
-        let collected = collected.clone();
-        let remaining = remaining.clone();
-        wasm_bindgen_futures::spawn_local(async move {
-            let name = file.name();
-            if let Ok(buf) = JsFuture::from(file.array_buffer()).await {
-                let array = js_sys::Uint8Array::new(&buf);
-                collected.borrow_mut().push((i, name, array.to_vec()));
-            }
-            let left = remaining.get() - 1;
-            remaining.set(left);
-            if left == 0 {
-                let mut items: Vec<_> = collected.borrow_mut().drain(..).collect();
-                items.sort_by_key(|(i, _, _)| *i);
-                batch.add(items.into_iter().map(|(_, n, b)| (n, b)).collect());
-            }
-        });
+/// Read files and queue them together once all have loaded, in the order
+/// given, so a dropped batch lands in one update.
+async fn read_files(files: Vec<web_sys::File>, batch: Batch) {
+    let mut loaded = Vec::new();
+    let mut unreadable = 0;
+    for file in files {
+        match JsFuture::from(file.array_buffer()).await {
+            Ok(buf) => loaded.push((file.name(), js_sys::Uint8Array::new(&buf).to_vec())),
+            Err(_) => unreadable += 1,
+        }
     }
+    batch.notice.set((unreadable > 0).then(|| {
+        format!(
+            "{unreadable} of the files couldn’t be opened. Check they still exist and try again."
+        )
+    }));
+    batch.add(loaded);
+}
+
+fn list_files(list: &web_sys::FileList) -> Vec<web_sys::File> {
+    (0..list.length()).filter_map(|i| list.get(i)).collect()
+}
+
+fn read_list(list: web_sys::FileList, batch: Batch) {
+    wasm_bindgen_futures::spawn_local(read_files(list_files(&list), batch));
 }
 
 fn drag_has_files(ev: &web_sys::DragEvent) -> bool {
@@ -63,10 +81,11 @@ fn drag_has_files(ev: &web_sys::DragEvent) -> bool {
         .is_some_and(|dt| dt.types().includes(&"Files".into(), 0))
 }
 
-/// The tool: the specimen of the current file beside the queue, plus the
-/// page-wide drop target and paste handling.
+/// The tool: an invitation while there are no files, then the list beside
+/// the viewer. Also owns the page-wide drop target and paste handling, and
+/// the rest of the page as children so its controls can open the picker.
 #[component]
-pub fn ConverterSection() -> impl IntoView {
+pub fn ConverterSection(children: Children) -> impl IntoView {
     let batch = expect_context::<Batch>();
     let input_ref = NodeRef::<html::Input>::new();
     provide_context(Picker(input_ref));
@@ -75,7 +94,8 @@ pub fn ConverterSection() -> impl IntoView {
         if let Some(input) = input_ref.get_untracked() {
             let el: &web_sys::HtmlInputElement = &input;
             if let Some(list) = el.files() {
-                read_files(list, batch);
+                let files = list_files(&list);
+                wasm_bindgen_futures::spawn_local(read_files(files, batch));
             }
             el.set_value("");
         }
@@ -104,11 +124,13 @@ pub fn ConverterSection() -> impl IntoView {
     });
     let _ = window_event_listener(ev::drop, move |ev| {
         drag_depth.set(0);
-        if let Some(list) = ev.data_transfer().and_then(|dt| dt.files())
-            && list.length() > 0
+        if drag_has_files(&ev)
+            && let Some(transfer) = ev.data_transfer()
         {
             ev.prevent_default();
-            read_files(list, batch);
+            wasm_bindgen_futures::spawn_local(async move {
+                read_files(engine::dropped(&transfer).await, batch).await;
+            });
         }
     });
     let _ = window_event_listener_untyped("paste", move |ev| {
@@ -117,63 +139,50 @@ pub fn ConverterSection() -> impl IntoView {
             && list.length() > 0
         {
             ev.prevent_default();
-            read_files(list, batch);
+            read_list(list, batch);
         }
     });
 
-    let accept: String = converter::ALL_INPUT_FORMATS
-        .iter()
-        .map(|ext| format!(".{ext}"))
-        .collect::<Vec<_>>()
-        .join(",");
+    let empty = Memo::new(move |_| batch.is_empty());
 
     view! {
         <input
             node_ref=input_ref
             type="file"
             multiple=true
-            accept=accept
+            accept=accept_all()
             class="hidden"
             tabindex="-1"
             aria-hidden="true"
             on:change=on_input_change
         />
 
-        <DragOverlay dragging=dragging/>
+        <Show when=move || dragging.get()>
+            <div class="drag-overlay">
+                <Shape ext="jpg" class="shape-accent"/>
+                <p>"Let go to add your files"</p>
+            </div>
+        </Show>
 
-        <div
-            id="converter"
-            class="grid lg:grid-cols-[minmax(0,1fr)_minmax(22rem,27rem)] border-b border-ink scroll-mt-6"
-        >
-            <Specimen/>
-            <Queue/>
+        <div class="field">
+            <Header/>
+            <main id="converter" class="wrap">
+                <Show when=move || empty.get() fallback=|| view! { <Workbench/> }>
+                    <Hero/>
+                </Show>
+            </main>
         </div>
+        {children()}
     }
 }
 
-/// Shown over the whole page while files are dragged in. The word lands in
-/// both inks, the result ink settling just off register over the source.
 #[component]
-fn DragOverlay(dragging: Memo<bool>) -> impl IntoView {
+fn Workbench() -> impl IntoView {
     view! {
-        <Show when=move || dragging.get()>
-            <div class="fixed inset-0 z-50 p-3 sm:p-6 bg-paper/95 animate-fade-in pointer-events-none">
-                <div class="size-full rounded border-2 border-dashed border-ink halftone-soft flex flex-col items-center justify-center gap-5 px-6 text-center">
-                    <p
-                        class="isolate grid font-extrabold leading-none tracking-[-0.05em] text-[clamp(5rem,16vw,14rem)]"
-                        aria-hidden="true"
-                    >
-                        <span class="col-start-1 row-start-1 text-src mix-blend-multiply dark:mix-blend-screen">".drop"</span>
-                        <span class="col-start-1 row-start-1 text-res mix-blend-multiply dark:mix-blend-screen animate-misregister">
-                            ".drop"
-                        </span>
-                    </p>
-                    <p class="bg-paper px-3 py-1.5 rounded">
-                        <span class="block text-xl font-bold tracking-[-0.02em]">"Release to add files"</span>
-                        <span class="block label mt-1">"they stay on this device"</span>
-                    </p>
-                </div>
-            </div>
-        </Show>
+        <h1 class="sr-only">"Transfigure: convert files on your own device"</h1>
+        <div class="bench">
+            <Queue/>
+            <Viewer/>
+        </div>
     }
 }

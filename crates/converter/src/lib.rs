@@ -28,6 +28,9 @@ pub struct ConvertConfig {
     pub to: String,
     #[serde(default)]
     pub quality: Option<u8>,
+    /// Scale images down so their longest side is at most this many pixels.
+    #[serde(default)]
+    pub max_edge: Option<u32>,
 }
 
 /// Map extension aliases onto one name per format.
@@ -103,7 +106,7 @@ pub fn convert(input: &[u8], config_json: &str) -> Result<Vec<u8>, String> {
 
     match (kind(from), kind(to)) {
         (Some(Kind::Image), _) if IMAGE_OUT.contains(&to) => {
-            image_conv::convert_image(input, from, to, config.quality)
+            image_conv::convert_image(input, from, to, config.quality, config.max_edge)
         }
         (Some(Kind::Audio), Some(Kind::Audio)) if AUDIO_OUT.contains(&to) => {
             audio::convert(input, from, to, config.quality)
@@ -314,6 +317,63 @@ mod tests {
         let result = convert(b"data", r#"{"from":"png","to":"html"}"#);
         assert!(result.is_err());
         assert!(result.unwrap_err().contains("Unsupported conversion"));
+    }
+
+    // ── convert: resizing ───────────────────────────
+
+    fn png(w: u32, h: u32, px: [u8; 4]) -> Vec<u8> {
+        let mut out = std::io::Cursor::new(Vec::new());
+        image::RgbaImage::from_pixel(w, h, image::Rgba(px))
+            .write_to(&mut out, image::ImageFormat::Png)
+            .unwrap();
+        out.into_inner()
+    }
+
+    #[test]
+    fn max_edge_shrinks_keeping_proportions() {
+        let out = convert(
+            &png(400, 200, [10, 20, 30, 255]),
+            r#"{"from":"png","to":"bmp","max_edge":100}"#,
+        )
+        .unwrap();
+        let img = image::load_from_memory(&out).unwrap();
+        assert_eq!((img.width(), img.height()), (100, 50));
+    }
+
+    #[test]
+    fn max_edge_never_enlarges() {
+        let out = convert(
+            &png(40, 20, [10, 20, 30, 255]),
+            r#"{"from":"png","to":"bmp","max_edge":100}"#,
+        )
+        .unwrap();
+        assert_eq!(image::load_from_memory(&out).unwrap().width(), 40);
+    }
+
+    #[test]
+    fn max_edge_keeps_translucent_colour() {
+        let out = convert(
+            &png(400, 400, [200, 100, 50, 128]),
+            r#"{"from":"png","to":"webp","max_edge":64}"#,
+        )
+        .unwrap();
+        let img = image::load_from_memory(&out).unwrap().to_rgba8();
+        let p = img.get_pixel(32, 32);
+        for (got, want) in p.0.iter().zip([200u8, 100, 50, 128]) {
+            assert!(got.abs_diff(want) <= 2, "{p:?}");
+        }
+    }
+
+    #[test]
+    fn max_edge_applies_to_jpeg_in_pdf() {
+        let jpg = convert(
+            &png(800, 800, [200, 100, 50, 255]),
+            r#"{"from":"png","to":"jpg"}"#,
+        )
+        .unwrap();
+        let pdf = convert(&jpg, r#"{"from":"jpg","to":"pdf","max_edge":64}"#).unwrap();
+        // The original JPEG must not be embedded untouched.
+        assert!(!pdf.windows(jpg.len().min(64)).any(|w| w == &jpg[..64]));
     }
 
     // ── convert: markdown ───────────────────────────
