@@ -11,17 +11,24 @@ pub fn format_size(bytes: usize) -> String {
     }
 }
 
-/// Relative size change between input and output, e.g. "-42%" or "+8%".
-/// Returns None when the change rounds to zero or the input is empty.
+/// Size change between input and output in words, e.g. "42% smaller" or
+/// "3.5× the size" once percentages stop being readable. Returns None when the
+/// change rounds to zero or the input is empty.
 pub fn format_size_delta(input: usize, output: usize) -> Option<String> {
     if input == 0 {
         return None;
     }
-    let pct = ((output as f64 - input as f64) / input as f64 * 100.0).round() as i64;
-    match pct {
+    let ratio = output as f64 / input as f64;
+    if ratio >= 10.0 {
+        return Some(format!("{ratio:.0}× the size"));
+    }
+    if ratio >= 2.0 {
+        return Some(format!("{ratio:.1}× the size"));
+    }
+    match ((ratio - 1.0) * 100.0).round() as i64 {
         0 => None,
-        p if p > 0 => Some(format!("+{p}%")),
-        p => Some(format!("{p}%")),
+        p if p > 0 => Some(format!("{p}% larger")),
+        p => Some(format!("{}% smaller", -p)),
     }
 }
 
@@ -47,19 +54,6 @@ pub enum Category {
 }
 
 impl Category {
-    /// Three-letter code for the format grid.
-    pub fn code(self) -> &'static str {
-        match self {
-            Category::Image => "IMG",
-            Category::Audio => "AUD",
-            Category::Document => "DOC",
-            Category::Data => "SHT",
-            Category::Config => "DAT",
-            Category::Encoding => "ENC",
-            Category::Other => "",
-        }
-    }
-
     pub fn name(self) -> &'static str {
         match self {
             Category::Image => "image",
@@ -98,18 +92,6 @@ pub fn ext_label(ext: &str) -> String {
         ".?".to_string()
     } else {
         format!(".{}", ext.to_lowercase())
-    }
-}
-
-/// Shrink factor for the giant extension so long names (`.markdown`)
-/// still fit the column the short ones (`.jpg`) are sized for.
-pub fn ext_scale(label: &str) -> f32 {
-    match label.chars().count() {
-        0..=5 => 1.0,
-        6 => 0.86,
-        7 => 0.74,
-        8 => 0.65,
-        _ => 0.56,
     }
 }
 
@@ -166,6 +148,10 @@ pub fn mime_type_for(ext: &str) -> &'static str {
         "toml" => "application/toml",
         "xml" => "application/xml",
         "xlsx" => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "svg" => "image/svg+xml",
+        "m4a" => "audio/mp4",
+        "aac" => "audio/aac",
+        "ogg" => "audio/ogg",
         "mp3" => "audio/mpeg",
         "flac" => "audio/flac",
         "wav" => "audio/wav",
@@ -234,6 +220,65 @@ pub fn download_blob_raw(data: &[u8], filename: &str, mime: &str) {
     web_sys::Url::revoke_object_url(&url).unwrap();
 }
 
+/// An object URL for previewing bytes; the caller revokes it.
+pub fn object_url(data: &[u8], mime: &str) -> Option<String> {
+    let parts = js_sys::Array::of1(&js_sys::Uint8Array::from(data));
+    let opts = web_sys::BlobPropertyBag::new();
+    opts.set_type(mime);
+    let blob = web_sys::Blob::new_with_u8_array_sequence_and_options(&parts, &opts).ok()?;
+    web_sys::Url::create_object_url_with_blob(&blob).ok()
+}
+
+/// How the browser can show a format in the viewer.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum PreviewKind {
+    Image,
+    Audio,
+    Text,
+    None,
+}
+
+pub fn preview_kind(ext: &str) -> PreviewKind {
+    match converter::canonical(ext) {
+        "png" | "jpg" | "webp" | "avif" | "gif" | "bmp" | "ico" | "svg" => PreviewKind::Image,
+        "mp3" | "wav" | "flac" | "m4a" | "aac" | "ogg" => PreviewKind::Audio,
+        "md" | "html" | "txt" | "csv" | "tsv" | "json" | "yaml" | "toml" | "xml" | "base64" => {
+            PreviewKind::Text
+        }
+        _ => PreviewKind::None,
+    }
+}
+
+/// The start of a text file, cut at a character boundary.
+pub fn text_excerpt(data: &[u8], max: usize) -> String {
+    let mut end = data.len().min(max);
+    while end < data.len() && end > 0 && data[end] & 0xc0 == 0x80 {
+        end -= 1;
+    }
+    let mut text = String::from_utf8_lossy(&data[..end]).into_owned();
+    if end < data.len() {
+        text.push('…');
+    }
+    text
+}
+
+// Choices (never files) remembered between visits. Storage can be blocked,
+// in which case nothing is remembered.
+
+fn storage() -> Option<web_sys::Storage> {
+    web_sys::window()?.local_storage().ok()?
+}
+
+pub fn load_pref(key: &str) -> Option<String> {
+    storage()?.get_item(&format!("transfigure.{key}")).ok()?
+}
+
+pub fn save_pref(key: &str, value: &str) {
+    if let Some(s) = storage() {
+        let _ = s.set_item(&format!("transfigure.{key}"), value);
+    }
+}
+
 /// Yield to the browser's event loop via setTimeout(0) so pending paints run.
 /// A resolved-Promise microtask is NOT enough: the renderer never gets a
 /// chance to repaint between microtasks, which freezes status updates while
@@ -277,12 +322,14 @@ mod tests {
 
     #[test]
     fn size_delta_smaller() {
-        assert_eq!(format_size_delta(1000, 580), Some("-42%".into()));
+        assert_eq!(format_size_delta(1000, 580), Some("42% smaller".into()));
     }
 
     #[test]
     fn size_delta_larger() {
-        assert_eq!(format_size_delta(1000, 1080), Some("+8%".into()));
+        assert_eq!(format_size_delta(1000, 1080), Some("8% larger".into()));
+        assert_eq!(format_size_delta(1000, 3500), Some("3.5× the size".into()));
+        assert_eq!(format_size_delta(788, 39_600), Some("50× the size".into()));
     }
 
     #[test]
@@ -328,24 +375,16 @@ mod tests {
     }
 
     #[test]
-    fn category_codes() {
-        assert_eq!(Category::Image.code(), "IMG");
+    fn category_names() {
         assert_eq!(Category::Config.name(), "data");
     }
 
-    // ── ext_label / ext_scale ───────────────────────
+    // ── ext_label ───────────────────────
 
     #[test]
     fn ext_labels() {
         assert_eq!(ext_label("JPG"), ".jpg");
         assert_eq!(ext_label(""), ".?");
-    }
-
-    #[test]
-    fn ext_scale_shrinks_long_names() {
-        assert_eq!(ext_scale(".jpg"), 1.0);
-        assert_eq!(ext_scale(".heic"), 1.0);
-        assert!(ext_scale(".markdown") < ext_scale(".base64"));
     }
 
     // ── format_counts ───────────────────────────────
@@ -380,6 +419,21 @@ mod tests {
     #[test]
     fn mime_type_unknown() {
         assert_eq!(mime_type_for("xyz"), "application/octet-stream");
+    }
+
+    // ── previews ────────────────────────────────────
+
+    #[test]
+    fn excerpts_never_split_a_character() {
+        assert_eq!(text_excerpt("abc".as_bytes(), 10), "abc");
+        assert_eq!(text_excerpt("aéé".as_bytes(), 4), "aé…");
+    }
+
+    #[test]
+    fn preview_kinds() {
+        assert_eq!(preview_kind("jpeg"), PreviewKind::Image);
+        assert_eq!(preview_kind("tiff"), PreviewKind::None);
+        assert_eq!(preview_kind("yml"), PreviewKind::Text);
     }
 
     // ── make_output_name ────────────────────────────

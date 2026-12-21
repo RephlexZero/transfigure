@@ -13,7 +13,7 @@ Transfigure is a file converter that runs entirely inside the browser as a compi
 
 This is a structural privacy guarantee, not a policy one. There is no server receiving your files. You can verify it yourself in browser DevTools: no upload network requests are made during conversion.
 
-**Works offline.** Once the WASM binary is cached by the browser, the app functions with no internet connection at all.
+**Works offline.** After the first visit a service worker keeps the app itself on the device, so it opens and converts with no connection. Files are never stored.
 
 ---
 
@@ -30,7 +30,7 @@ This is a structural privacy guarantee, not a policy one. There is no server rec
 
 Documents go through one shared model (headings, emphasis, links, lists, quotes, code, tables), so every document input converts to every document output. JPEG and HEIC photos are rotated according to their EXIF orientation. Lossless audio keeps its bit depth; the quality slider sets JPG/AVIF quality and MP3 bitrate.
 
-Batch conversion is supported — drop multiple files at once and convert them all in a single click. Converted files can be downloaded individually or packaged as a ZIP, tar.gz, tar.xz or 7z archive (duplicate names get numbered).
+Batch conversion is supported — drop multiple files or whole folders at once and convert them all in a single click. Files convert in parallel in background workers and a run can be cancelled. Images can be scaled down to a longest side, and results are previewed next to the original. Converted files can be downloaded individually or packaged as a ZIP, tar.gz, tar.xz or 7z archive (duplicate names get numbered).
 
 ---
 
@@ -39,7 +39,7 @@ Batch conversion is supported — drop multiple files at once and convert them a
 | Layer      | Technology                                                   |
 |------------|--------------------------------------------------------------|
 | UI         | [Leptos](https://leptos.dev/) (Rust → WASM, CSR)            |
-| Styling    | [Tailwind CSS v3](https://tailwindcss.com/), self-hosted Bricolage Grotesque + JetBrains Mono |
+| Styling    | Plain CSS through [Tailwind CSS v3](https://tailwindcss.com/) (reset only), self-hosted Bricolage Grotesque + JetBrains Mono |
 | Build      | [Trunk](https://trunkrs.dev/)                                |
 | Conversion | Pure Rust compiled to WebAssembly via `wasm-bindgen`         |
 | Images     | [`image`](https://github.com/image-rs/image), [`heic`](https://github.com/imazen/heic) (HEIC), [`resvg`](https://github.com/linebender/resvg) (SVG), [`bcdec_rs`](https://crates.io/crates/bcdec_rs) (DDS) |
@@ -55,9 +55,11 @@ Batch conversion is supported — drop multiple files at once and convert them a
 transfigure/
 ├── crates/
 │   ├── app/                # Leptos frontend (compiled to WASM)
-│   │   ├── src/components/ # UI components (header, converter, specimen, queue, info, icons)
+│   │   ├── src/components/ # UI components (hero, converter, queue, viewer, info, icons)
 │   │   ├── fonts/          # Self-hosted variable fonts (OFL)
 │   │   ├── src/state.rs    # The file batch: queue, conversion run, saving
+│   │   ├── src/engine.rs   # Runs conversions in workers (js/engine.js, worker.js)
+│   │   ├── sw.js           # Service worker: keeps the app available offline
 │   │   ├── src/utils.rs    # Download/format helpers
 │   │   └── index.html      # Entry point for Trunk
 │   └── converter/      # Conversion engine (no WASM dependencies)
@@ -137,7 +139,7 @@ uv run crates/converter/tests/fixtures/generate.py
 
 1. The user drops files onto the drop zone (or clicks to browse).
 2. Each file's bytes are read into memory via the [File API](https://developer.mozilla.org/en-US/docs/Web/API/File).
-3. The Leptos app calls `converter::convert(&bytes, config_json)` — a pure Rust function compiled into the same WASM binary.
+3. The Leptos app calls `converter::convert(&bytes, config_json)` — a pure Rust function compiled into the same WASM binary, running in a Web Worker.
 4. The output bytes are handed back to the browser, which constructs a temporary object URL and triggers a download. No network request is involved.
 
 ---

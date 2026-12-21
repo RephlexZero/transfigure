@@ -1,10 +1,16 @@
+use std::cell::{Cell, RefCell};
+use std::collections::{BTreeMap, VecDeque};
+use std::rc::Rc;
 use std::sync::Arc;
 
 use leptos::prelude::*;
 use web_sys::js_sys;
 
+use crate::engine::{self, Failure};
 use crate::types::{BatchFile, FileStatus, FileView, Phase};
-use crate::utils::{download_blob, download_blob_raw, make_output_name, next_tick};
+use crate::utils::{
+    Category, category_of, download_blob, download_blob_raw, load_pref, make_output_name, save_pref,
+};
 
 /// Archive formats for saving a batch: (value, label).
 pub const ARCHIVE_FORMATS: [(&str, &str); 4] = [
@@ -20,6 +26,28 @@ fn is_lossy_target(fmt: &str) -> bool {
     matches!(fmt, "jpg" | "jpeg" | "avif" | "mp3")
 }
 
+/// Longest side offered when resizing images: (pixels, label). 0 keeps size.
+pub const EDGE_SIZES: [(u32, &str); 6] = [
+    (0, "Original size"),
+    (3840, "3840 px"),
+    (2560, "2560 px"),
+    (1920, "1920 px"),
+    (1280, "1280 px"),
+    (640, "640 px"),
+];
+
+/// Whether the longest-side limit does anything for this conversion.
+fn is_resizable(ext: &str, target: &str) -> bool {
+    category_of(ext) == Category::Image && target != "base64"
+}
+
+/// Conversion settings shared by the whole batch.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Settings {
+    pub quality: u8,
+    pub max_edge: u32,
+}
+
 /// Totals for the whole batch, recomputed once per change.
 #[derive(Clone, Copy, PartialEq, Default, Debug)]
 pub struct Stats {
@@ -30,12 +58,14 @@ pub struct Stats {
     pub done: usize,
     pub failed: usize,
     pub output_size: usize,
-    /// A queued file targets a lossy format, so the quality control matters.
-    pub lossy_queued: bool,
+    /// Some file targets a lossy format, so the quality control matters.
+    pub lossy: bool,
+    /// Some file becomes an image, so the size control matters.
+    pub resizable: bool,
 }
 
 /// The file batch and everything done to it. Copyable handle shared through
-/// context, so the specimen, queue and format grid all see one state.
+/// context, so the list, viewer and format finder all see one state.
 #[derive(Clone, Copy)]
 pub struct Batch {
     files: RwSignal<Vec<BatchFile>>,
@@ -44,10 +74,17 @@ pub struct Batch {
     pub converting: RwSignal<bool>,
     /// (finished, total) for the run in progress.
     pub progress: RwSignal<(usize, usize)>,
-    pub quality: RwSignal<u8>,
+    pub settings: RwSignal<Settings>,
+    /// Last output chosen for each input format, used for new files.
+    preferred: StoredValue<BTreeMap<String, String>>,
+    /// Bumped by every start and cancel, so stale work can tell it is stale.
+    run: StoredValue<u32>,
+    /// An archive is being built.
+    pub packing: RwSignal<bool>,
+    pub notice: RwSignal<Option<String>>,
     pub archive: RwSignal<&'static str>,
     pub views: Memo<Vec<FileView>>,
-    /// The file the specimen shows: the focused one, else the first.
+    /// The file the viewer shows: the focused one, else the first.
     pub shown: Memo<Option<FileView>>,
     pub stats: Memo<Stats>,
     /// Output formats every file supports, for "set all to". Empty for a
@@ -87,13 +124,12 @@ impl Batch {
                 };
                 for f in v {
                     s.total_size += f.size;
+                    if let Some(t) = f.target.as_deref() {
+                        s.lossy |= is_lossy_target(t);
+                        s.resizable |= is_resizable(&f.ext, t);
+                    }
                     match &f.phase {
-                        Phase::Pending if f.target.is_some() => {
-                            s.ready += 1;
-                            if f.target.as_deref().is_some_and(is_lossy_target) {
-                                s.lossy_queued = true;
-                            }
-                        }
+                        Phase::Pending if f.target.is_some() => s.ready += 1,
                         Phase::Done { out_size, .. } => {
                             s.done += 1;
                             s.output_size += out_size;
@@ -132,8 +168,26 @@ impl Batch {
             focused,
             converting: RwSignal::new(false),
             progress: RwSignal::new((0, 0)),
-            quality: RwSignal::new(85),
-            archive: RwSignal::new("zip"),
+            settings: RwSignal::new(Settings {
+                quality: load_pref("quality")
+                    .and_then(|v| v.parse().ok())
+                    .filter(|q| (10..=100).contains(q))
+                    .unwrap_or(85),
+                max_edge: 0,
+            }),
+            preferred: StoredValue::new(
+                load_pref("outputs")
+                    .and_then(|v| serde_json::from_str(&v).ok())
+                    .unwrap_or_default(),
+            ),
+            run: StoredValue::new(0),
+            packing: RwSignal::new(false),
+            notice: RwSignal::new(None),
+            archive: RwSignal::new(
+                load_pref("archive")
+                    .and_then(|v| ARCHIVE_FORMATS.iter().find(|(f, _)| *f == v))
+                    .map_or("zip", |(f, _)| f),
+            ),
             views,
             shown,
             stats,
@@ -159,14 +213,68 @@ impl Batch {
         self.shown.with(|s| s.as_ref().map(|f| f.id))
     }
 
-    /// Canonical extensions currently in the queue.
-    pub fn has_ext(&self, canonical: &str) -> bool {
-        self.views
-            .with(|v| v.iter().any(|f| converter::canonical(&f.ext) == canonical))
-    }
-
     pub fn focus(&self, id: usize) {
         self.focused.set(Some(id));
+    }
+
+    /// The output to start `ext` with: the last one chosen for it, else its
+    /// most useful one.
+    fn default_target(&self, ext: &str, formats: &[&'static str]) -> Option<String> {
+        let chosen = self
+            .preferred
+            .with_value(|p| p.get(converter::canonical(ext)).cloned());
+        chosen
+            .filter(|c| formats.contains(&c.as_str()))
+            .or_else(|| formats.first().map(|s| s.to_string()))
+    }
+
+    /// Remember an output choice for files of this type.
+    pub fn prefer(&self, ext: &str, target: &str) {
+        // Files of unknown types only ever have the one choice.
+        if ext.is_empty() {
+            return;
+        }
+        self.preferred.update_value(|p| {
+            p.insert(converter::canonical(ext).to_string(), target.to_string());
+        });
+        let json = self
+            .preferred
+            .with_value(|p| serde_json::to_string(p).unwrap_or_default());
+        save_pref("outputs", &json);
+    }
+
+    pub fn set_archive(&self, format: &str) {
+        if let Some((fmt, _)) = ARCHIVE_FORMATS.iter().find(|(f, _)| *f == format) {
+            self.archive.set(fmt);
+            save_pref("archive", fmt);
+        }
+    }
+
+    /// Change quality; finished files it affects go back in the queue.
+    pub fn set_quality(&self, quality: u8) {
+        self.settings.update(|s| s.quality = quality);
+        save_pref("quality", &quality.to_string());
+        self.requeue(|_, to| is_lossy_target(to));
+    }
+
+    /// Change the size limit; finished images go back in the queue.
+    pub fn set_max_edge(&self, max_edge: u32) {
+        self.settings.update(|s| s.max_edge = max_edge);
+        self.requeue(is_resizable);
+    }
+
+    fn requeue(&self, affected: impl Fn(&str, &str) -> bool) {
+        self.files.update(|list| {
+            for f in list.iter_mut() {
+                if f.status.is_finished()
+                    && f.target
+                        .as_deref()
+                        .is_some_and(|t| affected(&f.extension, t))
+                {
+                    f.status = FileStatus::Pending;
+                }
+            }
+        });
     }
 
     /// Queue new files, each defaulting to its most useful output, and
@@ -184,7 +292,7 @@ impl Batch {
                     id,
                     size: bytes.len(),
                     bytes: Arc::from(bytes),
-                    target: formats.first().map(|s| s.to_string()),
+                    target: self.default_target(&extension, &formats),
                     formats,
                     extension,
                     name,
@@ -205,14 +313,16 @@ impl Batch {
     }
 
     pub fn clear(&self) {
+        self.cancel();
+        self.notice.set(None);
         self.files.set(Vec::new());
         self.focused.set(None);
-        self.converting.set(false);
     }
 
     pub fn set_target(&self, id: usize, target: String) {
         self.files.update(|list| {
             if let Some(f) = list.iter_mut().find(|f| f.id == id) {
+                self.prefer(&f.extension, &target);
                 f.target = Some(target);
                 // A finished file goes back to pending so it can be redone.
                 if f.status.is_finished() {
@@ -226,6 +336,7 @@ impl Batch {
         self.files.update(|list| {
             for f in list.iter_mut() {
                 if f.formats.contains(&target.as_str()) {
+                    self.prefer(&f.extension, &target);
                     f.target = Some(target.clone());
                     if f.status.is_finished() {
                         f.status = FileStatus::Pending;
@@ -235,63 +346,97 @@ impl Batch {
         });
     }
 
-    /// Convert queued files one at a time, yielding to the browser between
-    /// steps so each status change actually paints. Conversion itself is
-    /// synchronous CPU work on the main thread; without a macrotask yield the
-    /// whole batch would block rendering until it finished. The specimen
-    /// follows whichever file is converting.
+    /// Convert everything queued, several files at once where the device has
+    /// the cores for it.
     pub fn convert_all(&self) {
         if self.converting.get_untracked() {
             return;
         }
-        self.converting.set(true);
-        let batch = *self;
-        let quality = self.quality.get_untracked();
-
-        wasm_bindgen_futures::spawn_local(async move {
-            let queue: Vec<usize> = batch.files.with_untracked(|list| {
-                list.iter()
-                    .filter(|f| f.target.is_some() && f.status == FileStatus::Pending)
-                    .map(|f| f.id)
-                    .collect()
-            });
-            batch.progress.set((0, queue.len()));
-
-            for (n, id) in queue.into_iter().enumerate() {
-                let Some((bytes, from, to)) = batch.files.with_untracked(|list| {
-                    list.iter().find(|f| f.id == id).and_then(|f| {
-                        Some((f.bytes.clone(), f.extension.clone(), f.target.clone()?))
-                    })
-                }) else {
-                    continue; // removed while the batch was running
-                };
-
-                batch.set_status(id, FileStatus::Converting);
-                batch.focused.set(Some(id));
-                next_tick().await;
-
-                let config =
-                    serde_json::json!({ "from": from, "to": to, "quality": quality }).to_string();
-                let started = js_sys::Date::now();
-                let result = converter::convert(&bytes, &config);
-                let elapsed_ms = (js_sys::Date::now() - started).max(0.0) as u32;
-
-                batch.set_status(
-                    id,
-                    match result {
-                        Ok(data) => FileStatus::Done {
-                            data: Arc::from(data),
-                            elapsed_ms,
-                        },
-                        Err(e) => FileStatus::Error(e),
-                    },
-                );
-                batch.progress.update(|p| p.0 = n + 1);
-                next_tick().await;
-            }
-
-            batch.converting.set(false);
+        let queue: Vec<usize> = self.files.with_untracked(|list| {
+            list.iter()
+                .filter(|f| f.target.is_some() && f.status == FileStatus::Pending)
+                .map(|f| f.id)
+                .collect()
         });
+        if queue.is_empty() {
+            return;
+        }
+        let run = self.run.get_value() + 1;
+        self.run.set_value(run);
+        self.converting.set(true);
+        self.progress.set((0, queue.len()));
+
+        let batch = *self;
+        let settings = self.settings.get_untracked();
+        let lanes = engine::lanes().min(queue.len());
+        let queue = Rc::new(RefCell::new(VecDeque::from(queue)));
+        let open_lanes = Rc::new(Cell::new(lanes));
+
+        for _ in 0..lanes {
+            let (queue, open_lanes) = (queue.clone(), open_lanes.clone());
+            wasm_bindgen_futures::spawn_local(async move {
+                loop {
+                    let next = queue.borrow_mut().pop_front();
+                    let Some(id) = next else { break };
+                    batch.convert_one(id, settings, run).await;
+                    if batch.run.get_value() != run {
+                        return; // cancelled
+                    }
+                    batch.progress.update(|p| p.0 += 1);
+                }
+                open_lanes.set(open_lanes.get() - 1);
+                if open_lanes.get() == 0 {
+                    batch.converting.set(false);
+                }
+            });
+        }
+    }
+
+    async fn convert_one(&self, id: usize, settings: Settings, run: u32) {
+        let Some((bytes, from, to)) = self.files.with_untracked(|list| {
+            let f = list.iter().find(|f| f.id == id)?;
+            Some((f.bytes.clone(), f.extension.clone(), f.target.clone()?))
+        }) else {
+            return; // removed while the batch was running
+        };
+        self.set_status(id, FileStatus::Converting);
+
+        let config = serde_json::json!({
+            "from": from,
+            "to": to,
+            "quality": settings.quality,
+            "max_edge": (settings.max_edge > 0).then_some(settings.max_edge),
+        })
+        .to_string();
+        let started = js_sys::Date::now();
+        let result = engine::convert(&bytes, &config).await;
+        if self.run.get_value() != run {
+            return;
+        }
+        let elapsed_ms = (js_sys::Date::now() - started).max(0.0) as u32;
+        let status = match result {
+            Ok(data) => FileStatus::Done {
+                data: Arc::from(data),
+                elapsed_ms,
+            },
+            Err(Failure::Cancelled) => FileStatus::Pending,
+            Err(Failure::Message(e)) => FileStatus::Error(e),
+        };
+        self.set_status(id, status);
+    }
+
+    /// Stop the run in progress. Finished files keep their results.
+    pub fn cancel(&self) {
+        self.run.update_value(|r| *r += 1);
+        engine::cancel();
+        self.files.update(|list| {
+            for f in list.iter_mut() {
+                if f.status == FileStatus::Converting {
+                    f.status = FileStatus::Pending;
+                }
+            }
+        });
+        self.converting.set(false);
     }
 
     fn set_status(&self, id: usize, status: FileStatus) {
@@ -333,28 +478,41 @@ impl Batch {
                 })
                 .collect()
         });
-        if entries.is_empty() {
+        if entries.is_empty() || self.packing.get_untracked() {
             return;
         }
+        self.packing.set(true);
+        self.notice.set(None);
 
-        let archive = match self.archive.get_untracked() {
-            "zip" => {
-                converter::archive::create_zip(&entries).map(|d| (d, "zip", "application/zip"))
-            }
-            "tar.gz" => converter::archive::create_tar_gz(&entries)
-                .map(|d| (d, "tar.gz", "application/gzip")),
-            "tar.xz" => converter::archive::create_tar_xz(&entries)
-                .map(|d| (d, "tar.xz", "application/x-xz")),
-            "7z" => converter::archive::create_7z(&entries)
-                .map(|d| (d, "7z", "application/x-7z-compressed")),
-            _ => return,
+        let batch = *self;
+        let format = self.archive.get_untracked();
+        let mime = match format {
+            "tar.gz" => "application/gzip",
+            "tar.xz" => "application/x-xz",
+            "7z" => "application/x-7z-compressed",
+            _ => "application/zip",
         };
-
-        match archive {
-            Ok((data, ext, mime)) => {
-                download_blob_raw(&data, &format!("transfigure-output.{ext}"), mime)
+        wasm_bindgen_futures::spawn_local(async move {
+            match engine::pack(entries, format).await {
+                Ok(data) => download_blob_raw(&data, &format!("transfigure.{format}"), mime),
+                Err(Failure::Cancelled) => {}
+                Err(Failure::Message(_)) => batch.notice.set(Some(format!(
+                    "Couldn’t build the .{format} file. Save files one at a time, or try .zip."
+                ))),
             }
-            Err(e) => web_sys::console::error_1(&format!("Archive error: {e}").into()),
-        }
+            batch.packing.set(false);
+        });
+    }
+
+    /// Bytes behind the viewer's preview: the result, or the original.
+    pub fn bytes_of(&self, id: usize, result: bool) -> Option<Arc<[u8]>> {
+        self.files.with_untracked(|list| {
+            let f = list.iter().find(|f| f.id == id)?;
+            match (&f.status, result) {
+                (FileStatus::Done { data, .. }, true) => Some(data.clone()),
+                (_, true) => None,
+                _ => Some(f.bytes.clone()),
+            }
+        })
     }
 }

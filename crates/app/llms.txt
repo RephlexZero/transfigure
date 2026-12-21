@@ -13,7 +13,7 @@ there is nothing to call or crawl beyond the page itself.
 - Every conversion runs locally in the browser; no network request carries
   file data anywhere.
 - No account, sign-up, usage limits, or telemetry.
-- Works offline after the first page load (WASM binary is cached).
+- Works offline after the first visit (a service worker keeps the app on the device).
 - Source available under AGPL-3.0-only: https://github.com/RephlexZero/transfigure
 
 ## Supported conversions
@@ -24,6 +24,7 @@ there is nothing to call or crawl beyond the page itself.
 - Spreadsheets: XLSX, XLS, ODS, CSV (comma or semicolon), TSV, JSON records → XLSX, CSV, JSON, TSV
 - Structured data: JSON ↔ YAML ↔ TOML ↔ XML
 - Encoding: any file ↔ Base64
+- Images can be scaled down to a chosen longest side
 - Batch output: ZIP, TAR.GZ, TAR.XZ, 7Z
 
 ## Docs

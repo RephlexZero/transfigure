@@ -8,8 +8,15 @@ pub fn convert_image(
     from: &str,
     to: &str,
     quality: Option<u8>,
+    max_edge: Option<u32>,
 ) -> Result<Vec<u8>, String> {
-    let decoded = decode(input, from)?;
+    let mut decoded = decode(input, from)?;
+    if let Some(edge) = max_edge.filter(|e| *e > 0)
+        && decoded.image.width().max(decoded.image.height()) > edge
+    {
+        decoded.image = shrink(&decoded.image, edge);
+        decoded.resized = true;
+    }
     if to == "pdf" {
         return to_pdf(input, from, &decoded);
     }
@@ -21,6 +28,43 @@ struct Decoded {
     /// True when EXIF orientation rotated or flipped the pixels, so the
     /// original JPEG bytes no longer match what the viewer should see.
     reoriented: bool,
+    /// True when the pixels were scaled down, with the same consequence.
+    resized: bool,
+}
+
+/// Scale down so the longest side is `edge` pixels, keeping proportions.
+fn shrink(img: &DynamicImage, edge: u32) -> DynamicImage {
+    let filter = image::imageops::FilterType::Lanczos3;
+    if !has_alpha(img) {
+        return img.resize(edge, edge, filter);
+    }
+    // Weight colour by alpha while filtering, or the hidden colour of fully
+    // transparent pixels bleeds into the edges of the artwork.
+    let mut rgba = img.to_rgba32f();
+    for p in rgba.pixels_mut() {
+        for c in 0..3 {
+            p[c] *= p[3];
+        }
+    }
+    let mut small = DynamicImage::ImageRgba32F(rgba)
+        .resize(edge, edge, filter)
+        .to_rgba32f();
+    for p in small.pixels_mut() {
+        if p[3] > 0.0 {
+            for c in 0..3 {
+                p[c] /= p[3];
+            }
+        }
+    }
+    let small = DynamicImage::ImageRgba32F(small);
+    // Back to the source depth: float pixels would be tone mapped as HDR.
+    if is_float(img) {
+        small
+    } else if is_16bit(img) {
+        DynamicImage::ImageRgba16(small.to_rgba16())
+    } else {
+        DynamicImage::ImageRgba8(small.to_rgba8())
+    }
 }
 
 fn decode(input: &[u8], from: &str) -> Result<Decoded, String> {
@@ -49,12 +93,14 @@ fn decode(input: &[u8], from: &str) -> Result<Decoded, String> {
             return Ok(Decoded {
                 image: drop_opaque_alpha(img),
                 reoriented,
+                resized: false,
             });
         }
     };
     Ok(Decoded {
         image: drop_opaque_alpha(image),
         reoriented: false,
+        resized: false,
     })
 }
 
@@ -408,6 +454,7 @@ fn to_pdf(input: &[u8], from: &str, decoded: &Decoded) -> Result<Vec<u8>, String
     };
     if matches!(from, "jpg" | "jpeg")
         && !decoded.reoriented
+        && !decoded.resized
         && let Some(components) = expected
         && jpeg_components(input) == Some(components)
     {

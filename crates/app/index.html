@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en" data-theme="transfigure">
+<html lang="en">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -15,7 +15,7 @@
       content="file converter, private file converter, offline file converter, heic to jpg, convert png to jpg, jpg to pdf, m4a to mp3, wav to mp3, flac to mp3, markdown to docx, docx to pdf, xlsx to csv, csv to excel, json to yaml, webassembly converter, no upload file converter, browser file converter"
     />
     <meta name="author" content="RephlexZero" />
-    <meta name="theme-color" content="#efebe3" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#f3f1eb" media="(prefers-color-scheme: light)" />
     <meta name="theme-color" content="#16151a" media="(prefers-color-scheme: dark)" />
     <meta name="color-scheme" content="light dark" />
     <link rel="canonical" href="https://transfigure.ing" />
@@ -74,6 +74,7 @@
           "Document conversion: DOCX, ODT, RTF, PDF, Markdown, HTML and text to PDF, DOCX, HTML, Markdown or text",
           "Spreadsheets: XLSX, XLS, ODS, CSV, TSV and JSON to XLSX, CSV, JSON or TSV",
           "Structured data: JSON, YAML, TOML and XML",
+          "Resize images to a maximum side length",
           "Batch output as ZIP, TAR.GZ, TAR.XZ or 7Z",
           "Open source"
         ],
@@ -85,11 +86,11 @@
       }
     </script>
 
-    <link
-      rel="icon"
-      href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none'><circle cx='11.4' cy='12.6' r='10' stroke='%230078bf' stroke-width='2.2'/><path d='M12 5.5 18 16.5H6Z' fill='%23e8473c' stroke='%23e8473c' stroke-width='1.4' stroke-linejoin='round'/><path d='M9 13h6' stroke='%2318171c' stroke-width='1.8'/></svg>"
-    />
+    <link rel="icon" href="/icon.svg" type="image/svg+xml" />
+    <link rel="apple-touch-icon" href="/icon-192.png" />
+    <link rel="manifest" href="/manifest.webmanifest" />
     <link rel="preload" href="/fonts/bricolage-grotesque-latin.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="preload" href="/fonts/jetbrains-mono-var.woff2" as="font" type="font/woff2" crossorigin />
     <link data-trunk rel="css" href="tailwind.css" />
     <link data-trunk rel="rust" data-wasm-opt="0" />
     <link data-trunk rel="copy-file" href="_headers" />
@@ -97,22 +98,42 @@
     <link data-trunk rel="copy-file" href="sitemap.xml" />
     <link data-trunk rel="copy-file" href="og.png" />
     <link data-trunk rel="copy-file" href="llms.txt" />
+    <link data-trunk rel="copy-file" href="worker.js" />
+    <link data-trunk rel="copy-file" href="sw.js" />
+    <link data-trunk rel="copy-file" href="manifest.webmanifest" />
+    <link data-trunk rel="copy-file" href="icon.svg" />
+    <link data-trunk rel="copy-file" href="icon-192.png" />
+    <link data-trunk rel="copy-file" href="icon-512.png" />
     <link data-trunk rel="copy-dir" href="fonts" />
   </head>
   <body>
-    <!-- Shown until the WASM app mounts (main.rs removes it): the mark, its
-         two inks drifting in and out of register. -->
-    <div id="boot" aria-hidden="true" style="min-height:100vh;display:flex;align-items:center;justify-content:center">
-      <svg width="40" height="40" viewBox="0 0 24 24" fill="none" style="isolation:isolate">
-        <circle cx="12" cy="12" r="10" stroke="#0078bf" stroke-width="1.8" style="mix-blend-mode:multiply"/>
-        <path d="M12 5.5 18 16.5H6Z" fill="#e8473c" stroke="#e8473c" stroke-width="1.4" stroke-linejoin="round" style="mix-blend-mode:multiply;animation:boot 1.6s ease-in-out infinite"/>
-      </svg>
-      <style>
-        body{margin:0;background:#efebe3}
-        @media (prefers-color-scheme:dark){body{background:#16151a}#boot circle{stroke:#4aa8f0;mix-blend-mode:screen!important}#boot path{fill:#ff6b5e;stroke:#ff6b5e;mix-blend-mode:screen!important}}
-        @keyframes boot{0%,100%{transform:translate(1.2px,-0.9px);opacity:.35}50%{transform:none;opacity:1}}
-        @media (prefers-reduced-motion:reduce){#boot path{animation:none}}
-      </style>
+    <!-- The first screen, painted before the app has downloaded; main.rs
+         removes it. Keep it in step with components/hero.rs. -->
+    <div id="boot" class="field">
+      <header class="site-head wrap">
+        <span class="brand"><svg class="logo" viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="11.4" cy="12.6" r="10" stroke-width="1.8" class="logo-src"/><path d="M12 5.5 18 16.5H6Z" stroke-width="1.4" stroke-linejoin="round" class="logo-res"/><path d="M9 13h6" stroke-width="1.6" class="logo-ink"/></svg>Transfigure</span>
+      </header>
+      <div class="wrap">
+        <div class="hero">
+          <div class="press">
+            <div class="giant pair" aria-hidden="true">
+              <span class="in">.heic</span>
+              <svg class="pair-arrow" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg>
+              <span class="out">.jpg</span>
+            </div>
+          </div>
+          <div class="hero-text">
+            <div>
+              <h1>Convert files without an upload</h1>
+              <p class="lede">
+                Images, audio, documents, spreadsheets and data. The converting
+                happens in this tab, on your own device.
+              </p>
+            </div>
+            <p class="hint" role="status">Loading the converter…</p>
+          </div>
+        </div>
+      </div>
     </div>
     <noscript>
       <style>#boot{display:none!important}</style>
