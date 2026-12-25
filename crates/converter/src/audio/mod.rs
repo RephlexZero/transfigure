@@ -3,6 +3,7 @@
 //! blocks: an hour of it doesn't fit in a browser tab as decoded samples.
 
 mod flac;
+mod gapless;
 mod resample;
 mod tags;
 mod tagwrite;
@@ -34,6 +35,7 @@ pub fn run(inputs: Vec<Input>, hop: &Hop, job: &Job, out: &mut dyn Sink) -> Resu
         return about(input);
     }
     let mut data = input.data;
+    let trim = gapless::read(&mut *data);
     let tags = tags::read(&mut *data);
     if tags.too_big > 0 {
         report.note(Note::of(
@@ -42,26 +44,32 @@ pub fn run(inputs: Vec<Input>, hop: &Hop, job: &Job, out: &mut dyn Sink) -> Resu
             Vec::<String>::new(),
         ));
     }
-    decode(data, &input.id, &mut report, &mut |source, samples| {
-        let writer = match &mut writer {
-            Some(w) => w,
-            None => {
-                out.begin(&name)?;
-                writer.insert(Writer::new(
-                    &hop.to,
-                    source,
-                    job.options.quality,
-                    &tags,
-                    out,
-                )?)
+    decode(
+        data,
+        &input.id,
+        trim,
+        &mut report,
+        &mut |source, samples| {
+            let writer = match &mut writer {
+                Some(w) => w,
+                None => {
+                    out.begin(&name)?;
+                    writer.insert(Writer::new(
+                        &hop.to,
+                        source,
+                        job.options.quality,
+                        &tags,
+                        out,
+                    )?)
+                }
+            };
+            done += (samples.len() / source.channels) as u64;
+            if let Some(all) = source.expected {
+                out.step(done.min(all), all);
             }
-        };
-        done += (samples.len() / source.channels) as u64;
-        if let Some(all) = source.expected {
-            out.step(done.min(all), all);
-        }
-        writer.push(samples, out)
-    })?;
+            writer.push(samples, out)
+        },
+    )?;
     let writer = writer.ok_or_else(no_sound)?;
     writer.notes().into_iter().for_each(|n| report.note(n));
     writer.finish(out)?;
@@ -73,7 +81,8 @@ fn no_sound() -> Fault {
 }
 
 /// The length, as far as the file says.
-fn about(input: Input) -> Result<Report, Fault> {
+fn about(mut input: Input) -> Result<Report, Fault> {
+    let trim = gapless::read(&mut *input.data);
     let (format, _) = probe(input.data, &input.id)?;
     let params = &format
         .tracks()
@@ -81,8 +90,21 @@ fn about(input: Input) -> Result<Report, Fault> {
         .find(|t| t.codec_params.codec != CODEC_TYPE_NULL)
         .ok_or_else(no_sound)?
         .codec_params;
-    let seconds = match (params.n_frames, params.sample_rate) {
-        (Some(frames), Some(rate)) if rate > 0 => Some(frames as f64 / rate as f64),
+    let seconds = match (params.n_frames, params.sample_rate, trim) {
+        (
+            _,
+            rate,
+            Some(gapless::Trim {
+                keep: Some(n),
+                scale,
+                ..
+            }),
+        ) => match (scale, rate) {
+            (0, Some(rate)) => Some(n as f64 / rate as f64),
+            (0, None) => None,
+            (scale, _) => Some(n as f64 / scale as f64),
+        },
+        (Some(frames), Some(rate), _) if rate > 0 => Some(frames as f64 / rate as f64),
         _ => None,
     };
     Ok(Report {
@@ -172,11 +194,13 @@ fn probe(mut data: Box<dyn crate::io::Source>, id: &str) -> Result<Probed, Fault
 fn decode(
     data: Box<dyn crate::io::Source>,
     id: &str,
+    trim: Option<gapless::Trim>,
     report: &mut Report,
     take: Take,
 ) -> Result<(), Fault> {
     let name = id.to_uppercase();
     let (mut format, head) = probe(data, id)?;
+    let mut cut = Cut::new(trim);
 
     let track = format
         .tracks()
@@ -230,7 +254,7 @@ fn decode(
         {
             lost += gap;
             done += gap;
-            silence(s, gap, take)?;
+            silence(s, gap, &mut |s, b| cut.give(s, b, &mut *take))?;
         }
         next_ts = Some(packet.ts() + packet.dur());
         let decoded = match decoder.decode(&packet) {
@@ -243,7 +267,7 @@ fn decode(
                         let frames = duration(&params, &packet, s.rate);
                         lost += frames;
                         done += frames;
-                        silence(s, frames, take)?;
+                        silence(s, frames, &mut |s, b| cut.give(s, b, &mut *take))?;
                     }
                     None => lost_early += 1,
                 }
@@ -260,7 +284,15 @@ fn decode(
                 break;
             }
             Some(s) => s,
-            None => source.insert(describe(&params, spec)),
+            None => {
+                let mut s = describe(&params, spec);
+                cut.resolve(s.rate);
+                if let Some((skip, keep)) = cut.span() {
+                    s.frames = Some(skip + keep);
+                    s.expected = Some(keep);
+                }
+                source.insert(s)
+            }
         };
         if decoded.frames() == 0 {
             continue;
@@ -275,7 +307,10 @@ fn decode(
         if let Some(b) = &mut buffer {
             b.copy_interleaved_ref(decoded);
             done += (b.samples().len() / this.channels) as u64;
-            take(this, b.samples())?;
+            cut.give(this, b.samples(), &mut *take)?;
+        }
+        if cut.finished() {
+            break;
         }
     }
 
@@ -298,6 +333,61 @@ fn decode(
         report.note(Note::new(Code::EndMissing));
     }
     Ok(())
+}
+
+/// What an MP4 file says to drop from the start of the sound and to keep
+/// after that, in frames once the rate is known.
+struct Cut {
+    trim: Option<gapless::Trim>,
+    skip: u64,
+    keep: Option<u64>,
+    ready: bool,
+}
+
+impl Cut {
+    fn new(trim: Option<gapless::Trim>) -> Self {
+        Cut {
+            trim,
+            skip: 0,
+            keep: None,
+            ready: false,
+        }
+    }
+
+    fn resolve(&mut self, rate: u32) {
+        if let (false, Some(t)) = (self.ready, self.trim) {
+            let scale = if t.scale == 0 { rate } else { t.scale } as u64;
+            self.skip = t.skip * rate as u64 / scale;
+            self.keep = t.keep.map(|k| k * rate as u64 / scale);
+        }
+        self.ready = true;
+    }
+
+    /// How many frames the decoder has to give for the whole stretch.
+    fn span(&self) -> Option<(u64, u64)> {
+        self.keep.map(|keep| (self.skip, keep))
+    }
+
+    fn give(&mut self, s: &Source, samples: &[f32], take: Take) -> Result<(), Fault> {
+        self.resolve(s.rate);
+        let frames = (samples.len() / s.channels) as u64;
+        let drop = self.skip.min(frames);
+        self.skip -= drop;
+        let mut now = frames - drop;
+        if let Some(keep) = &mut self.keep {
+            now = now.min(*keep);
+            *keep -= now;
+        }
+        let from = drop as usize * s.channels;
+        match now {
+            0 => Ok(()),
+            n => take(s, &samples[from..from + n as usize * s.channels]),
+        }
+    }
+
+    fn finished(&self) -> bool {
+        self.keep == Some(0)
+    }
 }
 
 fn next_packet(

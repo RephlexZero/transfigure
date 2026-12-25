@@ -798,3 +798,87 @@ fn a_cover_over_ten_megabytes_is_left_out_with_a_note() {
         );
     }
 }
+
+// ── Where the sound starts and ends ─────────────────────
+
+/// What ffmpeg decodes from each `gapless` file is stored beside it.
+#[test]
+fn aud12_lossy_sound_starts_and_ends_where_ffmpeg_puts_them() {
+    for (name, from) in [
+        ("gapless.m4a", "m4a"),
+        ("gapless8k.mp3", "mp3"),
+        ("gapless.ogg", "ogg"),
+    ] {
+        let ours = Sound::read(&convert(&fixture(name), from, "wav"));
+        let theirs = Sound::read(&fixture(&format!("{name}.wav")));
+        assert_eq!(ours.frames(), theirs.frames(), "{name}");
+        let worst = ours
+            .samples
+            .iter()
+            .zip(&theirs.samples)
+            .map(|(a, b)| (a - b).abs())
+            .max()
+            .unwrap();
+        // The decoders round differently; a start that was a sample off
+        // would differ by thousands here.
+        assert!(worst <= 2, "{name}: {worst} steps apart");
+    }
+}
+
+/// ffmpeg ignores `iTunSMPB`, and decodes this file with its encoder delay
+/// and padding: 4096 frames. iTunes and this converter trim them.
+#[test]
+fn aud12_an_itunes_delay_without_an_edit_list_is_trimmed() {
+    let trimmed = Sound::read(&convert(&fixture("gapless_smpb.m4a"), "m4a", "wav"));
+    let with_edit_list = Sound::read(&fixture("gapless.m4a.wav"));
+    assert_eq!(trimmed.frames(), 2400);
+    let worst = trimmed
+        .samples
+        .iter()
+        .zip(&with_edit_list.samples)
+        .map(|(a, b)| (a - b).abs())
+        .max()
+        .unwrap();
+    assert!(worst <= 2, "{worst} steps apart");
+}
+
+#[test]
+fn aud12_the_length_an_m4a_reports_leaves_out_the_encoder_delay() {
+    let said = |name| {
+        let out = try_convert(&fixture(name), "m4a", formats::ABOUT, 85).unwrap();
+        out.report.seconds.unwrap()
+    };
+    assert!((said("gapless.m4a") - 0.3).abs() < 1e-9);
+    assert!((said("gapless_smpb.m4a") - 0.3).abs() < 1e-9);
+}
+
+/// The first frame of an MP3 we write says how many frames come first and
+/// last that aren't sound. ffmpeg and players use it to trim.
+#[test]
+fn aud12_the_mp3_we_write_states_its_delay_and_padding() {
+    for (rate, channels, frames) in [
+        (44_100, 2u16, 20_000),
+        (8000, 1, 3_001),
+        (22_050, 1, 5_000),
+        (48_000, 2, 1),
+    ] {
+        let source = voice(rate, channels as usize, 1);
+        let source = &source[..frames * channels as usize];
+        let mp3 = convert(&wav(channels, rate, 16, source), "wav", "mp3");
+        let find = |tag: &[u8]| mp3.windows(tag.len()).position(|w| w == tag);
+        let counted = be(&mp3[find(b"Xing").or(find(b"Info")).unwrap()..][8..12]);
+        let lame = find(b"LAME").unwrap();
+        let (a, b, c) = (
+            mp3[lame + 21] as usize,
+            mp3[lame + 22] as usize,
+            mp3[lame + 23] as usize,
+        );
+        let (delay, padding) = (a << 4 | b >> 4, (b & 15) << 8 | c);
+        let per_frame = if rate >= 32_000 { 1152 } else { 576 };
+        assert_eq!(
+            counted * per_frame - delay - padding,
+            frames,
+            "{rate} Hz, {channels} channels"
+        );
+    }
+}

@@ -166,13 +166,13 @@ fn image_type(said: &str, data: &[u8]) -> Option<String> {
 
 // ── Reading a file ──────────────────────────────────────
 
-struct At<'a> {
-    source: &'a mut dyn Source,
-    len: u64,
+pub(super) struct At<'a> {
+    pub(super) source: &'a mut dyn Source,
+    pub(super) len: u64,
 }
 
 impl At<'_> {
-    fn bytes(&mut self, from: u64, count: u64) -> Option<Vec<u8>> {
+    pub(super) fn bytes(&mut self, from: u64, count: u64) -> Option<Vec<u8>> {
         if count > MOST_BLOCK || from.checked_add(count)? > self.len {
             return None;
         }
@@ -815,7 +815,7 @@ fn info(list: &[u8]) -> Tags {
 // ── MP4 ─────────────────────────────────────────────────
 
 /// An atom's type, where its contents start and where it ends.
-fn atom(at: &mut At, pos: u64, end: u64) -> Option<([u8; 4], u64, u64)> {
+pub(super) fn atom(at: &mut At, pos: u64, end: u64) -> Option<([u8; 4], u64, u64)> {
     let head = at.bytes(pos, 8)?;
     let size = u32::from_be_bytes([head[0], head[1], head[2], head[3]]) as u64;
     let kind = [head[4], head[5], head[6], head[7]];
@@ -831,7 +831,7 @@ fn atom(at: &mut At, pos: u64, end: u64) -> Option<([u8; 4], u64, u64)> {
     Some((kind, start, stop))
 }
 
-fn find_atom(at: &mut At, from: u64, to: u64, wanted: &[u8; 4]) -> Option<(u64, u64)> {
+pub(super) fn find_atom(at: &mut At, from: u64, to: u64, wanted: &[u8; 4]) -> Option<(u64, u64)> {
     let mut pos = from;
     for _ in 0..MOST_CHUNKS {
         let (kind, start, stop) = atom(at, pos, to)?;
@@ -843,32 +843,31 @@ fn find_atom(at: &mut At, from: u64, to: u64, wanted: &[u8; 4]) -> Option<(u64, 
     None
 }
 
-fn mp4(at: &mut At) -> Tags {
-    let mut tags = Tags::default();
+/// The items of `moov` `udta` `meta` `ilst`, as one block.
+pub(super) fn ilst(at: &mut At) -> Result<Vec<u8>, bool> {
     let end = at.len;
-    let Some((moov, moov_end)) = find_atom(at, 0, end, b"moov") else {
-        return tags;
-    };
-    let Some((udta, udta_end)) = find_atom(at, moov, moov_end, b"udta") else {
-        return tags;
-    };
-    let Some((meta, meta_end)) = find_atom(at, udta, udta_end, b"meta") else {
-        return tags;
-    };
+    let (moov, moov_end) = find_atom(at, 0, end, b"moov").ok_or(false)?;
+    let (udta, udta_end) = find_atom(at, moov, moov_end, b"udta").ok_or(false)?;
+    let (meta, meta_end) = find_atom(at, udta, udta_end, b"meta").ok_or(false)?;
     // `meta` starts with a version and flags, except in older QuickTime files.
     let inner = if at.bytes(meta + 4, 4).as_deref() == Some(b"hdlr") {
         meta
     } else {
         meta + 4
     };
-    let Some((ilst, ilst_end)) = find_atom(at, inner, meta_end, b"ilst") else {
-        return tags;
-    };
-    let Some(list) = at.bytes(ilst, ilst_end - ilst) else {
-        if ilst_end - ilst > MOST_COVER as u64 {
-            tags.too_big += 1;
+    let (start, stop) = find_atom(at, inner, meta_end, b"ilst").ok_or(false)?;
+    at.bytes(start, stop - start)
+        .ok_or(stop - start > MOST_COVER as u64)
+}
+
+fn mp4(at: &mut At) -> Tags {
+    let mut tags = Tags::default();
+    let list = match ilst(at) {
+        Ok(list) => list,
+        Err(too_big) => {
+            tags.too_big += too_big as usize;
+            return tags;
         }
-        return tags;
     };
     let mut pos = 0;
     while let Some(head) = list.get(pos..pos + 8) {
