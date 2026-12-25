@@ -48,6 +48,10 @@ def main():
     ffmpeg(*picture(), *sound(16000), *video, out("video.mov"))
     ffmpeg(*picture(), *sound(16000), *sound(16000, 880),
            "-map", "0:v", "-map", "1:a", "-map", "2:a", *video, out("two_tracks.mp4"))  # fmt: skip
+    # Four seconds of 64 kbps AAC, long enough for its bitrate to show.
+    ffmpeg("-f", "lavfi", "-i", "aevalsrc=0.4*sin(2*PI*300*t)+0.2*sin(2*PI*1900*t)*sin(2*PI*3*t)"
+           "+0.05*(random(0)-0.5)|0.4*sin(2*PI*420*t)+0.05*(random(1)-0.5):s=44100:d=4",
+           "-c:a", "aac", "-b:a", "64k", out("aac64.m4a"))  # fmt: skip
     ffmpeg("-i", out("video.mp4"), "-map", "0:a", "-c:a", "pcm_s16le", out("video.mp4.wav"))
 
 

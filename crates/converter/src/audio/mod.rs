@@ -10,6 +10,7 @@ mod tags;
 mod tagwrite;
 
 use std::io::{Read, Seek, SeekFrom};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use formats::{ABOUT, Code, Fault, Hop, Job, Note, Report, names};
 use symphonia::core::{
@@ -32,12 +33,19 @@ pub fn run(inputs: Vec<Input>, hop: &Hop, job: &Job, out: &mut dyn Sink) -> Resu
     let mut writer: Option<Writer> = None;
     let mut done = 0;
     let name = names::output(&input.name, &hop.to);
+    let bytes = input.data.len();
+    let data: Shared = Arc::new(Mutex::new(input.data));
+    let (trim, tags, sound) = {
+        let mut file = lock(&data);
+        (
+            gapless::read(&mut **file),
+            tags::read(&mut **file),
+            gapless::sound_bytes(&mut **file),
+        )
+    };
     if hop.to == ABOUT {
-        return about(input);
+        return about(&data, &input.id, trim);
     }
-    let mut data = input.data;
-    let trim = gapless::read(&mut *data);
-    let tags = tags::read(&mut *data);
     if tags.too_big > 0 {
         report.note(Note::of(
             Code::PicturesDropped,
@@ -45,8 +53,17 @@ pub fn run(inputs: Vec<Input>, hop: &Hop, job: &Job, out: &mut dyn Sink) -> Resu
             Vec::<String>::new(),
         ));
     }
+    // Float sound louder than full scale is only known once it has all been
+    // heard, and a WAV file says at the start what it holds.
+    let loudest = match hop.to.as_str() {
+        "wav" if is_float(&data, &input.id) => loudest(&data, &input.id, trim),
+        _ => 0.0,
+    };
+    // Apart from the tags and the cover, and in MP4 the index of the sound.
+    let cover = tags.cover.as_ref().map_or(0, |c| c.data.len() as u64);
+    let source_bytes = sound.unwrap_or_else(|| bytes.saturating_sub(cover));
     decode(
-        data,
+        &data,
         &input.id,
         trim,
         &mut report,
@@ -56,10 +73,14 @@ pub fn run(inputs: Vec<Input>, hop: &Hop, job: &Job, out: &mut dyn Sink) -> Resu
                 None => {
                     out.begin(&name)?;
                     writer.insert(Writer::new(
-                        &hop.to,
                         source,
-                        job.options.quality,
-                        &tags,
+                        &Wanted {
+                            to: &hop.to,
+                            quality: job.options.quality,
+                            tags: &tags,
+                            loudest,
+                            source_bytes,
+                        },
                         out,
                     )?)
                 }
@@ -77,14 +98,41 @@ pub fn run(inputs: Vec<Input>, hop: &Hop, job: &Job, out: &mut dyn Sink) -> Resu
     Ok(report)
 }
 
+/// The file, which a second pass or a probe may start from the beginning.
+type Shared = Arc<Mutex<Box<dyn crate::io::Source>>>;
+
+fn lock(data: &Shared) -> MutexGuard<'_, Box<dyn crate::io::Source>> {
+    data.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// The largest sample of the whole recording, as it will be decoded.
+fn loudest(data: &Shared, id: &str, trim: Option<gapless::Trim>) -> f32 {
+    let mut peak = 0f32;
+    let _ = decode(data, id, trim, &mut Report::default(), &mut |_, samples| {
+        peak = samples.iter().fold(peak, |p, s| p.max(s.abs()));
+        Ok(())
+    });
+    peak
+}
+
+/// Whether the sound is stored as floating-point numbers.
+fn is_float(data: &Shared, id: &str) -> bool {
+    probe(data, id).is_ok_and(|(format, _)| {
+        format
+            .tracks()
+            .iter()
+            .find(|t| t.codec_params.codec != CODEC_TYPE_NULL)
+            .is_some_and(|t| float_bits(t.codec_params.codec).is_some())
+    })
+}
+
 fn no_sound() -> Fault {
     "There is no sound in this file.".into()
 }
 
 /// The length, as far as the file says.
-fn about(mut input: Input) -> Result<Report, Fault> {
-    let trim = gapless::read(&mut *input.data);
-    let (format, _) = probe(input.data, &input.id)?;
+fn about(data: &Shared, id: &str, trim: Option<gapless::Trim>) -> Result<Report, Fault> {
+    let (format, _) = probe(data, id)?;
     let params = &format
         .tracks()
         .iter()
@@ -125,6 +173,10 @@ struct Source {
     bits: u32,
     /// Samples can be louder than full scale, or finer than 24 bits.
     beyond_24: bool,
+    /// How wide the floating-point numbers are, if that is what it holds.
+    float: Option<u32>,
+    /// Stored in a way that gave up some of the sound.
+    lossy: bool,
     /// How many frames there must be, when the file says so for certain.
     frames: Option<u64>,
     /// How many there will be, near enough.
@@ -133,17 +185,17 @@ struct Source {
 
 type Take<'a> = &'a mut dyn FnMut(&Source, &[f32]) -> Result<(), Fault>;
 
-struct Media(Box<dyn crate::io::Source>);
+struct Media(Shared);
 
 impl Read for Media {
     fn read(&mut self, into: &mut [u8]) -> std::io::Result<usize> {
-        self.0.read(into)
+        lock(&self.0).read(into)
     }
 }
 
 impl Seek for Media {
     fn seek(&mut self, to: SeekFrom) -> std::io::Result<u64> {
-        self.0.seek(to)
+        lock(&self.0).seek(to)
     }
 }
 
@@ -153,7 +205,7 @@ impl MediaSource for Media {
     }
 
     fn byte_len(&self) -> Option<u64> {
-        Some(self.0.len())
+        Some(lock(&self.0).len())
     }
 }
 
@@ -161,20 +213,23 @@ type Probed = (Box<dyn FormatReader>, Vec<u8>);
 
 /// Opens the container, and returns the first bytes, which name what the
 /// reader can't.
-fn probe(mut data: Box<dyn crate::io::Source>, id: &str) -> Result<Probed, Fault> {
+fn probe(data: &Shared, id: &str) -> Result<Probed, Fault> {
     let mut head = Vec::new();
-    data.seek(SeekFrom::Start(0)).map_err(unreadable)?;
-    data.by_ref()
-        .take(4096)
-        .read_to_end(&mut head)
-        .map_err(unreadable)?;
-    data.seek(SeekFrom::Start(0)).map_err(unreadable)?;
+    {
+        let mut file = lock(data);
+        file.seek(SeekFrom::Start(0)).map_err(unreadable)?;
+        (&mut **file)
+            .take(4096)
+            .read_to_end(&mut head)
+            .map_err(unreadable)?;
+        file.seek(SeekFrom::Start(0)).map_err(unreadable)?;
+    }
     let mut hint = Hint::new();
     hint.with_extension(if id == "pcm" { "wav" } else { id });
     let probed = symphonia::default::get_probe()
         .format(
             &hint,
-            MediaSourceStream::new(Box::new(Media(data)), Default::default()),
+            MediaSourceStream::new(Box::new(Media(data.clone())), Default::default()),
             &FormatOptions {
                 enable_gapless: true,
                 ..Default::default()
@@ -194,7 +249,7 @@ fn probe(mut data: Box<dyn crate::io::Source>, id: &str) -> Result<Probed, Fault
 
 /// Hands the whole recording to `take` in blocks of samples in [-1, 1].
 fn decode(
-    data: Box<dyn crate::io::Source>,
+    data: &Shared,
     id: &str,
     trim: Option<gapless::Trim>,
     report: &mut Report,
@@ -476,7 +531,7 @@ fn depth(params: &CodecParameters) -> Option<u32> {
         },
         codecs::CODEC_TYPE_ALAC => extra.get(5).map(|b| *b as u32).or(params.bits_per_sample),
         codecs::CODEC_TYPE_PCM_ALAW | codecs::CODEC_TYPE_PCM_MULAW => Some(16),
-        c if is_float(c) => Some(32),
+        c if float_bits(c).is_some() => Some(32),
         c if is_pcm(c) => params.bits_per_sample.or(params.bits_per_coded_sample),
         _ => None,
     }
@@ -503,14 +558,12 @@ fn is_pcm(codec: codecs::CodecType) -> bool {
     .contains(&codec)
 }
 
-fn is_float(codec: codecs::CodecType) -> bool {
-    [
-        codecs::CODEC_TYPE_PCM_F32LE,
-        codecs::CODEC_TYPE_PCM_F32BE,
-        codecs::CODEC_TYPE_PCM_F64LE,
-        codecs::CODEC_TYPE_PCM_F64BE,
-    ]
-    .contains(&codec)
+fn float_bits(codec: codecs::CodecType) -> Option<u32> {
+    match codec {
+        codecs::CODEC_TYPE_PCM_F32LE | codecs::CODEC_TYPE_PCM_F32BE => Some(32),
+        codecs::CODEC_TYPE_PCM_F64LE | codecs::CODEC_TYPE_PCM_F64BE => Some(64),
+        _ => None,
+    }
 }
 
 fn describe(params: &CodecParameters, spec: SignalSpec) -> Source {
@@ -525,6 +578,8 @@ fn describe(params: &CodecParameters, spec: SignalSpec) -> Source {
             16
         },
         beyond_24: depth.is_some_and(|b| b > 24),
+        float: float_bits(params.codec),
+        lossy: depth.is_none(),
         // A lossy stream without a proper index only has an estimate.
         frames: params.n_frames.filter(|_| depth.is_some()),
         expected: params.n_frames,
@@ -578,9 +633,26 @@ enum Kind {
 struct Writer {
     kind: Kind,
     bits: u32,
-    beyond_24: bool,
+    /// Written as 32-bit floating point, which holds anything.
+    floats: bool,
+    /// Counts the moments too loud for the integers the file holds.
+    watch_clipping: bool,
+    /// The sound had finer steps than the file keeps: what it was, and what
+    /// it became.
+    reduced: Option<[&'static str; 2]>,
     clipped: bool,
     folded: bool,
+}
+
+/// What the person asked for, and what is known of the sound before it plays.
+struct Wanted<'a> {
+    to: &'a str,
+    quality: Option<u8>,
+    tags: &'a tags::Tags,
+    /// The largest sample, for float sources going to WAV.
+    loudest: f32,
+    /// How much of the file is the sound, for the bitrate of a lossy source.
+    source_bytes: u64,
 }
 
 /// What our files say made them.
@@ -589,16 +661,13 @@ const VENDOR: &str = "Transfigure";
 const MOST_WAV: u64 = u32::MAX as u64 - 100;
 
 impl Writer {
-    fn new(
-        to: &str,
-        source: &Source,
-        quality: Option<u8>,
-        tags: &tags::Tags,
-        out: &mut dyn Sink,
-    ) -> Result<Self, Fault> {
+    fn new(source: &Source, wanted: &Wanted, out: &mut dyn Sink) -> Result<Self, Fault> {
+        let to = wanted.to;
+        // Louder than full scale: integers would cut it, so a float WAV keeps it.
+        let floats = to == "wav" && source.float.is_some() && wanted.loudest > 1.0001;
         let kind = match to {
             "wav" => {
-                let head = wav_head(source, tags);
+                let head = wav_head(source, wanted.tags, floats);
                 out.write(&head)?;
                 out.body()?;
                 Kind::Wav {
@@ -608,25 +677,32 @@ impl Writer {
             }
             "flac" => {
                 let mut flac = FlacWriter::new(source.channels, source.rate, source.bits)?;
-                flac.add_blocks(&tagwrite::flac_blocks(tags, VENDOR));
+                flac.add_blocks(&tagwrite::flac_blocks(wanted.tags, VENDOR));
                 out.write(&std::mem::take(&mut flac.out))?;
                 out.body()?;
                 Kind::Flac(Box::new(flac))
             }
-            "mp3" => Kind::Mp3(Box::new(Mp3::new(source, quality, tags))),
+            "mp3" => Kind::Mp3(Box::new(Mp3::new(source, wanted))),
             _ => return Err(format!("Unsupported audio output: {to}").into()),
+        };
+        let reduced = match (floats, source.float, source.beyond_24) {
+            (true, Some(64), _) => Some(["64-bit float", "32-bit float"]),
+            (true, ..) | (_, _, false) => None,
+            _ => Some(["32-bit or finer", "24-bit"]),
         };
         Ok(Self {
             folded: to == "mp3" && source.channels > 2,
-            beyond_24: to != "mp3" && source.beyond_24,
+            reduced: reduced.filter(|_| to != "mp3"),
+            watch_clipping: to != "mp3" && !floats,
+            floats,
             kind,
-            bits: source.bits,
+            bits: if floats { 32 } else { source.bits },
             clipped: false,
         })
     }
 
     fn push(&mut self, samples: &[f32], out: &mut dyn Sink) -> Result<(), Fault> {
-        if self.beyond_24 {
+        if self.watch_clipping {
             self.clipped |= samples.iter().any(|s| s.abs() > 1.0001);
         }
         let bits = self.bits;
@@ -639,7 +715,13 @@ impl Writer {
                     return Err("This recording is too long for a WAV file, which can’t be larger than 4 GB. Choose FLAC instead.".into());
                 }
                 let mut block = Vec::with_capacity(samples.len() * width);
-                whole.for_each(|s| block.extend_from_slice(&s.to_le_bytes()[..width]));
+                if self.floats {
+                    samples
+                        .iter()
+                        .for_each(|s| block.extend_from_slice(&s.to_le_bytes()));
+                } else {
+                    whole.for_each(|s| block.extend_from_slice(&s.to_le_bytes()[..width]));
+                }
                 out.write(&block)
             }
             Kind::Flac(w) => {
@@ -655,12 +737,8 @@ impl Writer {
         if self.folded {
             notes.push(Note::new(Code::Downmixed));
         }
-        if self.beyond_24 {
-            notes.push(Note::of(
-                Code::DepthReduced,
-                1,
-                ["32-bit or finer", "24-bit"],
-            ));
+        if let Some(sizes) = self.reduced {
+            notes.push(Note::of(Code::DepthReduced, 1, sizes));
         }
         if self.clipped {
             notes.push(Note::new(Code::Clipped));
@@ -698,10 +776,11 @@ fn quantize(s: f32, bits: u32) -> i32 {
 
 // ── WAV ─────────────────────────────────────────────────
 
-fn wav_head(source: &Source, tags: &tags::Tags) -> Vec<u8> {
-    let (channels, bits) = (source.channels as u32, source.bits);
+fn wav_head(source: &Source, tags: &tags::Tags, floats: bool) -> Vec<u8> {
+    let channels = source.channels as u32;
+    let bits = if floats { 32 } else { source.bits };
     let frame = channels * bits / 8;
-    let extensible = channels > 2 || bits > 16;
+    let extensible = channels > 2 || bits > 16 || floats;
     let mut out = Vec::new();
     out.extend(b"RIFF\0\0\0\0WAVEfmt ");
     out.extend(if extensible { 40u32 } else { 16 }.to_le_bytes());
@@ -718,7 +797,9 @@ fn wav_head(source: &Source, tags: &tags::Tags) -> Vec<u8> {
         let speakers = source.speakers.bits() & 0x3_ffff;
         let named = speakers.count_ones() == channels;
         out.extend(if named { speakers } else { 0 }.to_le_bytes());
-        out.extend(b"\x01\0\0\0\0\0\x10\0\x80\0\0\xaa\0\x38\x9b\x71");
+        // The format code, then the rest of the GUID that WAV formats share.
+        out.extend(if floats { 3u16 } else { 1 }.to_le_bytes());
+        out.extend(b"\0\0\0\0\x10\0\x80\0\0\xaa\0\x38\x9b\x71");
     }
     out.extend(tagwrite::wav_chunks(tags));
     out.extend(b"data\0\0\0\0");
@@ -757,6 +838,28 @@ fn mp3_bitrate(quality: Option<u8>, channels: usize, rate: u32) -> u32 {
     }
 }
 
+const STANDARD_KBPS: [u32; 18] = [
+    8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160, 192, 224, 256, 320,
+];
+
+/// The bitrate a lossy source took, near enough, from the size of its sound
+/// and how long it plays.
+fn lossy_kbps(source: &Source, bytes: u64) -> Option<u32> {
+    let frames = source.expected.filter(|n| source.lossy && *n > 0)?;
+    let seconds = frames as f64 / source.rate.max(1) as f64;
+    Some((bytes as f64 * 8.0 / 1000.0 / seconds).ceil() as u32)
+}
+
+/// The next of the usual bitrates at or above this one. Headers and tags make
+/// a file look a little bigger than its sound, so 5% over a rate is still it.
+fn next_standard(kbps: u32) -> u32 {
+    let shown = kbps as f64 / 1.05;
+    STANDARD_KBPS
+        .into_iter()
+        .find(|s| *s as f64 >= shown)
+        .unwrap_or(320)
+}
+
 struct Mp3 {
     encoder: rusty_mp3::Mp3Encoder,
     mix: Option<Vec<[f32; 2]>>,
@@ -770,12 +873,20 @@ struct Mp3 {
 }
 
 impl Mp3 {
-    fn new(source: &Source, quality: Option<u8>, tags: &tags::Tags) -> Self {
+    fn new(source: &Source, wanted: &Wanted) -> Self {
         let channels = source.channels.min(2);
         let rate = mp3_rate(source.rate);
+        let mut kbps = mp3_bitrate(wanted.quality, channels, rate);
+        // With no quality chosen, nothing is gained by asking for more than
+        // a lossy source had.
+        if wanted.quality.is_none()
+            && let Some(had) = lossy_kbps(source, wanted.source_bytes)
+        {
+            kbps = kbps.min(next_standard(had));
+        }
         Self {
             encoder: rusty_mp3::Mp3Encoder::new(rusty_mp3::Mp3EncoderConfig {
-                bitrate_kbps: mp3_bitrate(quality, channels, rate),
+                bitrate_kbps: kbps,
                 vbr_quality: None,
             }),
             mix: (source.channels > 2).then(|| stereo_mix(source)),
@@ -783,7 +894,7 @@ impl Mp3 {
             channels,
             rate,
             fresh: true,
-            id3: tagwrite::id3(tags).unwrap_or_default(),
+            id3: tagwrite::id3(wanted.tags).unwrap_or_default(),
         }
     }
 
@@ -897,6 +1008,21 @@ mod tests {
         assert_eq!(mp3_bitrate(None, 1, 44_100), 96);
         assert_eq!(mp3_bitrate(None, 1, 16_000), 48);
         assert_eq!(mp3_bitrate(Some(100), 2, 8_000), 64);
+    }
+
+    #[test]
+    fn a_lossy_bitrate_rounds_up_to_the_usual_ones_but_not_for_overhead() {
+        for (found, used) in [
+            (64, 64),
+            (66, 64),
+            (68, 80),
+            (97, 96),
+            (101, 112),
+            (129, 128),
+            (400, 320),
+        ] {
+            assert_eq!(next_standard(found), used, "{found} kbps");
+        }
     }
 
     #[test]

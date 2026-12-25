@@ -29,6 +29,26 @@ pub fn read(source: &mut dyn Source) -> Option<Trim> {
     edit_list(&mut at).or_else(|| itunes(&mut at))
 }
 
+/// How much of an MP4 file is the sound itself: what its `mdat` atoms hold.
+pub fn sound_bytes(source: &mut dyn Source) -> Option<u64> {
+    let len = source.len();
+    let mut at = At { source, len };
+    if at.bytes(4, 4)?.as_slice() != b"ftyp" {
+        return None;
+    }
+    let (mut pos, mut total) = (0, 0);
+    for _ in 0..64 {
+        let Some((kind, start, stop)) = atom(&mut at, pos, len) else {
+            break;
+        };
+        if &kind == b"mdat" {
+            total += stop - start;
+        }
+        pos = stop;
+    }
+    (total > 0).then_some(total)
+}
+
 fn be(b: &[u8]) -> u64 {
     b.iter().fold(0, |n, x| n << 8 | *x as u64)
 }

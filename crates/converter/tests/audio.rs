@@ -1043,3 +1043,161 @@ fn aud17_a_second_sound_track_is_mentioned() {
     let first = Sound::read(&out.files[0].data);
     assert!(first.tone(0, 440.0) > 0.1 && first.tone(0, 880.0) < 0.01);
 }
+
+// ── Bitrate and loudness ────────────────────────────────
+
+/// The bitrate in the header of the first frame of an MP3.
+fn mp3_kbps(mp3: &[u8]) -> u32 {
+    let start = if mp3.starts_with(b"ID3") {
+        10 + mp3[6..10].iter().fold(0, |n, b| n << 7 | *b as usize)
+    } else {
+        0
+    };
+    let (version, index) = ((mp3[start + 1] >> 3) & 3, (mp3[start + 2] >> 4) as usize);
+    assert_eq!(mp3[start], 0xff);
+    const V1: [u32; 15] = [
+        0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320,
+    ];
+    const V2: [u32; 15] = [0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160];
+    if version == 3 { V1[index] } else { V2[index] }
+}
+
+fn ten_seconds() -> Vec<u8> {
+    wav(2, 44_100, 16, &voice(44_100, 2, 10))
+}
+
+#[test]
+fn aud20_a_default_mp3_asks_for_no_more_than_a_lossy_source_had() {
+    let source = ten_seconds();
+    for (quality, had) in [(10u8, 96u32), (35, 128), (60, 160)] {
+        let mp3 = convert_with(&source, "wav", "mp3", Some(quality));
+        assert_eq!(mp3_kbps(&mp3), had, "quality {quality}");
+        // The same file again, with no quality chosen.
+        let again = convert_with(&mp3, "mp3", "mp3", None);
+        assert_eq!(mp3_kbps(&again), had, "from {had} kbps");
+        assert!(
+            again.len() < mp3.len() * 21 / 20,
+            "{} from {}",
+            again.len(),
+            mp3.len()
+        );
+        let back = Sound::read(&convert(&again, "mp3", "wav"));
+        assert_eq!(back.frames(), 441_000);
+        // A quality that is asked for is given.
+        let more = convert_with(&mp3, "mp3", "mp3", Some(100));
+        assert_eq!(mp3_kbps(&more), 320, "asked for 320 from {had}");
+    }
+    // A source that took more than the usual default doesn't raise it.
+    let rich = convert_with(&source, "wav", "mp3", Some(100));
+    assert_eq!(mp3_kbps(&rich), 320);
+    assert_eq!(mp3_kbps(&convert_with(&rich, "mp3", "mp3", None)), 192);
+    // Lossless sources have no such limit.
+    assert_eq!(mp3_kbps(&convert_with(&source, "wav", "mp3", None)), 192);
+}
+
+#[test]
+fn aud20_other_lossy_sources_set_the_default_too() {
+    // Four seconds of 64 kbps AAC.
+    let aac = fixture("aac64.m4a");
+    assert_eq!(mp3_kbps(&convert_with(&aac, "m4a", "mp3", None)), 64);
+    assert_eq!(mp3_kbps(&convert_with(&aac, "m4a", "mp3", Some(100))), 320);
+    // Mono has half the default of two channels, and a source of its own.
+    let mono = wav(1, 44_100, 16, &voice(44_100, 1, 10));
+    assert_eq!(mp3_kbps(&convert_with(&mono, "wav", "mp3", None)), 96);
+}
+
+fn convert_with(data: &[u8], from: &str, to: &str, quality: Option<u8>) -> Vec<u8> {
+    let mut config = serde_json::json!({ "from": from, "to": to });
+    if let Some(q) = quality {
+        config["quality"] = q.into();
+    }
+    check::convert_file(data, &config.to_string())
+        .unwrap()
+        .files
+        .remove(0)
+        .data
+}
+
+/// Float WAV from numbers, with channels.
+fn float_wav(channels: u16, rate: u32, samples: &[f32]) -> Vec<u8> {
+    let mut out = Cursor::new(Vec::new());
+    let mut w = hound::WavWriter::new(
+        &mut out,
+        hound::WavSpec {
+            channels,
+            sample_rate: rate,
+            bits_per_sample: 32,
+            sample_format: hound::SampleFormat::Float,
+        },
+    )
+    .unwrap();
+    samples.iter().for_each(|s| w.write_sample(*s).unwrap());
+    w.finalize().unwrap();
+    out.into_inner()
+}
+
+fn tone(rate: u32, count: usize, peak: f32) -> Vec<f32> {
+    (0..count)
+        .map(|i| peak * (std::f32::consts::TAU * 440.0 * i as f32 / rate as f32).sin())
+        .collect()
+}
+
+#[test]
+fn aud21_float_sound_above_full_scale_keeps_its_peaks_in_a_wav() {
+    for channels in [1u16, 2, 6] {
+        let one = tone(48_000, 4_000, 1.5);
+        let samples: Vec<f32> = one
+            .iter()
+            .flat_map(|s| vec![*s; channels as usize])
+            .collect();
+        let out = try_convert(&float_wav(channels, 48_000, &samples), "wav", "wav", 85).unwrap();
+        assert_eq!(out.notes, Vec::<String>::new(), "{channels} channels");
+        let mut reader = hound::WavReader::new(Cursor::new(&out.files[0].data)).unwrap();
+        assert_eq!(reader.spec().sample_format, hound::SampleFormat::Float);
+        assert_eq!(reader.spec().bits_per_sample, 32);
+        let back: Vec<f32> = reader.samples::<f32>().map(Result::unwrap).collect();
+        assert!(
+            back == samples,
+            "{channels} channels: peaks of 1.5 survive exactly"
+        );
+    }
+}
+
+#[test]
+fn aud21_float_sound_within_full_scale_still_becomes_24_bit() {
+    let out = try_convert(
+        &float_wav(1, 48_000, &tone(48_000, 4_000, 0.5)),
+        "wav",
+        "wav",
+        85,
+    )
+    .unwrap();
+    assert_eq!(Sound::read(&out.files[0].data).bits, 24);
+}
+
+#[test]
+fn aud21_what_has_to_be_cut_to_fit_is_said() {
+    let loud = float_wav(1, 48_000, &tone(48_000, 4_000, 1.5));
+    let flac = try_convert(&loud, "wav", "flac", 85).unwrap();
+    assert!(
+        flac.notes.iter().any(|n| n.contains("louder")),
+        "{:?}",
+        flac.notes
+    );
+    let back = Sound::read(&convert(&flac.files[0].data, "flac", "wav"));
+    let top = (1 << 23) - 1;
+    assert_eq!(back.samples.iter().max(), Some(&top));
+    // A moment that is not too loud has nothing to report.
+    let quiet = try_convert(
+        &float_wav(1, 48_000, &tone(48_000, 4_000, 0.9)),
+        "wav",
+        "flac",
+        85,
+    )
+    .unwrap();
+    assert!(
+        !quiet.notes.iter().any(|n| n.contains("louder")),
+        "{:?}",
+        quiet.notes
+    );
+}

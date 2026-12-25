@@ -487,7 +487,11 @@ fn genres(text: &str) -> String {
         if number.starts_with('(') {
             break;
         }
-        first = first.or(named(number));
+        first = first.or(match number {
+            "RX" => Some("Remix"),
+            "CR" => Some("Cover"),
+            n => named(n),
+        });
         text = after;
     }
     match (text.trim(), first) {
@@ -1117,7 +1121,8 @@ mod tests {
             assert_eq!(genres(text), "Pop", "{text}");
         }
         assert_eq!(genres("Deep House"), "Deep House");
-        assert_eq!(genres("(RX)"), "(RX)");
+        assert_eq!(genres("(RX)"), "Remix");
+        assert_eq!(genres("(13)(RX)"), "Pop");
     }
 
     #[test]

@@ -279,7 +279,7 @@ mod tests {
     #[test]
     fn base64_goes_there_and_back() {
         for n in 0..9 {
-            let data: Vec<u8> = (0..n).map(|i| i * 37).collect();
+            let data: Vec<u8> = (0..n).map(|i| (i * 37) as u8).collect();
             assert_eq!(super::super::tags::base64(&to_base64(&data)).unwrap(), data);
         }
         assert_eq!(to_base64(b"Ma"), b"TWE=");
