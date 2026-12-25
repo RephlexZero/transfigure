@@ -1,8 +1,9 @@
 //! OpenDocument Text (ODT) reading.
 
-use std::collections::HashMap;
+use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, HashSet};
 
-use super::{Block, Doc, Inlines, Span, Style, normalize_inlines, push_text};
+use super::{Block, Doc, Inlines, NoteList, Omitted, Span, Style, normalize_inlines, push_text};
 use crate::xml::{self, Element, Node};
 
 #[derive(Default)]
@@ -19,12 +20,20 @@ struct Ctx {
     styles: HashMap<String, StyleDef>,
     /// list style → per-level "is numbered"
     lists: HashMap<String, Vec<bool>>,
+    /// Embedded objects (`Object 1`) that are equations.
+    equations: HashSet<String>,
+    notes: RefCell<NoteList>,
+    reading_a_note: Cell<bool>,
+    omitted: RefCell<Omitted>,
 }
 
-pub fn read(input: &[u8]) -> Result<Doc, String> {
+pub fn read(input: &[u8], notes: &mut Vec<String>) -> Result<Doc, String> {
     let content = xml::zip_entry(input, "content.xml")?
         .ok_or_else(|| "content.xml not found — is this an OpenDocument file?".to_string())?;
-    let mut ctx = Ctx::default();
+    let mut ctx = Ctx {
+        equations: equation_objects(input),
+        ..Ctx::default()
+    };
     if let Some(styles) = xml::zip_entry(input, "styles.xml")? {
         collect_styles(&xml::parse(&styles)?, &mut ctx);
     }
@@ -33,9 +42,38 @@ pub fn read(input: &[u8]) -> Result<Doc, String> {
     let text = root
         .find("office:text")
         .ok_or_else(|| "ODT has no text body".to_string())?;
-    Ok(Doc {
-        blocks: blocks(text, &ctx, None, 0),
-    })
+    let mut blocks = blocks(text, &ctx, None, 0);
+    ctx.notes.take().append_to(&mut blocks);
+    ctx.omitted.take().report(notes);
+    Ok(Doc { blocks })
+}
+
+/// The embedded objects (`Object 1`, …) that hold a formula.
+fn equation_objects(input: &[u8]) -> HashSet<String> {
+    let Ok(mut zip) = zip::ZipArchive::new(std::io::Cursor::new(input)) else {
+        return HashSet::new();
+    };
+    let names: Vec<String> = (0..zip.len())
+        .filter_map(|i| {
+            zip.by_index(i)
+                .ok()
+                .and_then(|f| f.name().ok().map(|n| n.to_string()))
+        })
+        .filter_map(|n| n.strip_suffix("/content.xml").map(str::to_string))
+        .filter(|n| n.starts_with("Object"))
+        .collect();
+    let mut found = HashSet::new();
+    for name in names {
+        let mut text = String::new();
+        let read = zip
+            .by_name(&format!("{name}/content.xml"))
+            .ok()
+            .and_then(|mut f| std::io::Read::read_to_string(&mut f, &mut text).ok());
+        if read.is_some() && text.contains("<math") {
+            found.insert(name);
+        }
+    }
+    found
 }
 
 fn collect_styles(root: &Element, ctx: &mut Ctx) {
@@ -260,11 +298,50 @@ fn collect(el: &Element, ctx: &Ctx, style: Style, link: Option<&str>, out: &mut 
                 }
                 "text:tab" => push_text(out, "\t", style, link),
                 "text:line-break" => out.push(Span::line_break()),
-                "text:note" | "office:annotation" | "text:bookmark-ref" => {}
+                "text:note" => {
+                    let marker = note_marker(c, ctx);
+                    push_text(out, &marker, style, None);
+                }
+                "draw:frame" => frame(c, ctx, style, link, out),
+                // A picture's title and description are not body text.
+                "svg:title" | "svg:desc" | "office:annotation" | "text:bookmark-ref" => {}
                 _ => collect(c, ctx, style, link, out),
             },
         }
     }
+}
+
+/// A frame holds a picture, an object such as a formula, or a text box.
+/// Pictures and objects are left out and counted; a text box's text stays.
+fn frame(frame: &Element, ctx: &Ctx, style: Style, link: Option<&str>, out: &mut Inlines) {
+    if frame.child("draw:image").is_some() {
+        ctx.omitted.borrow_mut().pictures += 1;
+    } else if let Some(object) = frame.child("draw:object") {
+        let directory = object
+            .attr("xlink:href")
+            .map(|h| h.trim_start_matches("./").to_string());
+        let mut omitted = ctx.omitted.borrow_mut();
+        if directory.is_some_and(|d| ctx.equations.contains(&d)) {
+            omitted.equations += 1;
+        } else {
+            omitted.objects += 1;
+        }
+    } else {
+        collect(frame, ctx, style, link, out);
+    }
+}
+
+/// The marker for a footnote or endnote, whose text goes in the Notes list.
+fn note_marker(note: &Element, ctx: &Ctx) -> String {
+    let Some(body) = note.child("text:note-body") else {
+        return String::new();
+    };
+    if ctx.reading_a_note.replace(true) {
+        return String::new();
+    }
+    let blocks = blocks(body, ctx, None, 0);
+    ctx.reading_a_note.set(false);
+    ctx.notes.borrow_mut().add(blocks)
 }
 
 /// Text of a preformatted paragraph with explicit spaces restored.

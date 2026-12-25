@@ -9,7 +9,10 @@ use std::collections::HashMap;
 use encoding_rs::{Encoding, WINDOWS_1252};
 
 use super::docx::{Item, group_lists};
-use super::{Block, Doc, Inlines, Omitted, Span, Style, normalize_inlines, push_text};
+use super::{
+    Block, Doc, Inlines, NoteList, Omitted, Span, Style, hyperlink_target, normalize_inlines,
+    push_text,
+};
 
 const MAX_GROUP_DEPTH: usize = 200;
 const DEFAULT_SIZE: u16 = 24;
@@ -188,6 +191,7 @@ enum Dest {
     StyleSheet,
     FieldInstruction,
     ListLabel,
+    Note,
 }
 
 #[derive(Clone, Default)]
@@ -290,6 +294,9 @@ struct Reader {
     list_label: String,
     finished_label: Option<String>,
 
+    notes: NoteList,
+    note_count: usize,
+    note: Inlines,
     paragraph: Inlines,
     smallest_size: u16,
     in_row: bool,
@@ -330,6 +337,9 @@ impl Reader {
             field_link: None,
             list_label: String::new(),
             finished_label: None,
+            notes: NoteList::default(),
+            note_count: 0,
+            note: Vec::new(),
             paragraph: Vec::new(),
             smallest_size: u16::MAX,
             in_row: false,
@@ -423,6 +433,10 @@ impl Reader {
             Dest::ListLabel => {
                 self.finished_label = Some(std::mem::take(&mut self.list_label));
             }
+            Dest::Note => {
+                let text = normalize_inlines(std::mem::take(&mut self.note));
+                self.notes.add(vec![Block::Para(text)]);
+            }
             _ => {}
         }
     }
@@ -436,7 +450,7 @@ impl Reader {
             Dest::Skip | Dest::FieldInstruction => {}
             Dest::FontTable => self.font_word(name, param),
             Dest::StyleSheet => self.style_word(name, param),
-            Dest::Body | Dest::ListLabel => self.body_word(name, param),
+            Dest::Body | Dest::ListLabel | Dest::Note => self.body_word(name, param),
         }
     }
 
@@ -507,6 +521,9 @@ impl Reader {
 
     fn body_word(&mut self, name: &str, param: Option<i32>) {
         let on = param != Some(0);
+        if self.dest() == Dest::Note && matches!(name, "par" | "sect" | "page" | "line") {
+            return self.emit(" ");
+        }
         match name {
             "par" | "sect" | "page" => self.end_paragraph(),
             "line" => self.paragraph.push(Span::line_break()),
@@ -559,9 +576,25 @@ impl Reader {
             | "footerl" | "footerr" | "footerf" | "pict" | "object" | "listtable"
             | "listoverridetable" | "revtbl" | "rsidtbl" | "generator" | "themedata"
             | "colorschememapping" | "latentstyles" | "datastore" | "xmlnstbl" | "background"
-            | "footnote" | "shpinst" => self.state().dest = Dest::Skip,
+            | "shpinst" => self.state().dest = Dest::Skip,
+            "footnote" => self.start_note(),
             _ => {}
         }
+    }
+
+    /// The text of a footnote goes to the Notes list; a marker stands for
+    /// it in the paragraph.
+    fn start_note(&mut self) {
+        self.note_count += 1;
+        let marker = format!("[{}]", self.note_count);
+        let state = self.stack.last().expect("the outermost group");
+        let style = Style {
+            bold: state.bold,
+            italic: state.italic,
+            ..Style::default()
+        };
+        push_text(&mut self.paragraph, &marker, style, None);
+        self.state().dest = Dest::Note;
     }
 
     // ── Text ──
@@ -628,6 +661,7 @@ impl Reader {
             Dest::Body => self.emit_body(text),
             Dest::FieldInstruction => self.field_instruction.push_str(text),
             Dest::ListLabel => self.list_label.push_str(text),
+            Dest::Note => push_text(&mut self.note, text, Style::default(), None),
             Dest::StyleSheet => self.emit_style_name(text),
             Dest::Skip | Dest::FontTable => {}
         }
@@ -757,7 +791,6 @@ impl Reader {
         }
         self.end_paragraph();
         self.flush_table();
-        self.omitted.report(notes);
 
         let body_size = self
             .size_chars
@@ -772,9 +805,10 @@ impl Reader {
                 Raw::Paragraph(p) => items.push(paragraph_item(p, body_size)),
             }
         }
-        Doc {
-            blocks: group_lists(items),
-        }
+        self.omitted.report(notes);
+        let mut blocks = group_lists(items);
+        self.notes.append_to(&mut blocks);
+        Doc { blocks }
     }
 }
 
@@ -830,19 +864,4 @@ fn paragraph_item(p: RawParagraph, body_size: u16) -> Item {
         Some(level) => Block::Heading(level, p.inlines),
         None => Block::Para(p.inlines),
     })
-}
-
-/// The address in a `HYPERLINK "…"` field instruction. Links to somewhere
-/// inside the document (`\l`) have no address to keep.
-fn hyperlink_target(instruction: &str) -> Option<String> {
-    let rest = instruction.trim().strip_prefix("HYPERLINK")?;
-    if rest.contains("\\l ") || rest.contains("\\l\"") {
-        return None;
-    }
-    let rest = rest.trim_start();
-    let target = match rest.strip_prefix('"') {
-        Some(quoted) => quoted.split('"').next()?,
-        None => rest.split_whitespace().next()?,
-    };
-    (!target.is_empty() && !target.starts_with('\\')).then(|| target.to_string())
 }

@@ -145,6 +145,48 @@ fn spans_text_mut(spans: &mut [Span], f: &mut dyn FnMut(&mut String)) {
     }
 }
 
+/// Footnotes and endnotes, numbered in the order they are referenced, to be
+/// listed under a "Notes" heading at the end of the document.
+#[derive(Default)]
+pub(super) struct NoteList {
+    bodies: Vec<Vec<Block>>,
+}
+
+impl NoteList {
+    /// Keep a note and return the marker that stands for it in the text.
+    pub fn add(&mut self, body: Vec<Block>) -> String {
+        self.bodies.push(body);
+        format!("[{}]", self.bodies.len())
+    }
+
+    pub fn append_to(self, blocks: &mut Vec<Block>) {
+        if self.bodies.is_empty() {
+            return;
+        }
+        blocks.push(Block::Heading(2, vec![Span::plain("Notes")]));
+        blocks.push(Block::List {
+            ordered: true,
+            start: 1,
+            items: self.bodies,
+        });
+    }
+}
+
+/// The address in a `HYPERLINK "…"` field instruction. Links to somewhere
+/// inside the document (`\l`) have no address to keep.
+pub(super) fn hyperlink_target(instruction: &str) -> Option<String> {
+    let rest = instruction.trim().strip_prefix("HYPERLINK")?;
+    if rest.contains("\\l ") || rest.contains("\\l\"") {
+        return None;
+    }
+    let rest = rest.trim_start();
+    let target = match rest.strip_prefix('"') {
+        Some(quoted) => quoted.split('"').next()?,
+        None => rest.split_whitespace().next()?,
+    };
+    (!target.is_empty() && !target.starts_with('\\')).then(|| target.to_string())
+}
+
 /// Concatenated text of some inlines, with line breaks as spaces.
 pub fn plain_text(inlines: &[Span]) -> String {
     let mut s = String::new();
@@ -259,13 +301,29 @@ fn text_of(input: &[u8], from: &str, notes: &mut Vec<String>) -> Result<String, 
     Ok(text)
 }
 
+/// Read with a tally of what is left out, and say so in `notes`.
+fn counted(notes: &mut Vec<String>, read: impl FnOnce(&mut Omitted) -> Doc) -> Doc {
+    let mut omitted = Omitted::default();
+    let doc = read(&mut omitted);
+    omitted.report(notes);
+    doc
+}
+
 fn read_format(input: &[u8], from: &str, notes: &mut Vec<String>) -> Result<Doc, String> {
     match from {
-        "md" => Ok(markdown::read(&text_of(input, from, notes)?)),
-        "html" => Ok(html::read(&text_of(input, from, notes)?)),
+        "md" => {
+            let text = text_of(input, from, notes)?;
+            Ok(counted(notes, |omitted| {
+                markdown::read_counting(&text, omitted)
+            }))
+        }
+        "html" => {
+            let text = text_of(input, from, notes)?;
+            Ok(counted(notes, |omitted| html::read(&text, omitted)))
+        }
         "txt" => Ok(text::read(&text_of(input, from, notes)?)),
-        "docx" => docx::read(input),
-        "odt" => odt::read(input),
+        "docx" => docx::read(input, notes),
+        "odt" => odt::read(input, notes),
         "rtf" => rtf::read(input, notes),
         "pdf" => pdf_in::read(input),
         _ => Err(format!("Unsupported document format: {from}")),

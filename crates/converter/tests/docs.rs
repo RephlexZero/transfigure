@@ -28,6 +28,10 @@ fn text_of(output: &Output) -> String {
     String::from_utf8(output.files[0].data.clone()).expect("text output")
 }
 
+fn txt_of(data: &[u8], from: &str) -> String {
+    text_of(&convert(data, from, "txt"))
+}
+
 fn md_of(data: &[u8], from: &str) -> String {
     text_of(&convert(data, from, "md"))
 }
@@ -302,4 +306,134 @@ fn pdf_needs_no_note_for_what_it_can_write_or_stand_in_for() {
         text.contains("Café naïve “quoted” – € 5 <= 6 -> 7, c, n, é."),
         "{text}"
     );
+}
+
+// ── Nothing vanishes without a word ─────────────────────
+
+fn has_note(out: &Output, note: &str) -> bool {
+    out.notes.iter().any(|n| n == note)
+}
+
+fn occurrences(text: &str, needle: &str) -> usize {
+    text.matches(needle).count()
+}
+
+#[test]
+fn docx_footnotes_and_endnotes_become_a_numbered_notes_list() {
+    let txt = txt_of(&fixture("word.docx"), "docx");
+    assert!(txt.contains("Footnote here[1] and endnote[2]."), "{txt}");
+    assert!(txt.contains("Notes\n-----"), "{txt}");
+    assert!(
+        txt.contains("1. FOOTNOTEBODY text\n2. ENDNOTEBODY text"),
+        "{txt}"
+    );
+}
+
+#[test]
+fn odt_footnotes_become_a_numbered_notes_list() {
+    let txt = txt_of(&fixture("lo.odt"), "odt");
+    assert!(txt.contains("Footnoted claim[1] continues here."), "{txt}");
+    assert!(
+        txt.contains("1. FOOTNOTEBODY source is Smith 2024."),
+        "{txt}"
+    );
+}
+
+#[test]
+fn rtf_footnotes_become_a_numbered_notes_list() {
+    let txt = txt_of(&fixture("hand.rtf"), "rtf");
+    assert!(txt.contains("Note[1] after"), "{txt}");
+    assert!(txt.contains("1. FOOTNOTEBODY"), "{txt}");
+}
+
+#[test]
+fn markdown_footnotes_are_numbered_in_order_of_reference() {
+    let md = "Text[^b] more[^a] again[^b].\n\n[^a]: Alpha body.\n[^b]: Bravo body.\n";
+    let txt = txt_of(md.as_bytes(), "md");
+    assert!(txt.contains("Text[1] more[2] again[1]."), "{txt}");
+    assert!(txt.contains("1. Bravo body.\n2. Alpha body."), "{txt}");
+}
+
+#[test]
+fn docx_reads_text_boxes_once() {
+    let txt = txt_of(&fixture("word.docx"), "docx");
+    assert_eq!(occurrences(&txt, "TEXTBOX words"), 1, "{txt}");
+    assert!(txt.contains("Para with text box"), "{txt}");
+}
+
+#[test]
+fn docx_equations_become_plain_text_and_say_so() {
+    let out = convert(&fixture("word.docx"), "docx", "txt");
+    assert!(text_of(&out).contains("Math: a+b=c"));
+    assert!(
+        has_note(
+            &out,
+            "1 equation in this document was turned into plain text."
+        ),
+        "{:?}",
+        out.notes
+    );
+}
+
+#[test]
+fn docx_keeps_moved_text_symbols_nested_tables_and_field_links() {
+    let md = md_of(&fixture("word.docx"), "docx");
+    for expected in [
+        "inserted MOVEDTO text",
+        "Symbol: α co",
+        "NESTEDTABLE cell",
+        "[Field link](https://field.example.com)",
+    ] {
+        assert!(md.contains(expected), "{expected:?} missing from {md}");
+    }
+}
+
+#[test]
+fn docx_hidden_text_stays_hidden() {
+    let txt = txt_of(&fixture("word.docx"), "docx");
+    assert!(!txt.contains("HIDDENTEXT"), "{txt}");
+    assert!(!txt.contains("DELETED"), "{txt}");
+}
+
+#[test]
+fn pictures_left_out_of_documents_are_counted() {
+    for (name, from) in [
+        ("word.docx", "docx"),
+        ("lo.docx", "docx"),
+        ("lo.odt", "odt"),
+        ("lo.rtf", "rtf"),
+    ] {
+        let out = convert(&fixture(name), from, "txt");
+        assert!(
+            has_note(&out, "1 picture in this document was left out."),
+            "{name}: {:?}",
+            out.notes
+        );
+    }
+}
+
+#[test]
+fn odt_picture_titles_are_not_body_text() {
+    let txt = txt_of(&fixture("lo.odt"), "odt");
+    assert!(!txt.contains("Checker picture"), "{txt}");
+}
+
+#[test]
+fn markdown_pictures_keep_their_description_and_are_counted() {
+    let md = "A ![Alt text](a.png) and ![](data:image/png;base64,AAAA) and ![](https://example.com/p.png).\n";
+    let out = convert(md.as_bytes(), "md", "txt");
+    assert_eq!(
+        text_of(&out).trim(),
+        "A Alt text and [picture] and https://example.com/p.png."
+    );
+    assert_eq!(out.notes, ["3 pictures in this document were left out."]);
+}
+
+#[test]
+fn html_pictures_keep_their_alt_text_and_are_counted() {
+    let html = r#"<p>Logo: <img alt="Company logo" src="logo.png"> and <img src="b.png"></p>"#;
+    let out = convert(html.as_bytes(), "html", "docx");
+    assert_eq!(out.notes, ["2 pictures in this document were left out."]);
+    let back = txt_of(&out.files[0].data, "docx");
+    assert!(back.contains("Company logo"), "{back}");
 }

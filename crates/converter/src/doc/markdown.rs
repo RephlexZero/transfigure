@@ -1,7 +1,9 @@
+use std::collections::HashMap;
+
 use comrak::nodes::{AstNode, ListType, NodeValue};
 use comrak::{Arena, Options};
 
-use super::{Block, Doc, Inlines, Span, Style, html, push_text};
+use super::{Block, Doc, Inlines, NoteList, Omitted, Span, Style, html, push_text};
 
 fn options() -> Options<'static> {
     let mut o = Options::default();
@@ -25,32 +27,60 @@ pub fn to_html(md: &str) -> String {
 // ── Reader ──────────────────────────────────────────────
 
 pub fn read(md: &str) -> Doc {
-    let arena = Arena::new();
-    let root = comrak::parse_document(&arena, md, &options());
-    Doc {
-        blocks: blocks(root),
-    }
+    read_counting(md, &mut Omitted::default())
 }
 
-fn blocks<'a>(node: &'a AstNode<'a>) -> Vec<Block> {
+/// Read Markdown, counting the pictures that can only be kept as their
+/// description.
+pub fn read_counting(md: &str, omitted: &mut Omitted) -> Doc {
+    let arena = Arena::new();
+    let root = comrak::parse_document(&arena, md, &options());
+    let mut ctx = Ctx {
+        omitted,
+        notes: NoteList::default(),
+        definitions: HashMap::new(),
+        markers: HashMap::new(),
+    };
+    for definition in root.children() {
+        let value = definition.data.borrow().value.clone();
+        if let NodeValue::FootnoteDefinition(d) = value {
+            let body = blocks(definition, &mut ctx);
+            ctx.definitions.insert(d.name, body);
+        }
+    }
+    let mut blocks = blocks(root, &mut ctx);
+    ctx.notes.append_to(&mut blocks);
+    Doc { blocks }
+}
+
+struct Ctx<'o> {
+    omitted: &'o mut Omitted,
+    notes: NoteList,
+    /// Footnote name → its body, until it is first referred to.
+    definitions: HashMap<String, Vec<Block>>,
+    /// Footnote name → the marker standing for it in the text.
+    markers: HashMap<String, String>,
+}
+
+fn blocks<'a>(node: &'a AstNode<'a>, ctx: &mut Ctx) -> Vec<Block> {
     let mut out = Vec::new();
     for child in node.children() {
         let value = child.data.borrow().value.clone();
         match value {
             NodeValue::Paragraph => {
-                let inl = inlines_of(child);
+                let inl = inlines_of(child, ctx);
                 if !inl.is_empty() {
                     out.push(Block::Para(inl));
                 }
             }
-            NodeValue::Heading(h) => out.push(Block::Heading(h.level, inlines_of(child))),
+            NodeValue::Heading(h) => out.push(Block::Heading(h.level, inlines_of(child, ctx))),
             NodeValue::List(l) => out.push(Block::List {
                 ordered: l.list_type == ListType::Ordered,
                 start: l.start.max(1) as u32,
-                items: child.children().map(list_item).collect(),
+                items: child.children().map(|item| list_item(item, ctx)).collect(),
             }),
             NodeValue::BlockQuote | NodeValue::MultilineBlockQuote(_) | NodeValue::Alert(_) => {
-                out.push(Block::Quote(blocks(child)))
+                out.push(Block::Quote(blocks(child, ctx)))
             }
             NodeValue::CodeBlock(c) => {
                 out.push(Block::Code(c.literal.trim_end_matches('\n').to_string()))
@@ -59,21 +89,22 @@ fn blocks<'a>(node: &'a AstNode<'a>) -> Vec<Block> {
             NodeValue::Table(_) => {
                 let rows: Vec<Vec<Inlines>> = child
                     .children()
-                    .map(|row| row.children().map(inlines_of).collect())
+                    .map(|row| row.children().map(|cell| inlines_of(cell, ctx)).collect())
                     .collect();
                 if !rows.is_empty() {
                     out.push(Block::Table(rows));
                 }
             }
-            NodeValue::HtmlBlock(h) => out.extend(html::read(&h.literal).blocks),
-            _ => out.extend(blocks(child)),
+            NodeValue::HtmlBlock(h) => out.extend(html::read(&h.literal, ctx.omitted).blocks),
+            NodeValue::FootnoteDefinition(_) => {}
+            _ => out.extend(blocks(child, ctx)),
         }
     }
     out
 }
 
-fn list_item<'a>(item: &'a AstNode<'a>) -> Vec<Block> {
-    let mut b = blocks(item);
+fn list_item<'a>(item: &'a AstNode<'a>, ctx: &mut Ctx) -> Vec<Block> {
+    let mut b = blocks(item, ctx);
     if let NodeValue::TaskItem(mark) = item.data.borrow().value {
         let prefix = if mark.is_some() { "[x] " } else { "[ ] " };
         match b.first_mut() {
@@ -84,13 +115,19 @@ fn list_item<'a>(item: &'a AstNode<'a>) -> Vec<Block> {
     b
 }
 
-fn inlines_of<'a>(node: &'a AstNode<'a>) -> Inlines {
+fn inlines_of<'a>(node: &'a AstNode<'a>, ctx: &mut Ctx) -> Inlines {
     let mut out = Vec::new();
-    collect(node, Style::default(), None, &mut out);
+    collect(node, Style::default(), None, &mut out, ctx);
     out
 }
 
-fn collect<'a>(node: &'a AstNode<'a>, style: Style, link: Option<&str>, out: &mut Inlines) {
+fn collect<'a>(
+    node: &'a AstNode<'a>,
+    style: Style,
+    link: Option<&str>,
+    out: &mut Inlines,
+    ctx: &mut Ctx,
+) {
     for child in node.children() {
         let value = child.data.borrow().value.clone();
         match value {
@@ -114,6 +151,7 @@ fn collect<'a>(node: &'a AstNode<'a>, style: Style, link: Option<&str>, out: &mu
                 },
                 link,
                 out,
+                ctx,
             ),
             NodeValue::Strong => collect(
                 child,
@@ -123,6 +161,7 @@ fn collect<'a>(node: &'a AstNode<'a>, style: Style, link: Option<&str>, out: &mu
                 },
                 link,
                 out,
+                ctx,
             ),
             NodeValue::Strikethrough => collect(
                 child,
@@ -132,20 +171,93 @@ fn collect<'a>(node: &'a AstNode<'a>, style: Style, link: Option<&str>, out: &mu
                 },
                 link,
                 out,
+                ctx,
             ),
-            NodeValue::Link(l) => collect(child, style, Some(&l.url), out),
-            NodeValue::Image(_) => collect(child, style, link, out),
+            NodeValue::Link(l) => collect(child, style, Some(&l.url), out, ctx),
+            NodeValue::Image(l) => {
+                let mut alt = Vec::new();
+                collect(child, style, link, &mut alt, ctx);
+                picture(alt, &l.url, style, link, out, ctx);
+            }
             NodeValue::FootnoteReference(r) => {
-                push_text(out, &format!("[{}]", r.name), style, link)
+                let marker = footnote_marker(&r.name, ctx);
+                push_text(out, &marker, style, link)
             }
-            NodeValue::HtmlInline(h) => {
-                if h.to_ascii_lowercase().starts_with("<br") {
-                    out.push(Span::line_break());
-                }
-            }
-            _ => collect(child, style, link, out),
+            NodeValue::HtmlInline(h) => html_inline(&h, style, link, out, ctx),
+            _ => collect(child, style, link, out, ctx),
         }
     }
+}
+
+/// A picture cannot be kept, so its description stands in for it: the alt
+/// text, or else the address it came from.
+fn picture(
+    mut alt: Inlines,
+    source: &str,
+    style: Style,
+    link: Option<&str>,
+    out: &mut Inlines,
+    ctx: &mut Ctx,
+) {
+    ctx.omitted.pictures += 1;
+    if !alt.is_empty() {
+        out.append(&mut alt);
+    } else if source.starts_with("data:") || source.is_empty() {
+        push_text(out, "[picture]", style, link);
+    } else {
+        push_text(out, source, style, Some(link.unwrap_or(source)));
+    }
+}
+
+fn html_inline(tag: &str, style: Style, link: Option<&str>, out: &mut Inlines, ctx: &mut Ctx) {
+    let lower = tag.to_ascii_lowercase();
+    if lower.starts_with("<br") {
+        out.push(Span::line_break());
+    } else if lower.starts_with("<img") {
+        let alt = attribute(tag, "alt").unwrap_or_default();
+        let source = attribute(tag, "src").unwrap_or_default();
+        let alt = if alt.is_empty() {
+            Vec::new()
+        } else {
+            vec![Span::plain(alt)]
+        };
+        picture(alt, &source, style, link, out, ctx);
+    }
+}
+
+/// The value of an attribute in one HTML tag, quoted either way.
+fn attribute(tag: &str, name: &str) -> Option<String> {
+    let lower = tag.to_ascii_lowercase();
+    let mut from = 0;
+    while let Some(found) = lower[from..].find(name) {
+        let at = from + found;
+        from = at + name.len();
+        let before_ok = at > 0 && lower.as_bytes()[at - 1].is_ascii_whitespace();
+        let rest = lower[from..].trim_start();
+        if before_ok && rest.starts_with('=') {
+            let value = tag[tag.len() - rest.len() + 1..].trim_start();
+            return Some(match value.chars().next()? {
+                quote @ ('"' | '\'') => value[1..].split(quote).next()?.to_string(),
+                _ => value
+                    .split(|c: char| c.is_whitespace() || c == '>')
+                    .next()?
+                    .to_string(),
+            });
+        }
+    }
+    None
+}
+
+fn footnote_marker(name: &str, ctx: &mut Ctx) -> String {
+    if let Some(marker) = ctx.markers.get(name) {
+        return marker.clone();
+    }
+    let Some(body) = ctx.definitions.remove(name) else {
+        return format!("[{name}]");
+    };
+    let marker = ctx.notes.add(body);
+    ctx.markers.insert(name.to_string(), marker.clone());
+    marker
 }
 
 // ── Writer ──────────────────────────────────────────────

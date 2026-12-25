@@ -1,4 +1,4 @@
-use super::{Block, Doc, Span, markdown};
+use super::{Block, Doc, Omitted, Span, markdown};
 
 /// HTML → Markdown via htmd, which copes with arbitrary real-world markup.
 pub fn to_markdown(html: &str) -> String {
@@ -21,8 +21,8 @@ pub fn to_markdown(html: &str) -> String {
         .to_string()
 }
 
-pub fn read(html: &str) -> Doc {
-    markdown::read(&to_markdown(html))
+pub fn read(html: &str, omitted: &mut Omitted) -> Doc {
+    markdown::read_counting(&to_markdown(html), omitted)
 }
 
 // ── Writer ──────────────────────────────────────────────
