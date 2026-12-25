@@ -38,9 +38,7 @@ fn write_noted(value: &Value, to: &str) -> Result<(String, Vec<String>), String>
     let mut notes = Vec::new();
     let mut out = match to {
         "json" => serde_json::to_string_pretty(value).map_err(|e| e.to_string())?,
-        "yaml" => {
-            serde_yaml_ng::to_string(&to_yaml(value)).map_err(|e| format!("YAML error: {e}"))?
-        }
+        "yaml" => write_yaml(value),
         "toml" => write_toml(value, &mut notes)?,
         "xml" => write_xml(value),
         _ => return Err(format!("Unsupported data output: {to}")),
@@ -57,7 +55,11 @@ fn read_yaml(text: &str) -> Result<Value, String> {
     use serde::Deserialize;
     let mut docs = Vec::new();
     for doc in serde_yaml_ng::Deserializer::from_str(text) {
-        let v = serde_yaml_ng::Value::deserialize(doc).map_err(|e| format!("Invalid YAML: {e}"))?;
+        let mut v =
+            serde_yaml_ng::Value::deserialize(doc).map_err(|e| format!("Invalid YAML: {e}"))?;
+        v.apply_merge().map_err(|_| {
+            "This YAML file has a merge key (<<) that doesn’t point to a mapping.".to_string()
+        })?;
         docs.push(from_yaml(v));
     }
     Ok(match docs.len() {
@@ -103,24 +105,108 @@ fn from_yaml(v: serde_yaml_ng::Value) -> Value {
     }
 }
 
-fn to_yaml(v: &Value) -> serde_yaml_ng::Value {
-    use serde_yaml_ng::Value as Y;
+const YAML_WORDS: [&str; 9] = ["y", "n", "yes", "no", "on", "off", "true", "false", "null"];
+
+/// Plain text that every YAML reader takes as a string: it starts with a
+/// letter, so it is no number, date, time, `=` or `<<`, and is no word YAML
+/// 1.1 turns into a boolean or null.
+fn is_plain_yaml(text: &str) -> bool {
+    text.chars().next().is_some_and(char::is_alphabetic)
+        && text
+            .chars()
+            .all(|c| c.is_alphanumeric() || " _-./,@()+:=?&%".contains(c))
+        && !text.ends_with([' ', ':'])
+        && !text.contains(": ")
+        && !YAML_WORDS.contains(&text.to_lowercase().as_str())
+}
+
+fn yaml_text(text: &str) -> String {
+    if is_plain_yaml(text) {
+        text.to_string()
+    } else {
+        serde_json::to_string(text).expect("a string is JSON")
+    }
+}
+
+/// Integers and decimals as written; exponents as a decimal with a point,
+/// which is the only exponent form YAML 1.1 reads as a number.
+fn yaml_number(n: &Number) -> String {
+    let token = n.to_string();
+    let plain = token.trim_start_matches('-');
+    if plain.bytes().all(|b| b.is_ascii_digit() || b == b'.') {
+        return token;
+    }
+    match n.as_f64().filter(|f| f.is_finite()) {
+        Some(f) if f.fract() == 0.0 => format!("{f:.1}"),
+        Some(f) => f.to_string(),
+        None => yaml_text(&token),
+    }
+}
+
+fn yaml_scalar(v: &Value) -> String {
     match v {
-        Value::Null => Y::Null,
-        Value::Bool(b) => Y::Bool(*b),
-        Value::Number(n) => Y::Number(
-            n.as_i64()
-                .map(Into::into)
-                .or_else(|| n.as_u64().map(Into::into))
-                .unwrap_or_else(|| n.as_f64().unwrap_or(f64::NAN).into()),
-        ),
-        Value::String(s) => Y::String(s.clone()),
-        Value::Array(a) => Y::Sequence(a.iter().map(to_yaml).collect()),
-        Value::Object(o) => Y::Mapping(
-            o.iter()
-                .map(|(k, v)| (Y::String(k.clone()), to_yaml(v)))
-                .collect(),
-        ),
+        Value::Null => "null".into(),
+        Value::Bool(b) => b.to_string(),
+        Value::Number(n) => yaml_number(n),
+        Value::String(s) => yaml_text(s),
+        Value::Array(_) => "[]".into(),
+        Value::Object(_) => "{}".into(),
+    }
+}
+
+fn is_yaml_block(v: &Value) -> bool {
+    match v {
+        Value::Array(a) => !a.is_empty(),
+        Value::Object(o) => !o.is_empty(),
+        _ => false,
+    }
+}
+
+fn write_yaml(value: &Value) -> String {
+    let mut out = String::new();
+    write_yaml_block(&mut out, value, 0);
+    out
+}
+
+fn write_yaml_block(out: &mut String, value: &Value, indent: usize) {
+    let pad = " ".repeat(indent);
+    match value {
+        Value::Object(o) if !o.is_empty() => {
+            for (key, v) in o {
+                out.push_str(&format!("{pad}{}:", yaml_text(key)));
+                write_yaml_value(out, v, indent + 2);
+            }
+        }
+        Value::Array(a) if !a.is_empty() => {
+            for item in a {
+                out.push_str(&format!("{pad}-"));
+                write_yaml_item(out, item, indent + 2);
+            }
+        }
+        scalar => {
+            out.push_str(&format!("{pad}{}\n", yaml_scalar(scalar)));
+        }
+    }
+}
+
+fn write_yaml_value(out: &mut String, value: &Value, indent: usize) {
+    if is_yaml_block(value) {
+        out.push('\n');
+        write_yaml_block(out, value, indent);
+    } else {
+        out.push_str(&format!(" {}\n", yaml_scalar(value)));
+    }
+}
+
+/// A sequence item starts on the dash's own line.
+fn write_yaml_item(out: &mut String, value: &Value, indent: usize) {
+    if is_yaml_block(value) {
+        let mut nested = String::new();
+        write_yaml_block(&mut nested, value, indent);
+        out.push(' ');
+        out.push_str(nested.trim_start_matches(' '));
+    } else {
+        out.push_str(&format!(" {}\n", yaml_scalar(value)));
     }
 }
 

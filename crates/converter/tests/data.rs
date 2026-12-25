@@ -476,3 +476,158 @@ fn in_a_tsv_a_quote_opens_a_field_only_if_it_closes_properly() {
     assert_eq!(json(&out)[0]["a"], "one\ttwo");
     assert_eq!(json(&out)[1]["a"], "say \"hi\"");
 }
+
+// ── YAML and TOML ───────────────────────────────────────
+
+fn yaml_of(json: &str) -> String {
+    text(&convert(json.as_bytes(), "json", "yaml").unwrap().files[0])
+}
+
+#[test]
+fn strings_yaml_would_read_as_something_else_are_quoted() {
+    let risky = [
+        "NO",
+        "no",
+        "No",
+        "yes",
+        "Yes",
+        "ON",
+        "off",
+        "Off",
+        "y",
+        "N",
+        "true",
+        "False",
+        "null",
+        "Null",
+        "~",
+        "1:20",
+        "12:30:45",
+        "1_000",
+        "2024-02-29",
+        "2024-02-29 10:00:00",
+        "=",
+        "<<",
+        "007",
+        "1.0",
+        "0x1f",
+        "1e3",
+        ".inf",
+        "a: b",
+        "# c",
+        "- x",
+        " padded",
+        "tail ",
+        "",
+        "line\nbreak",
+        "ends:",
+        "@home",
+        "*star",
+        "&anchor",
+        "!tag",
+        "%dir",
+        "'q'",
+        "[x]",
+        "{y}",
+    ];
+    for s in risky {
+        let doc = serde_json::json!({ "k": s }).to_string();
+        let yaml = yaml_of(&doc);
+        let quoted = serde_json::to_string(s).unwrap();
+        assert_eq!(yaml, format!("k: {quoted}\n"), "{s:?}");
+    }
+}
+
+#[test]
+fn keys_yaml_would_read_as_something_else_are_quoted_too() {
+    let yaml = yaml_of(r#"{"no":1,"yes":2,"On":3,"y":4,"1:20":5,"<<":6,"fine":7}"#);
+    assert_eq!(
+        yaml,
+        "\"no\": 1\n\"yes\": 2\n\"On\": 3\n\"y\": 4\n\"1:20\": 5\n\"<<\": 6\nfine: 7\n"
+    );
+}
+
+#[test]
+fn ordinary_strings_stay_unquoted() {
+    let yaml =
+        yaml_of(r#"{"name":"Alice Smith","path":"usr/local/bin","mail":"a@b.com","code":"x1"}"#);
+    assert_eq!(
+        yaml,
+        "name: Alice Smith\npath: usr/local/bin\nmail: a@b.com\ncode: x1\n"
+    );
+}
+
+#[test]
+fn yaml_written_here_reads_back_the_same_in_a_yaml_1_1_reader() {
+    let doc = serde_json::json!({
+        "a": ["NO", {"y": "yes", "list": [1, [2, 3], []]}, {}],
+        "empty": {},
+        "text": "two\nlines",
+        "when": "2024-02-29",
+        "n": null,
+        "t": true
+    });
+    let yaml = yaml_of(&doc.to_string());
+    let back = json(&convert(yaml.as_bytes(), "yaml", "json").unwrap());
+    assert_eq!(back, doc, "{yaml}");
+}
+
+#[test]
+fn numbers_keep_their_digits_in_yaml() {
+    let yaml = yaml_of(
+        r#"{"a":12345678901234567890123,"b":18446744073709551615,"c":0.1234567890123456789,"e":1e5,"f":-2.50}"#,
+    );
+    assert_eq!(
+        yaml,
+        "a: 12345678901234567890123\nb: 18446744073709551615\nc: 0.1234567890123456789\ne: 100000.0\nf: -2.50\n"
+    );
+}
+
+#[test]
+fn yaml_merge_keys_are_applied() {
+    let yaml = "defaults: &d {adapter: pg, host: localhost}\n\
+                dev: {<<: *d, db: dev}\n\
+                several: {<<: [*d, {host: other, extra: 1}], own: 2}\n";
+    let out = json(&convert(yaml.as_bytes(), "yaml", "json").unwrap());
+    assert_eq!(
+        out["dev"],
+        serde_json::json!({"adapter": "pg", "host": "localhost", "db": "dev"})
+    );
+    assert_eq!(
+        out["several"],
+        serde_json::json!({"adapter": "pg", "host": "localhost", "extra": 1, "own": 2})
+    );
+    assert!(!text(&convert(yaml.as_bytes(), "yaml", "toml").unwrap().files[0]).contains("<<"));
+}
+
+#[test]
+fn a_merge_key_that_points_at_nothing_useful_is_a_plain_error() {
+    let err = convert(b"a: {<<: 5}\n", "yaml", "json").unwrap_err();
+    assert!(err.contains("merge"), "{err}");
+    assert!(!err.contains("serde"), "{err}");
+}
+
+fn key_order(value: &Value) -> Vec<&str> {
+    value
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect()
+}
+
+#[test]
+fn toml_keeps_the_order_of_its_keys() {
+    let toml =
+        "title = \"t\"\nzeta = 1\nalpha = 2\n\n[table]\nb = 1\na = 2\n\n[[list]]\nz = 1\ny = 2\n";
+    let out = json(&convert(toml.as_bytes(), "toml", "json").unwrap());
+    assert_eq!(key_order(&out), ["title", "zeta", "alpha", "table", "list"]);
+    assert_eq!(key_order(&out["table"]), ["b", "a"]);
+    assert_eq!(key_order(&out["list"][0]), ["z", "y"]);
+}
+
+#[test]
+fn json_to_toml_keeps_the_order_of_its_keys() {
+    let out = convert(br#"{"z":1,"a":2,"m":{"y":1,"b":2}}"#, "json", "toml").unwrap();
+    assert_eq!(text(&out.files[0]), "z = 1\na = 2\n\n[m]\ny = 1\nb = 2\n");
+}
