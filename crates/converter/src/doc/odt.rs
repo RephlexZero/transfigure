@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use super::assemble::{Parts, drop_dominant, is_empty, normalise, push_text};
 use super::model::{
-    Align, Block, Cell, Dir, Doc, Inline, List, Marks, PageBox, Para, Shift, Style, Table,
+    Align, Block, Body, Cell, Dir, Doc, Inline, List, Marks, PageBox, Para, Shift, Style, Table,
 };
 use super::package::{Package, resolve};
 use crate::xml::{self, Element, Node};
@@ -215,7 +215,14 @@ pub fn read(input: &[u8], report: &mut Report) -> Result<Doc, Fault> {
         .ok_or_else(|| "ODT has no text body".to_string())?;
     let mut blocks = blocks(text, &ctx, None, 0);
     let mut parts = ctx.parts.take();
-    drop_dominant(&mut blocks, &mut parts.notes);
+    let (font, size) = drop_dominant(&mut blocks, &mut parts.notes);
+    parts.body = Some(Body {
+        font: font.or(ctx.base.font.clone()),
+        size: size.or(ctx.base.size).unwrap_or(12.0),
+        space: [0.0; 2],
+        line: 1.0,
+        kern: true,
+    });
     parts.report(report);
     Ok(parts.finish(blocks))
 }

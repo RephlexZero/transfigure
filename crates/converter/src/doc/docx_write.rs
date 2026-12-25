@@ -564,8 +564,7 @@ impl Writer<'_> {
         if rtl {
             props.push_str("<w:bidi/>");
         }
-        let [before, after] = para.space;
-        if before > 0.0 || after > 0.0 {
+        if let Some([before, after]) = para.space {
             let _ = write!(
                 props,
                 r#"<w:spacing w:before="{}" w:after="{}"/>"#,

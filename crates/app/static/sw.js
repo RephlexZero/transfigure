@@ -2,16 +2,18 @@
 // The build fills in its name and its files. Each build has its own cache,
 // used only once every one of FILES is in it, so parts of two builds are
 // never mixed. The engines in MORE join it when they are first used, or one
-// by one while the page is idle.
+// by one while the page is idle. Those in RARE, fonts for one script each,
+// join it only when they are used.
 const BUILD = "dev";
 const FILES = [];
 const MORE = [];
+const RARE = [];
 const CACHE = `tf-${BUILD}`;
 
 const path = (url) => new URL(url, location).pathname;
 const sound = (url, res) =>
   res?.ok &&
-  !(/\.(js|wasm|css|woff2)$/.test(path(url)) && /text\/html/.test(res.headers.get("content-type")));
+  !(/\.(js|wasm|css|woff2|ttf|otf)$/.test(path(url)) && /text\/html/.test(res.headers.get("content-type")));
 
 async function fill() {
   const cache = await caches.open(CACHE);
@@ -41,6 +43,10 @@ async function fill_more() {
     const res = (await caches.match(url)) ?? (await fetch(url));
     if (!sound(url, res)) return;
     await cache.put(url, res);
+  }
+  for (const url of RARE) {
+    const had = (await cache.match(url)) ? undefined : await caches.match(url);
+    if (sound(url, had)) await cache.put(url, had);
   }
 }
 
@@ -89,7 +95,7 @@ async function part(request, e) {
   let res = await fetch(request);
   if (!sound(request.url, res)) res = await fetch(request.url, { cache: "reload" });
   if (!sound(request.url, res)) return Response.error();
-  if (MORE.includes(path(request.url))) {
+  if ([...MORE, ...RARE].includes(path(request.url))) {
     const copy = res.clone();
     e.waitUntil(caches.open(CACHE).then((cache) => cache.put(request.url, copy)));
   }
@@ -101,7 +107,7 @@ self.addEventListener("fetch", (e) => {
   if (e.request.method !== "GET" || url.origin !== location.origin) return;
   if (e.request.mode === "navigate") {
     if (url.pathname === "/" || url.pathname === "/index.html") e.respondWith(page(e.request));
-  } else if (FILES.includes(url.pathname) || /\.(js|wasm|css|woff2)$/.test(url.pathname)) {
+  } else if (FILES.includes(url.pathname) || /\.(js|wasm|css|woff2|ttf|otf)$/.test(url.pathname)) {
     e.respondWith(part(e.request, e));
   }
 });

@@ -10,7 +10,7 @@ use sha2::{Digest, Sha256};
 
 use crate::{Outcome, engines, licences};
 
-const SCRIPTS: &[&str] = &["port", "pixels", "worker", "page"];
+const SCRIPTS: &[&str] = &["port", "pixels", "sound", "worker", "page"];
 const STYLES: &[&str] = &["reset", "app"];
 
 /// Files that are served but not needed to open the page without a connection.
@@ -25,6 +25,9 @@ const NOT_KEPT: &[&str] = &[
     "/sw.js",
     "/worker.js",
 ];
+
+/// The fonts that most PDFs need.
+const USUAL: &[&str] = &["LiberationSans-Regular", "LiberationSans-Bold"];
 
 /// The host refuses files above 25 MiB; ours stay well below.
 const LARGEST: u64 = 20 << 20;
@@ -100,11 +103,24 @@ pub fn build(dist: &Path, only: Option<Vec<String>>) -> Outcome {
     }
     let css = a.add("style", "css", css.as_bytes())?;
 
+    let mut packs = BTreeMap::new();
+    for entry in fs::read_dir("packs")? {
+        let path = entry?.path();
+        let part =
+            |p: Option<&std::ffi::OsStr>| p.unwrap_or_default().to_string_lossy().into_owned();
+        let (name, ext) = (part(path.file_stem()), part(path.extension()));
+        if matches!(ext.as_str(), "ttf" | "otf") {
+            let data = fs::read(&path)?;
+            let url = a.add(&name, &ext, &data)?;
+            packs.insert(name, json!({ "url": url, "bytes": data.len() }));
+        }
+    }
+
     let mut manifest = json!({
         "app": app,
         "worker": script("worker"),
         "engines": modules,
-        "packs": {},
+        "packs": packs,
     });
     let build = hash(manifest.to_string().as_bytes());
     manifest["build"] = build.into();
@@ -161,14 +177,24 @@ fn offline(dist: &Path, html: &str, manifest: &Value) -> Outcome {
         .flat_map(|e| [e["js"].as_str(), e["wasm"].as_str()])
         .flatten()
         .collect();
-    let (more, mut first): (Vec<_>, Vec<_>) = urls
+    let (fonts, urls): (Vec<_>, Vec<_>) = urls
         .into_iter()
         .filter(|f| f != "/index.html")
+        .partition(|f| f.ends_with(".ttf") || f.ends_with(".otf"));
+    let (mut more, mut first): (Vec<_>, Vec<_>) = urls
+        .into_iter()
         .partition(|f| engines.contains(&f.as_str()));
+    // Enough to write an ordinary PDF without a connection.
+    let (usual, rare): (Vec<_>, Vec<_>) = fonts.into_iter().partition(|f| {
+        USUAL
+            .iter()
+            .any(|name| f.starts_with(&format!("/a/{name}-")))
+    });
+    more.extend(usual);
 
     let mut all = Sha256::new();
     all.update(html);
-    for url in first.iter().chain(&more) {
+    for url in first.iter().chain(&more).chain(&rare) {
         all.update(url);
         all.update(Sha256::digest(fs::read(dist.join(&url[1..]))?));
     }
@@ -189,6 +215,11 @@ fn offline(dist: &Path, html: &str, manifest: &Value) -> Outcome {
         &sw,
         "const MORE = [];",
         &format!("const MORE = {};", json!(more)),
+    )?;
+    let sw = edit(
+        &sw,
+        "const RARE = [];",
+        &format!("const RARE = {};", json!(rare)),
     )?;
     fs::write(dist.join("sw.js"), sw)?;
     Ok(())

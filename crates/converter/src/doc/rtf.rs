@@ -5,6 +5,7 @@
 //! destinations that are not body text are skipped.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use encoding_rs::{Encoding, WINDOWS_1252};
 use formats::{Fault, Report};
@@ -12,7 +13,7 @@ use formats::{Fault, Report};
 use super::assemble::{Parts, drop_dominant, hyperlink_target, is_empty, normalise, push_text};
 use super::docx::{Item, group_lists};
 use super::model::{
-    Align, Block, Cell, Dir, Doc, Inline, Marks, PageBox, Para, Shift, Style, Table,
+    Align, Block, Body, Cell, Dir, Doc, Inline, Marks, PageBox, Para, Shift, Style, Table,
 };
 
 const MAX_GROUP_DEPTH: usize = 200;
@@ -1127,7 +1128,15 @@ impl Reader {
                 }
             });
         }
-        drop_dominant(&mut blocks, &mut self.parts.notes);
+        let (font, _) = drop_dominant(&mut blocks, &mut self.parts.notes);
+        let own = self.font_names.get(&self.default_font);
+        self.parts.body = Some(Body {
+            font: font.or_else(|| own.map(|name| Arc::from(name.trim_end_matches(';').trim()))),
+            size: body_points,
+            space: [0.0; 2],
+            line: 1.0,
+            kern: false,
+        });
         let title = self.title.split_whitespace().collect::<Vec<_>>().join(" ");
         self.parts.title = (!title.is_empty()).then_some(title);
         if let [Some(width), Some(height)] = self.paper

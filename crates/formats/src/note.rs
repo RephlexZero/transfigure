@@ -27,6 +27,7 @@ pub enum Code {
     ObjectsDropped,
     HiddenTextSkipped,
     GlyphsMissing,
+    EmojiPlain,
     LayoutRebuilt,
     OrderUncertain,
     EncodingGuessed,
@@ -75,6 +76,7 @@ impl Code {
             | Code::ToneMapped
             | Code::Resampled
             | Code::HiddenTextSkipped
+            | Code::EmojiPlain
             | Code::LayoutRebuilt
             | Code::EncodingGuessed
             | Code::SheetsSplit
@@ -236,6 +238,7 @@ impl Note {
                 "{} couldn’t be drawn",
                 counted("character", "characters")
             )),
+            Code::EmojiPlain => "Emoji were drawn in one colour.".into(),
             Code::LayoutRebuilt => {
                 "The layout was rebuilt from where the words sit, so check it.".into()
             }

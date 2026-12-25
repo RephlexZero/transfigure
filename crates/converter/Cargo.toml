@@ -14,7 +14,6 @@ encoding_rs = { version = "0.8.44", optional = true }
 quick-xml = { version = "0.41", optional = true }
 zip = { version = "9", default-features = false, features = ["deflate"], optional = true }
 flate2 = { version = "1", optional = true }
-unicode-normalization = { version = "0.1", optional = true }
 
 # Pictures.
 image = { version = "0.25.10", default-features = false, optional = true }
@@ -50,6 +49,12 @@ md5 = { package = "md-5", version = "0.10", optional = true }
 comrak = { version = "0.36", default-features = false, optional = true }
 html5ever = { version = "0.40", optional = true }
 
+# PDFs.
+krilla = { version = "=0.8.2", default-features = false, features = ["raster-images"], optional = true }
+harfrust = { version = "=0.16.2", optional = true }
+unicode-bidi = { version = "0.3", optional = true }
+unicode-linebreak = { version = "0.1", optional = true }
+
 # Tables and structured data.
 csv = { version = "1", optional = true }
 calamine = { version = "0.40", default-features = false, optional = true }
@@ -75,7 +80,7 @@ svg = ["dep:resvg", "dep:flate2"]
 audio = ["dep:symphonia", "dep:rusty_mp3", "dep:md5", "dep:opus-decoder"]
 audio-more = ["audio"]
 doc = ["text", "xml", "zip", "dep:comrak", "dep:html5ever", "dep:base64"]
-pdf = ["dep:flate2", "dep:unicode-normalization"]
+pdf = ["dep:krilla", "dep:harfrust", "dep:unicode-bidi", "dep:unicode-linebreak", "dep:image", "image?/bmp"]
 data = ["text", "xml", "zip", "dep:csv", "dep:calamine", "dep:rust_xlsxwriter", "dep:toml", "dep:serde_yaml_ng"]
 archive = ["zip", "text", "dep:tar", "dep:flate2", "dep:lzma-rust2", "dep:sevenz-rust2", "dep:base64"]
 all = ["image", "heic", "webp", "avif", "svg", "audio", "audio-more", "doc", "pdf", "data", "archive"]

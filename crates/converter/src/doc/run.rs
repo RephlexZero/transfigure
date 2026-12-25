@@ -1,4 +1,4 @@
-use formats::{ABOUT, Code, Fault, Hop, Job, Note, Report};
+use formats::{ABOUT, Fault, Hop, Job, Report};
 
 use super::assemble::first_row_is_all_bold;
 use super::model::{self, Block, Doc};
@@ -12,20 +12,7 @@ pub fn run(inputs: Vec<Input>, hop: &Hop, _job: &Job, out: &mut dyn Sink) -> Res
     let doc = read(&data, hop.from.as_str(), &mut report)?;
     let made = match hop.to.as_str() {
         ABOUT => return Ok(report),
-        "doc" => {
-            // The document goes on to the PDF writer, which draws no pictures
-            // yet. Take this out when it does.
-            let names: Vec<String> = doc
-                .pictures
-                .iter()
-                .filter(|p| !p.bytes.is_empty())
-                .map(|p| p.alt.clone())
-                .collect();
-            if !names.is_empty() {
-                report.note(Note::of(Code::PicturesDropped, names.len(), names));
-            }
-            doc.write()?
-        }
+        "doc" => doc.write()?,
         "md" => markdown::write(&doc, &mut report).into_bytes(),
         "html" => html_write::write(&doc, &mut report).into_bytes(),
         "txt" => text::write(&doc, &mut report).into_bytes(),

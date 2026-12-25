@@ -3,8 +3,6 @@
 //! structure kept.
 
 pub mod model;
-#[cfg(feature = "pdf")]
-pub(crate) mod old;
 
 #[cfg(feature = "doc")]
 mod assemble;

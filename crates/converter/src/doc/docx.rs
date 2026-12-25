@@ -9,7 +9,8 @@ use super::assemble::{
     Parts, drop_dominant, hyperlink_target, is_empty, normalise, para as para_of, push_text,
 };
 use super::model::{
-    Align, Block, Cell as TableCell, Dir, Inline, List, Marks, PageBox, Para, Shift, Style, Table,
+    Align, Block, Body, Cell as TableCell, Dir, Inline, List, Marks, PageBox, Para, Shift, Style,
+    Table,
 };
 use super::package::{Package, resolve};
 use crate::xml::{self, Element};
@@ -37,6 +38,8 @@ struct RunProps {
     /// `Some(None)` is "automatic", which puts the colour back.
     colour: Option<Option<[u8; 3]>>,
     code: bool,
+    /// Set for text above a size, which is in practice for all or none.
+    kern: Option<bool>,
 }
 
 #[derive(Clone, Default)]
@@ -79,6 +82,7 @@ struct Ctx<'a> {
     default_style: Option<String>,
     /// The text every paragraph starts from: the document's defaults.
     base: RunProps,
+    ordinary: ParaProps,
     /// numId to its levels.
     numbering: HashMap<String, Levels>,
     footnotes: HashMap<String, Element>,
@@ -160,7 +164,7 @@ pub fn read(input: &[u8], report: &mut Report) -> Result<super::model::Doc, Faul
     let document = package
         .text("word/document.xml")?
         .ok_or_else(|| "word/document.xml not found — is this a Word document?".to_string())?;
-    let (styles, default_style, base, language) = read_styles(&package)?;
+    let (styles, default_style, base, language, ordinary) = read_styles(&package)?;
     let mut parts = Parts {
         language,
         title: read_title(&package),
@@ -188,6 +192,7 @@ pub fn read(input: &[u8], report: &mut Report) -> Result<super::model::Doc, Faul
         styles,
         default_style,
         base,
+        ordinary,
         numbering: read_numbering(&package)?,
         footnotes: read_notes(&package, "footnotes", "w:footnote")?,
         endnotes: read_notes(&package, "endnotes", "w:endnote")?,
@@ -200,7 +205,14 @@ pub fn read(input: &[u8], report: &mut Report) -> Result<super::model::Doc, Faul
     body_items(body, &ctx, &mut items);
     let mut blocks = group_lists(items);
     let mut parts = ctx.parts.take();
-    drop_dominant(&mut blocks, &mut parts.notes);
+    let (font, size) = drop_dominant(&mut blocks, &mut parts.notes);
+    parts.body = Some(Body {
+        font: font.or(ctx.base.font.clone()),
+        size: size.or(ctx.base.size).unwrap_or(10.0),
+        space: ctx.ordinary.space.map(Option::unwrap_or_default),
+        line: ctx.ordinary.line.unwrap_or(1.0),
+        kern: ctx.base.kern.unwrap_or(false),
+    });
     parts.report(report);
     Ok(parts.finish(blocks))
 }
@@ -310,6 +322,7 @@ fn read_rpr(rpr: Option<&Element>) -> RunProps {
         mark: rpr
             .child("w:highlight")
             .map(|h| !matches!(h.attr("w:val"), Some("none"))),
+        kern: rpr.child("w:kern").map(|k| k.attr("w:val") != Some("0")),
         ..RunProps::default()
     };
     if rpr.child("w:strike").is_some() || rpr.child("w:dstrike").is_some() {
@@ -380,6 +393,7 @@ type Styles = (
     Option<String>,
     RunProps,
     Option<String>,
+    ParaProps,
 );
 
 fn read_styles(package: &Package) -> Result<Styles, Fault> {
@@ -387,6 +401,7 @@ fn read_styles(package: &Package) -> Result<Styles, Fault> {
     let mut default_style = None;
     let mut base = RunProps::default();
     let mut language = None;
+    let mut ordinary = ParaProps::default();
     if let Some(x) = package.text("word/styles.xml")? {
         let root = xml::parse(&x)?;
         if let Some(defaults) = root.child("w:docDefaults") {
@@ -394,6 +409,16 @@ fn read_styles(package: &Package) -> Result<Styles, Fault> {
                 .child("w:rPrDefault")
                 .and_then(|d| d.child("w:rPr"));
             base = read_rpr(rpr);
+            if base.font.is_none() {
+                base.font = rpr
+                    .and_then(|r| r.child("w:rFonts")?.attr("w:asciiTheme"))
+                    .and_then(|name| theme_font(package, name.starts_with("major")));
+            }
+            ordinary = read_ppr(
+                defaults
+                    .child("w:pPrDefault")
+                    .and_then(|d| d.child("w:pPr")),
+            );
             language = rpr
                 .and_then(|r| r.child("w:lang"))
                 .and_then(|l| l.attr("w:val"))
@@ -451,8 +476,23 @@ fn read_styles(package: &Package) -> Result<Styles, Fault> {
     }
     if let Some(normal) = default_style.as_ref().and_then(|id| map.get(id)) {
         base = merged(&base, &normal.run);
+        let own = &normal.para;
+        ordinary.space = [0, 1].map(|at| own.space[at].or(ordinary.space[at]));
+        ordinary.line = own.line.or(ordinary.line);
     }
-    Ok((map, default_style, base, language))
+    Ok((map, default_style, base, language, ordinary))
+}
+
+/// The font a document's theme gives its body or its headings.
+fn theme_font(package: &Package, headings: bool) -> Option<Arc<str>> {
+    let theme = xml::parse(&package.text("word/theme/theme1.xml").ok()??).ok()?;
+    let which = if headings {
+        "a:majorFont"
+    } else {
+        "a:minorFont"
+    };
+    let name = theme.find(which)?.child("a:latin")?.attr("typeface")?;
+    (!name.is_empty()).then(|| Arc::from(name))
 }
 
 fn merged(under: &RunProps, over: &RunProps) -> RunProps {
@@ -462,6 +502,7 @@ fn merged(under: &RunProps, over: &RunProps) -> RunProps {
         strike: over.strike.or(under.strike),
         underline: over.underline.or(under.underline),
         mark: over.mark.or(under.mark),
+        kern: over.kern.or(under.kern),
         shift: over.shift.or(under.shift),
         font: over.font.clone().or_else(|| under.font.clone()),
         size: over.size.or(under.size),
@@ -661,14 +702,25 @@ fn paragraph_item(p: &Element, ctx: &Ctx, out: &mut Vec<Item>, boxes: &mut Vec<V
         props = ParaProps {
             align: style.para.align.or(props.align),
             dir: style.para.dir.or(props.dir),
+            space: [0, 1].map(|at| style.para.space[at].or(props.space[at])),
+            line: style.para.line.or(props.line),
             ..props
         };
     }
     let props = ParaProps {
         align: direct.align.or(props.align),
         dir: direct.dir.or(props.dir),
+        space: [0, 1].map(|at| direct.space[at].or(props.space[at])),
+        line: direct.line.or(props.line),
         ..direct
     };
+    // Only what differs from the rest of the document is worth keeping.
+    let usual = ctx.ordinary.space.map(Option::unwrap_or_default);
+    let space = [0, 1].map(|at| props.space[at].unwrap_or(usual[at]));
+    let space = Some(space).filter(|s| *s != usual || heading.is_some());
+    let line = props
+        .line
+        .filter(|l| *l != ctx.ordinary.line.unwrap_or(1.0));
     let page_before = on(ppr.and_then(|x| x.child("w:pageBreakBefore")));
     if page_before {
         out.push(Item::Block(Block::PageBreak));
@@ -705,6 +757,7 @@ fn paragraph_item(p: &Element, ctx: &Ctx, out: &mut Vec<Item>, boxes: &mut Vec<V
         inlines,
         align: props.align.unwrap_or_default(),
         dir: props.dir.unwrap_or_default(),
+        space: space.filter(|_| heading.is_some()),
         ..Para::default()
     };
 
@@ -774,8 +827,8 @@ fn paragraph_item(p: &Element, ctx: &Ctx, out: &mut Vec<Item>, boxes: &mut Vec<V
     }
 
     para.indent = props.indent.unwrap_or(0.0);
-    para.space = [props.space[0].unwrap_or(0.0), props.space[1].unwrap_or(0.0)];
-    para.line = props.line;
+    para.space = space;
+    para.line = line;
     if !is_empty(&para.inlines) || para.inlines.iter().any(|i| !matches!(i, Inline::Break)) {
         out.push(Item::Block(Block::Para(para)));
     } else if ppr

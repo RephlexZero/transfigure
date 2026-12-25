@@ -2,10 +2,11 @@
 //! about what it could not keep.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use formats::{Code, Note, Report};
 
-use super::model::{Block, Doc, Inline, PageBox, Para, Picture, Style};
+use super::model::{Block, Body, Doc, Inline, PageBox, Para, Picture, Style};
 use super::pictures;
 
 /// The notes and pictures that inlines point to, and a tally of what a
@@ -26,6 +27,7 @@ pub struct Parts {
     pub title: Option<String>,
     pub language: Option<String>,
     pub page: Option<PageBox>,
+    pub body: Option<Body>,
 }
 
 impl Parts {
@@ -97,6 +99,7 @@ impl Parts {
             notes: self.notes,
             pictures: self.pictures,
             page: self.page,
+            body: self.body,
             title: self.title.filter(|t| !t.trim().is_empty()),
             language: self.language.filter(|l| !l.trim().is_empty()),
         }
@@ -351,10 +354,14 @@ pub fn title_unseen(doc: &Doc) -> bool {
     })
 }
 
+/// A font and a size, where they are known.
+type Look = (Option<Arc<str>>, Option<f32>);
+
 /// A document's own font and size are what most of its text is set in,
 /// whatever its defaults say (word processors often write them on every run
 /// instead). Only text that differs from that keeps a font or a size.
-pub fn drop_dominant(blocks: &mut [Block], notes: &mut [Vec<Block>]) {
+/// Gives back what was dropped.
+pub fn drop_dominant(blocks: &mut [Block], notes: &mut [Vec<Block>]) -> Look {
     use std::collections::HashMap;
     let mut fonts: HashMap<Option<String>, usize> = HashMap::new();
     let mut sizes: HashMap<Option<u32>, usize> = HashMap::new();
@@ -382,7 +389,7 @@ pub fn drop_dominant(blocks: &mut [Block], notes: &mut [Vec<Block>]) {
     let font = most(&fonts).flatten();
     let size = most(&sizes).flatten();
     if font.is_none() && size.is_none() {
-        return;
+        return (None, None);
     }
     let mut strip = |inline: &mut Inline| {
         if let Inline::Text { style, .. } = inline {
@@ -398,6 +405,7 @@ pub fn drop_dominant(blocks: &mut [Block], notes: &mut [Vec<Block>]) {
     for note in notes.iter_mut() {
         each_inline_mut(note, &mut strip);
     }
+    (font.map(Arc::from), size.map(f32::from_bits))
 }
 
 /// Whether every word in a table's first row is set in bold, as the head of

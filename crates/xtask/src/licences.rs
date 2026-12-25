@@ -58,7 +58,11 @@ pub fn text(dist: &Path) -> Outcome<String> {
             }
         }
     }
-    for folder in [dist.join("fonts"), "crates/app/styles".into()] {
+    for folder in [
+        dist.join("fonts"),
+        "crates/app/styles".into(),
+        "packs".into(),
+    ] {
         for entry in fs::read_dir(folder)? {
             let path = entry?.path();
             let file = path

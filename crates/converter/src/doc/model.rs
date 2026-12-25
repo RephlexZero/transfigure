@@ -18,6 +18,20 @@ pub struct Doc {
     pub page: Option<PageBox>,
     pub title: Option<String>,
     pub language: Option<String>,
+    /// How ordinary text is set, when the source says.
+    pub body: Option<Body>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Body {
+    pub font: Option<Arc<str>>,
+    pub size: f32,
+    /// Before and after a paragraph that names neither.
+    pub space: [f32; 2],
+    /// Times the font's own line height.
+    pub line: f32,
+    /// Whether letters are drawn closer where their shapes allow it.
+    pub kern: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -120,8 +134,8 @@ pub struct Para {
     pub align: Align,
     pub dir: Dir,
     pub indent: f32,
-    /// Before and after.
-    pub space: [f32; 2],
+    /// Before and after, where it isn't what such a paragraph usually has.
+    pub space: Option<[f32; 2]>,
     /// Times the font size.
     pub line: Option<f32>,
 }
@@ -333,6 +347,13 @@ mod tests {
             }),
             title: Some("Title".into()),
             language: Some("en-GB".into()),
+            body: Some(Body {
+                font: Some("Arial".into()),
+                size: 11.0,
+                space: [0.0, 8.0],
+                line: 1.15,
+                kern: true,
+            }),
         };
         assert_eq!(Doc::read(&doc.write().unwrap()).unwrap(), doc);
         assert!(Doc::read(b"not a document").is_err());

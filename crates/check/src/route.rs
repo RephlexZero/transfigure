@@ -143,7 +143,17 @@ fn follow(
         return Ok((vec![start], Report::default()));
     };
     let (name, id, data) = start;
-    let (made, mut report) = step(vec![Input::new(name, id, data)], hop, job)?;
+    // Only documents ask for fonts, and nothing else has to be kept for it.
+    let again = (hop.engine == Engine::Pdf).then(|| data.clone());
+    let made = step(vec![Input::new(&*name, &*id, data)], hop, job);
+    let (made, mut report) = match (made, again) {
+        // What the page does when a document needs more fonts.
+        (Err(Fault::Needs { packs }), Some(data)) => {
+            provide(&packs);
+            return follow(hops, (name, id, data), job);
+        }
+        (done, _) => done?,
+    };
     let mut results = Vec::new();
     for file in made {
         let (last, said) = follow(rest, file, job)?;
@@ -151,6 +161,20 @@ fn follow(
         results.extend(last);
     }
     Ok((results, report))
+}
+
+fn provide(names: &[String]) {
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packs");
+    for name in names {
+        // Tests share them, so another may have brought it already.
+        if converter::packs::get(name).is_ok() {
+            continue;
+        }
+        let file = ["ttf", "otf"]
+            .iter()
+            .find_map(|ext| std::fs::read(folder.join(format!("{name}.{ext}"))).ok());
+        converter::packs::provide(name, file.unwrap_or_else(|| panic!("no pack {name}")));
+    }
 }
 
 fn step(inputs: Vec<Input>, hop: &Hop, job: &Job) -> Result<(Made, Report), Fault> {

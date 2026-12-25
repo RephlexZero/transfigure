@@ -22,7 +22,7 @@ pub mod data;
 pub mod image;
 #[cfg(feature = "pdf")]
 pub mod pdf;
-#[cfg(any(feature = "image", feature = "pdf"))]
+#[cfg(feature = "image")]
 mod pdf_file;
 #[cfg(feature = "text")]
 pub mod text;

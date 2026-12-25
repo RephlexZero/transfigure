@@ -141,11 +141,12 @@ fn para_attrs(para: &Para) -> String {
     if para.indent > 0.0 {
         let _ = write!(css, "margin-inline-start:{:.1}pt;", para.indent);
     }
-    if para.space[0] > 0.0 {
-        let _ = write!(css, "margin-top:{:.1}pt;", para.space[0]);
-    }
-    if para.space[1] > 0.0 {
-        let _ = write!(css, "margin-bottom:{:.1}pt;", para.space[1]);
+    if let Some([before, after]) = para.space {
+        for (side, space) in [("top", before), ("bottom", after)] {
+            if space > 0.0 {
+                let _ = write!(css, "margin-{side}:{space:.1}pt;");
+            }
+        }
     }
     if let Some(line) = para.line {
         let _ = write!(css, "line-height:{line:.2};");
