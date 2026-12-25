@@ -23,7 +23,7 @@ fn read(text: &str, from: &str) -> Result<Value, String> {
             let v: toml::Value = toml::from_str(text).map_err(|e| format!("Invalid TOML: {e}"))?;
             Ok(from_toml(v))
         }
-        "xml" => Ok(from_xml(&xml::parse(text)?)),
+        "xml" => Ok(from_xml(&xml::parse_strict(text)?)),
         _ => Err(format!("Unsupported data format: {from}")),
     }
 }
@@ -40,7 +40,7 @@ fn write_noted(value: &Value, to: &str) -> Result<(String, Vec<String>), String>
         "json" => serde_json::to_string_pretty(value).map_err(|e| e.to_string())?,
         "yaml" => write_yaml(value),
         "toml" => write_toml(value, &mut notes)?,
-        "xml" => write_xml(value),
+        "xml" => write_xml(value, &mut notes),
         _ => return Err(format!("Unsupported data output: {to}")),
     };
     if !out.ends_with('\n') {
@@ -286,7 +286,49 @@ fn from_xml(root: &Element) -> Value {
     Value::Object(m)
 }
 
+fn attributes(el: &Element) -> Map<String, Value> {
+    el.attrs
+        .iter()
+        .map(|(k, v)| (format!("@{k}"), Value::String(v.clone())))
+        .collect()
+}
+
+fn has_text(el: &Element) -> bool {
+    el.children
+        .iter()
+        .any(|n| matches!(n, Node::Text(t) if !t.trim().is_empty()))
+}
+
+/// Text and elements side by side: the pieces in the order they are read,
+/// text as strings and each element as a one-key object.
+fn mixed_content(el: &Element) -> Value {
+    let last = el.children.len() - 1;
+    let pieces = el
+        .children
+        .iter()
+        .enumerate()
+        .filter_map(|(i, node)| match node {
+            Node::Text(t) => {
+                let t = if i == 0 { t.trim_start() } else { t };
+                let t = if i == last { t.trim_end() } else { t };
+                (!t.is_empty()).then(|| Value::String(t.to_string()))
+            }
+            Node::Elem(child) => {
+                let mut one = Map::new();
+                one.insert(child.name.clone(), element_value(child));
+                Some(Value::Object(one))
+            }
+        });
+    let mut m = attributes(el);
+    m.insert("#content".into(), Value::Array(pieces.collect()));
+    Value::Object(m)
+}
+
 fn element_value(el: &Element) -> Value {
+    let has_children = el.elements().next().is_some();
+    if has_children && has_text(el) {
+        return mixed_content(el);
+    }
     let text: String = el
         .children
         .iter()
@@ -296,17 +338,14 @@ fn element_value(el: &Element) -> Value {
         })
         .collect();
     let text = text.trim();
-    let has_children = el.elements().next().is_some();
     if el.attrs.is_empty() && !has_children {
-        return Value::String(text.to_string());
+        return if el.children.is_empty() {
+            Value::Null
+        } else {
+            Value::String(text.to_string())
+        };
     }
-    let mut m = Map::new();
-    for (k, v) in &el.attrs {
-        if k.starts_with("xmlns") {
-            continue;
-        }
-        m.insert(format!("@{k}"), Value::String(v.clone()));
-    }
+    let mut m = attributes(el);
     for child in el.elements() {
         let v = element_value(child);
         match m.get_mut(&child.name) {
@@ -326,6 +365,7 @@ fn element_value(el: &Element) -> Value {
     Value::Object(m)
 }
 
+/// A valid XML name for a key: other characters become `_`.
 fn xml_name(key: &str) -> String {
     let mut s: String = key
         .chars()
@@ -343,6 +383,23 @@ fn xml_name(key: &str) -> String {
     s
 }
 
+/// One valid, different name per key: a second `first_name` becomes
+/// `first_name_2`.
+fn unique_names<'a>(keys: impl Iterator<Item = &'a str>) -> Vec<String> {
+    let mut taken: Vec<String> = Vec::new();
+    for key in keys {
+        let base = xml_name(key);
+        let mut name = base.clone();
+        let mut n = 2;
+        while taken.contains(&name) {
+            name = format!("{base}_{n}");
+            n += 1;
+        }
+        taken.push(name);
+    }
+    taken
+}
+
 fn scalar_text(v: &Value) -> String {
     match v {
         Value::Null => String::new(),
@@ -351,80 +408,233 @@ fn scalar_text(v: &Value) -> String {
     }
 }
 
-fn write_element(out: &mut String, name: &str, v: &Value, depth: usize) {
-    let pad = "  ".repeat(depth);
-    let name = xml_name(name);
+fn is_markup_key(key: &str) -> bool {
+    key.starts_with('@') || key == "#text" || key == "#content"
+}
+
+fn has_invalid_xml_char(v: &Value) -> bool {
+    let bad = |s: &str| s.chars().any(|c| !xml::is_xml_char(c));
     match v {
-        Value::Array(items) => {
-            for item in items {
-                write_element(out, &name, item, depth);
-            }
+        Value::String(s) => bad(s),
+        Value::Array(a) => a.iter().any(has_invalid_xml_char),
+        Value::Object(o) => o.iter().any(|(k, v)| bad(k) || has_invalid_xml_char(v)),
+        _ => false,
+    }
+}
+
+/// Where an element goes: on its own indented lines, or inline within text.
+#[derive(Clone, Copy)]
+enum Layout {
+    Lines(usize),
+    Inline,
+}
+
+impl Layout {
+    fn pad(self) -> String {
+        match self {
+            Layout::Lines(depth) => "  ".repeat(depth),
+            Layout::Inline => String::new(),
         }
-        Value::Object(o) => {
-            let mut attrs = String::new();
-            let mut text = None;
-            let mut children = Vec::new();
-            for (k, v) in o {
-                if let Some(a) = k.strip_prefix('@') {
-                    attrs.push_str(&format!(
-                        " {}=\"{}\"",
-                        xml_name(a),
-                        xml::escape(&scalar_text(v))
-                    ));
-                } else if k == "#text" {
-                    text = Some(scalar_text(v));
-                } else {
-                    children.push((k, v));
-                }
-            }
-            if children.is_empty() {
-                match text {
-                    Some(t) => out.push_str(&format!(
-                        "{pad}<{name}{attrs}>{}</{name}>\n",
-                        xml::escape(&t)
-                    )),
-                    None => out.push_str(&format!("{pad}<{name}{attrs}/>\n")),
-                }
-            } else {
-                out.push_str(&format!("{pad}<{name}{attrs}>\n"));
-                if let Some(t) = text {
-                    out.push_str(&format!("{pad}  {}\n", xml::escape(&t)));
-                }
-                for (k, v) in children {
-                    write_element(out, k, v, depth + 1);
-                }
-                out.push_str(&format!("{pad}</{name}>\n"));
-            }
+    }
+
+    fn end(self) -> &'static str {
+        match self {
+            Layout::Lines(_) => "\n",
+            Layout::Inline => "",
         }
-        scalar => {
-            let t = scalar_text(scalar);
-            if t.is_empty() {
-                out.push_str(&format!("{pad}<{name}/>\n"));
-            } else {
-                out.push_str(&format!("{pad}<{name}>{}</{name}>\n", xml::escape(&t)));
-            }
+    }
+
+    fn deeper(self) -> Layout {
+        match self {
+            Layout::Lines(depth) => Layout::Lines(depth + 1),
+            Layout::Inline => Layout::Inline,
         }
     }
 }
 
-fn write_xml(value: &Value) -> String {
-    let mut out = String::from("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
+struct XmlWriter {
+    out: String,
+    prefixes: Vec<String>,
+}
+
+impl XmlWriter {
+    /// A prefix nothing declares would make the file unreadable, so it
+    /// becomes part of the name.
+    fn qualified(&self, name: &str) -> String {
+        match name.split_once(':') {
+            Some((prefix, local)) => {
+                let known =
+                    matches!(prefix, "xml" | "xmlns") || self.prefixes.iter().any(|p| p == prefix);
+                let separator = if known { ':' } else { '_' };
+                format!("{prefix}{separator}{}", local.replace(':', "_"))
+            }
+            None => name.to_string(),
+        }
+    }
+
+    /// The `name` attribute says what a key was before it became a name.
+    fn original_attribute(original: Option<&str>) -> String {
+        original.map_or_else(String::new, |key| {
+            format!(" name=\"{}\"", xml::escape_attribute(&xml::clean(key)))
+        })
+    }
+
+    /// `<a/>` has no text at all; `<a></a>` has an empty string.
+    fn leaf(&mut self, name: &str, original: Option<&str>, text: Option<&str>, layout: Layout) {
+        let (pad, end) = (layout.pad(), layout.end());
+        let name = self.qualified(name);
+        let attr = Self::original_attribute(original);
+        match text {
+            None => self.out.push_str(&format!("{pad}<{name}{attr}/>{end}")),
+            Some(text) => {
+                let text = xml::escape(&xml::clean(text));
+                self.out
+                    .push_str(&format!("{pad}<{name}{attr}>{text}</{name}>{end}"));
+            }
+        }
+    }
+
+    /// An array inside an array: its items go in `<item>` elements.
+    fn list(&mut self, name: &str, original: Option<&str>, items: &[Value], layout: Layout) {
+        if items.is_empty() {
+            return self.leaf(name, original, None, layout);
+        }
+        let (pad, end) = (layout.pad(), layout.end());
+        let qualified = self.qualified(name);
+        let attr = Self::original_attribute(original);
+        self.out.push_str(&format!("{pad}<{qualified}{attr}>{end}"));
+        for item in items {
+            self.element("item", None, item, layout.deeper());
+        }
+        self.out.push_str(&format!("{pad}</{qualified}>{end}"));
+    }
+
+    fn array_item(&mut self, name: &str, original: Option<&str>, item: &Value, layout: Layout) {
+        match item {
+            Value::Array(inner) => self.list(name, original, inner, layout),
+            _ => self.element(name, original, item, layout),
+        }
+    }
+
+    fn element(&mut self, name: &str, original: Option<&str>, v: &Value, layout: Layout) {
+        match v {
+            Value::Array(items) if items.is_empty() => self.leaf(name, original, None, layout),
+            Value::Array(items) => {
+                for item in items {
+                    self.array_item(name, original, item, layout);
+                }
+            }
+            Value::Object(o) => self.object(name, original, o, layout),
+            Value::Null => self.leaf(name, original, None, layout),
+            scalar => self.leaf(name, original, Some(&scalar_text(scalar)), layout),
+        }
+    }
+
+    fn object(
+        &mut self,
+        name: &str,
+        original: Option<&str>,
+        o: &Map<String, Value>,
+        layout: Layout,
+    ) {
+        let declared = self.prefixes.len();
+        self.prefixes.extend(
+            o.keys()
+                .filter_map(|k| k.strip_prefix("@xmlns:"))
+                .map(str::to_string),
+        );
+        let attr_keys: Vec<&String> = o.keys().filter(|k| k.starts_with('@')).collect();
+        let attr_names = unique_names(attr_keys.iter().map(|k| &k[1..]));
+        let mut attrs = Self::original_attribute(original.filter(|_| !o.contains_key("@name")));
+        for (key, attr_name) in attr_keys.iter().zip(attr_names) {
+            attrs.push_str(&format!(
+                " {}=\"{}\"",
+                self.qualified(&attr_name),
+                xml::escape_attribute(&xml::clean(&scalar_text(&o[*key])))
+            ));
+        }
+        let (pad, end) = (layout.pad(), layout.end());
+        let qualified = self.qualified(name);
+        let text = o.get("#text").map(scalar_text);
+        let child_keys: Vec<&String> = o.keys().filter(|k| !is_markup_key(k)).collect();
+        if let Some(Value::Array(pieces)) = o.get("#content") {
+            self.out.push_str(&format!("{pad}<{qualified}{attrs}>"));
+            for piece in pieces {
+                self.piece(piece);
+            }
+            self.out.push_str(&format!("</{qualified}>{end}"));
+        } else if child_keys.is_empty() {
+            match text {
+                Some(t) => {
+                    let t = xml::escape(&xml::clean(&t));
+                    self.out
+                        .push_str(&format!("{pad}<{qualified}{attrs}>{t}</{qualified}>{end}"));
+                }
+                None => self
+                    .out
+                    .push_str(&format!("{pad}<{qualified}{attrs}/>{end}")),
+            }
+        } else {
+            self.out
+                .push_str(&format!("{pad}<{qualified}{attrs}>{end}"));
+            if let Some(t) = text {
+                let t = xml::escape(&xml::clean(&t));
+                self.out
+                    .push_str(&format!("{}{t}{end}", layout.deeper().pad()));
+            }
+            let names = unique_names(child_keys.iter().map(|k| k.as_str()));
+            for (key, child_name) in child_keys.iter().zip(names) {
+                let original = (child_name != **key).then_some(key.as_str());
+                self.element(&child_name, original, &o[*key], layout.deeper());
+            }
+            self.out.push_str(&format!("{pad}</{qualified}>{end}"));
+        }
+        self.prefixes.truncate(declared);
+    }
+
+    /// One piece of mixed content: text, or a one-key object for an element.
+    fn piece(&mut self, piece: &Value) {
+        match piece {
+            Value::Object(one) if one.len() == 1 => {
+                let (key, v) = one.iter().next().expect("one");
+                let name = xml_name(key);
+                let original = (name != *key).then_some(key.as_str());
+                self.element(&name, original, v, Layout::Inline);
+            }
+            other => self
+                .out
+                .push_str(&xml::escape(&xml::clean(&scalar_text(other)))),
+        }
+    }
+}
+
+fn write_xml(value: &Value, notes: &mut Vec<String>) -> String {
+    if has_invalid_xml_char(value) {
+        notes.push("Some characters can’t be stored in XML, so they were left out.".into());
+    }
+    let mut writer = XmlWriter {
+        out: String::from("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"),
+        prefixes: Vec::new(),
+    };
+    let top = Layout::Lines(0);
     match value {
         // A single top-level key names the root element.
         Value::Object(o) if o.len() == 1 && !o.values().next().is_some_and(Value::is_array) => {
-            let (k, v) = o.iter().next().expect("one");
-            write_element(&mut out, k, v, 0);
+            let (key, v) = o.iter().next().expect("one");
+            let name = xml_name(key);
+            writer.element(&name, (name != *key).then_some(key.as_str()), v, top);
         }
+        Value::Array(items) if items.is_empty() => writer.leaf("root", None, None, top),
         Value::Array(items) => {
-            out.push_str("<root>\n");
+            writer.out.push_str("<root>\n");
             for item in items {
-                write_element(&mut out, "item", item, 1);
+                writer.array_item("item", None, item, Layout::Lines(1));
             }
-            out.push_str("</root>\n");
+            writer.out.push_str("</root>\n");
         }
-        other => write_element(&mut out, "root", other, 0),
+        other => writer.element("root", None, other, top),
     }
-    out
+    writer.out
 }
 
 #[cfg(test)]

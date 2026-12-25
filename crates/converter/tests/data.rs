@@ -631,3 +631,185 @@ fn json_to_toml_keeps_the_order_of_its_keys() {
     let out = convert(br#"{"z":1,"a":2,"m":{"y":1,"b":2}}"#, "json", "toml").unwrap();
     assert_eq!(text(&out.files[0]), "z = 1\na = 2\n\n[m]\ny = 1\nb = 2\n");
 }
+
+// ── XML ─────────────────────────────────────────────────
+
+fn xml_to_json(xml: &str) -> Value {
+    json(&convert(xml.as_bytes(), "xml", "json").unwrap())
+}
+
+fn json_to_xml(json: &str) -> String {
+    text(&convert(json.as_bytes(), "json", "xml").unwrap().files[0])
+}
+
+#[test]
+fn declared_entities_are_expanded_and_unknown_ones_stay_as_written() {
+    let xml = r#"<!DOCTYPE r [<!ENTITY co "Acme Ltd"><!ENTITY both "&co; and &co;">]><r a="by &co;"><n>Pay &co; now &eacute;</n><m>&both;</m></r>"#;
+    let v = xml_to_json(xml);
+    assert_eq!(v["r"]["n"], "Pay Acme Ltd now &eacute;");
+    assert_eq!(v["r"]["m"], "Acme Ltd and Acme Ltd");
+    assert_eq!(v["r"]["@a"], "by Acme Ltd");
+}
+
+#[test]
+fn entities_that_multiply_are_refused_with_a_plain_error() {
+    let mut dtd = String::from("<!ENTITY a0 \"xxxxxxxxxx\">");
+    for i in 1..10 {
+        let refs = format!("&a{};", i - 1).repeat(10);
+        dtd.push_str(&format!("<!ENTITY a{i} \"{refs}\">"));
+    }
+    let xml = format!("<!DOCTYPE r [{dtd}]><r>&a9;</r>");
+    let err = convert(xml.as_bytes(), "xml", "json").unwrap_err();
+    assert!(err.contains("entities"), "{err}");
+    let many = format!(
+        "<!DOCTYPE r [<!ENTITY big \"{}\">]><r>{}</r>",
+        "y".repeat(10_000),
+        "&big;".repeat(1000)
+    );
+    assert!(convert(many.as_bytes(), "xml", "json").is_err());
+}
+
+#[test]
+fn text_mixed_with_elements_keeps_its_order() {
+    let xml = "<p>Hello <b>big</b> world <i>ok</i> end</p>";
+    let v = xml_to_json(xml);
+    assert_eq!(
+        v["p"]["#content"],
+        serde_json::json!(["Hello ", {"b": "big"}, " world ", {"i": "ok"}, " end"])
+    );
+    let back = json_to_xml(&v.to_string());
+    assert_eq!(
+        back,
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<p>Hello <b>big</b> world <i>ok</i> end</p>\n"
+    );
+    assert_eq!(xml_to_json(&back), v);
+}
+
+#[test]
+fn indentation_between_elements_is_still_not_content() {
+    let v = xml_to_json("<a>\n  <b>1</b>\n  <c>2</c>\n</a>");
+    assert_eq!(v, serde_json::json!({"a": {"b": "1", "c": "2"}}));
+}
+
+const NAMESPACED: &str = r#"<s:feed xmlns:s="urn:s" xmlns="urn:d" xmlns:xsi="urn:x" version="2"><s:entry xsi:type="t">v</s:entry></s:feed>"#;
+
+#[test]
+fn namespace_declarations_survive_a_trip_through_json() {
+    let v = xml_to_json(NAMESPACED);
+    assert_eq!(v["s:feed"]["@xmlns:s"], "urn:s");
+    assert_eq!(v["s:feed"]["@xmlns"], "urn:d");
+    let back = json_to_xml(&v.to_string());
+    assert!(back.contains(r#"xmlns:s="urn:s""#), "{back}");
+    assert!(
+        back.contains(r#"<s:entry xsi:type="t">v</s:entry>"#),
+        "{back}"
+    );
+    assert_eq!(xml_to_json(&back), v);
+}
+
+#[test]
+fn a_prefix_with_no_declaration_is_made_into_an_ordinary_name() {
+    let xml = json_to_xml(r#"{"s:feed":{"@version":"2","@xsi:type":"t","s:entry":"v"}}"#);
+    assert!(
+        xml.contains(r#"<s_feed version="2" xsi_type="t">"#),
+        "{xml}"
+    );
+    assert!(xml.contains("<s_entry>v</s_entry>"), "{xml}");
+}
+
+#[test]
+fn characters_xml_forbids_are_left_out_with_a_note() {
+    let out = convert(br#"{"a":"x\u0001y\u000bz","b":"fine"}"#, "json", "xml").unwrap();
+    let xml = text(&out.files[0]);
+    assert!(xml.contains("<a>xyz</a>"), "{xml:?}");
+    assert_eq!(
+        out.notes,
+        ["Some characters can’t be stored in XML, so they were left out."]
+    );
+    let clean = convert(br#"{"a":"fine"}"#, "json", "xml").unwrap();
+    assert!(clean.notes.is_empty());
+}
+
+#[test]
+fn keys_that_become_the_same_xml_name_stay_apart() {
+    let xml = json_to_xml(r#"{"r":{"first name":"A","first_name":"B"}}"#);
+    assert!(
+        xml.contains(r#"<first_name name="first name">A</first_name>"#),
+        "{xml}"
+    );
+    assert!(
+        xml.contains(r#"<first_name_2 name="first_name">B</first_name_2>"#),
+        "{xml}"
+    );
+}
+
+#[test]
+fn nested_and_empty_arrays_keep_their_shape_in_xml() {
+    let xml = json_to_xml("[[1,2],[3]]");
+    assert_eq!(
+        xml,
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<root>\n  <item>\n    <item>1</item>\n    <item>2</item>\n  </item>\n  <item>\n    <item>3</item>\n  </item>\n</root>\n"
+    );
+    assert!(json_to_xml(r#"{"r":{"a":[],"b":1}}"#).contains("<a/>"));
+    assert!(json_to_xml("[]").contains("<root/>"));
+}
+
+#[test]
+fn line_breaks_in_attributes_are_escaped() {
+    let xml = json_to_xml(r#"{"e":{"@v":"a\nb\tc\rd"}}"#);
+    assert!(xml.contains(r#"v="a&#10;b&#9;c&#13;d""#), "{xml}");
+    assert_eq!(xml_to_json(&xml)["e"]["@v"], "a\nb\tc\rd");
+}
+
+#[test]
+fn truncated_xml_is_an_error_naming_what_is_open() {
+    let err = convert(b"<a><b>x</b><c>y", "xml", "json").unwrap_err();
+    assert_eq!(err, "This XML file ends before the <c> element is closed.");
+    assert!(convert(b"<a><b>x</b></a>", "xml", "json").is_ok());
+}
+
+#[test]
+fn broken_xml_gets_a_plain_error_with_a_line_number() {
+    let err = convert(b"<a>\n<b>x</a>\n", "xml", "json").unwrap_err();
+    assert_eq!(err, "This isn’t valid XML: it goes wrong on line 2.");
+    let err = convert(b"just text", "xml", "json").unwrap_err();
+    assert_eq!(err, "This XML file has no elements in it.");
+}
+
+#[test]
+fn absurdly_deep_xml_is_refused_and_dropped_safely() {
+    let deep = format!("{}{}", "<a>".repeat(20_000), "</a>".repeat(20_000));
+    let err = convert(deep.as_bytes(), "xml", "json").unwrap_err();
+    assert!(err.contains("nested") && err.contains("too many"), "{err}");
+    let fine = format!("{}x{}", "<a>".repeat(200), "</a>".repeat(200));
+    assert!(convert(fine.as_bytes(), "xml", "json").is_ok());
+}
+
+#[test]
+fn empty_strings_nulls_and_empty_lists_are_told_apart_in_xml() {
+    let xml = json_to_xml(r#"{"r":{"s":"","n":null,"l":[]}}"#);
+    assert!(
+        xml.contains("<s></s>") && xml.contains("<n/>") && xml.contains("<l/>"),
+        "{xml}"
+    );
+    let back = xml_to_json(&xml);
+    assert_eq!(
+        back["r"],
+        serde_json::json!({"s": "", "n": null, "l": null})
+    );
+}
+
+#[test]
+fn document_readers_still_accept_a_truncated_xml_part() {
+    use std::io::Write;
+    let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    let options = zip::write::SimpleFileOptions::default();
+    zip.start_file("word/document.xml", options).unwrap();
+    zip.write_all(
+        br#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>still readable"#,
+    )
+    .unwrap();
+    let docx = zip.finish().unwrap().into_inner();
+    let out = convert(&docx, "docx", "txt").unwrap();
+    assert!(text(&out.files[0]).contains("still readable"));
+}
