@@ -7,6 +7,7 @@
 
 mod docx;
 mod html;
+mod html_prep;
 mod markdown;
 mod odt;
 mod pdf_in;
@@ -22,6 +23,8 @@ pub struct Style {
     pub italic: bool,
     pub code: bool,
     pub strike: bool,
+    pub sup: bool,
+    pub sub: bool,
 }
 
 /// A run of text with one style. A `"\n"` span is a hard line break.
@@ -52,6 +55,66 @@ impl Span {
 
 pub type Inlines = Vec<Span>;
 
+const SUPERSCRIPTS: &str = "0⁰1¹2²3³4⁴5⁵6⁶7⁷8⁸9⁹+⁺-⁻−⁻=⁼(⁽)⁾aᵃbᵇcᶜdᵈeᵉfᶠgᵍhʰiⁱjʲkᵏlˡmᵐnⁿoᵒpᵖrʳsˢtᵗuᵘvᵛwʷxˣyʸzᶻAᴬBᴮDᴰEᴱGᴳHᴴIᴵJᴶKᴷLᴸMᴹNᴺOᴼPᴾRᴿTᵀUᵁVⱽWᵂ";
+const SUBSCRIPTS: &str = "0₀1₁2₂3₃4₄5₅6₆7₇8₈9₉+₊-₋−₋=₌(₍)₎aₐeₑhₕiᵢjⱼkₖlₗmₘnₙoₒpₚrᵣsₛtₜuᵤvᵥxₓ";
+
+/// Raised or lowered text for a medium with no such thing: Unicode
+/// superscripts or subscripts when every character has one (10⁶), otherwise
+/// a caret or underscore (10^6 becomes `a^(b c)` when it is not a word).
+pub fn script_text(text: &str, raised: bool) -> String {
+    let table: Vec<char> = if raised { SUPERSCRIPTS } else { SUBSCRIPTS }
+        .chars()
+        .collect();
+    let mapped: Option<String> = text
+        .chars()
+        .map(|c| {
+            table
+                .chunks(2)
+                .find(|pair| pair[0] == c)
+                .map(|pair| pair[1])
+        })
+        .collect();
+    if let Some(mapped) = mapped.filter(|m| !m.is_empty()) {
+        return mapped;
+    }
+    let mark = if raised { '^' } else { '_' };
+    if !text.is_empty() && text.chars().all(char::is_alphanumeric) {
+        format!("{mark}{text}")
+    } else if text.trim().is_empty() {
+        text.to_string()
+    } else {
+        format!("{mark}({text})")
+    }
+}
+
+/// What a reader had to leave out of a document, counted so that one plain
+/// sentence per kind can say so.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Omitted {
+    pub pictures: usize,
+    pub equations: usize,
+    pub text_boxes: usize,
+    pub objects: usize,
+}
+
+impl Omitted {
+    pub fn report(self, notes: &mut Vec<String>) {
+        let kinds = [
+            (self.pictures, "picture", "pictures"),
+            (self.equations, "equation", "equations"),
+            (self.text_boxes, "text box", "text boxes"),
+            (self.objects, "embedded object", "embedded objects"),
+        ];
+        for (count, one, many) in kinds {
+            match count {
+                0 => {}
+                1 => notes.push(format!("1 {one} in this document was left out.")),
+                n => notes.push(format!("{n} {many} in this document were left out.")),
+            }
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Block {
     Heading(u8, Inlines),
@@ -81,6 +144,82 @@ impl Doc {
             _ => None,
         })
     }
+}
+
+impl Doc {
+    /// Visit every piece of text that will be written: runs, code, cells.
+    pub fn for_each_text_mut(&mut self, f: &mut dyn FnMut(&mut String)) {
+        blocks_text_mut(&mut self.blocks, f);
+    }
+}
+
+fn blocks_text_mut(blocks: &mut [Block], f: &mut dyn FnMut(&mut String)) {
+    for block in blocks {
+        match block {
+            Block::Heading(_, inlines) | Block::Para(inlines) => spans_text_mut(inlines, f),
+            Block::List { items, .. } => {
+                for item in items {
+                    blocks_text_mut(item, f);
+                }
+            }
+            Block::Quote(inner) => blocks_text_mut(inner, f),
+            Block::Code(code) => f(code),
+            Block::Table(rows) => {
+                for cell in rows.iter_mut().flatten() {
+                    spans_text_mut(cell, f);
+                }
+            }
+            Block::Rule => {}
+        }
+    }
+}
+
+fn spans_text_mut(spans: &mut [Span], f: &mut dyn FnMut(&mut String)) {
+    for span in spans {
+        f(&mut span.text);
+    }
+}
+
+/// Footnotes and endnotes, numbered in the order they are referenced, to be
+/// listed under a "Notes" heading at the end of the document.
+#[derive(Default)]
+pub(super) struct NoteList {
+    bodies: Vec<Vec<Block>>,
+}
+
+impl NoteList {
+    /// Keep a note and return the marker that stands for it in the text.
+    pub fn add(&mut self, body: Vec<Block>) -> String {
+        self.bodies.push(body);
+        format!("[{}]", self.bodies.len())
+    }
+
+    pub fn append_to(self, blocks: &mut Vec<Block>) {
+        if self.bodies.is_empty() {
+            return;
+        }
+        blocks.push(Block::Heading(2, vec![Span::plain("Notes")]));
+        blocks.push(Block::List {
+            ordered: true,
+            start: 1,
+            items: self.bodies,
+        });
+    }
+}
+
+/// The address in a `HYPERLINK "…"` field instruction. Links to somewhere
+/// inside the document (`\l`) have no address to keep.
+pub(super) fn hyperlink_target(instruction: &str) -> Option<String> {
+    let rest = instruction.trim().strip_prefix("HYPERLINK")?;
+    if rest.contains("\\l ") || rest.contains("\\l\"") {
+        return None;
+    }
+    let rest = rest.trim_start();
+    let target = match rest.strip_prefix('"') {
+        Some(quoted) => quoted.split('"').next()?,
+        None => rest.split_whitespace().next()?,
+    };
+    (!target.is_empty() && !target.starts_with('\\')).then(|| target.to_string())
 }
 
 /// Concatenated text of some inlines, with line breaks as spaces.
@@ -197,14 +336,30 @@ fn text_of(input: &[u8], from: &str, notes: &mut Vec<String>) -> Result<String, 
     Ok(text)
 }
 
+/// Read with a tally of what is left out, and say so in `notes`.
+fn counted(notes: &mut Vec<String>, read: impl FnOnce(&mut Omitted) -> Doc) -> Doc {
+    let mut omitted = Omitted::default();
+    let doc = read(&mut omitted);
+    omitted.report(notes);
+    doc
+}
+
 fn read_format(input: &[u8], from: &str, notes: &mut Vec<String>) -> Result<Doc, String> {
     match from {
-        "md" => Ok(markdown::read(&text_of(input, from, notes)?)),
-        "html" => Ok(html::read(&text_of(input, from, notes)?)),
+        "md" => {
+            let text = text_of(input, from, notes)?;
+            Ok(counted(notes, |omitted| {
+                markdown::read_counting(&text, omitted)
+            }))
+        }
+        "html" => {
+            let text = text_of(input, from, notes)?;
+            Ok(counted(notes, |omitted| html::read(&text, omitted)))
+        }
         "txt" => Ok(text::read(&text_of(input, from, notes)?)),
-        "docx" => docx::read(input),
-        "odt" => odt::read(input),
-        "rtf" => rtf::read(input),
+        "docx" => docx::read(input, notes),
+        "odt" => odt::read(input, notes),
+        "rtf" => rtf::read(input, notes),
         "pdf" => pdf_in::read(input),
         _ => Err(format!("Unsupported document format: {from}")),
     }
@@ -212,13 +367,13 @@ fn read_format(input: &[u8], from: &str, notes: &mut Vec<String>) -> Result<Doc,
 
 // ── Writers ─────────────────────────────────────────────
 
-pub fn write(doc: &Doc, to: &str) -> Result<Vec<u8>, String> {
+pub fn write(doc: &Doc, to: &str, notes: &mut Vec<String>) -> Result<Vec<u8>, String> {
     match to {
         "md" => Ok(markdown::write(doc).into_bytes()),
         "html" => Ok(html::write(doc).into_bytes()),
         "txt" => Ok(text::write(doc).into_bytes()),
         "docx" => docx::write(doc),
-        "pdf" => Ok(crate::pdf::render_doc(doc)),
+        "pdf" => crate::pdf::render_doc(doc, notes),
         _ => Err(format!("Unsupported document output: {to}")),
     }
 }
@@ -232,7 +387,10 @@ pub fn convert(input: &[u8], from: &str, to: &str) -> Result<Output, String> {
         ("md", "html") => markdown::to_html(&text_of(input, from, &mut notes)?).into_bytes(),
         // htmd handles arbitrary real-world HTML better than a round trip.
         ("html", "md") => html::to_markdown(&text_of(input, from, &mut notes)?).into_bytes(),
-        _ => write(&read(input, from, &mut notes)?, to)?,
+        _ => {
+            let doc = read(input, from, &mut notes)?;
+            write(&doc, to, &mut notes)?
+        }
     };
     Ok(Output::from(data).notes(notes))
 }

@@ -67,47 +67,212 @@ impl Font {
 }
 
 /// Encode text as WinAnsi (Windows-1252) bytes. Characters outside it fall
-/// back to their base letter (č → c) or a close ASCII stand-in.
+/// back to their base letter (č → c) or a close ASCII stand-in; what has
+/// neither is written as `?`, which `render_doc` has already said so.
 fn winansi(text: &str) -> Vec<u8> {
     let mut out = Vec::with_capacity(text.len());
     for c in text.chars() {
-        if let Some(b) = winansi_char(c) {
-            out.push(b);
-            continue;
+        match (winansi_char(c), stand_in(c)) {
+            (Some(b), _) => out.push(b),
+            (None, Some(bytes)) => out.extend(bytes),
+            (None, None) => out.push(b'?'),
         }
-        let fallback = match c {
-            '\t' => "    ",
-            '\u{2212}' | '\u{2010}' | '\u{2011}' => "-",
-            '\u{2192}' => "->",
-            '\u{2190}' => "<-",
-            '\u{2194}' => "<->",
-            '\u{21d2}' => "=>",
-            '\u{2264}' => "<=",
-            '\u{2265}' => ">=",
-            '\u{2260}' => "!=",
-            '\u{2248}' => "~",
-            '\u{2713}' | '\u{2714}' => "v",
-            '\u{2717}' | '\u{2718}' => "x",
-            '\u{25e6}' | '\u{25cb}' => "o",
-            '\u{25aa}' | '\u{25a0}' => "-",
-            '\u{2032}' => "'",
-            '\u{2033}' => "\"",
-            '\u{2009}' | '\u{200a}' | '\u{2002}' | '\u{2003}' | '\u{202f}' => " ",
-            '\u{200b}' | '\u{200c}' | '\u{200d}' | '\u{feff}' => "",
-            _ => {
-                // Strip diacritics the encoding lacks.
-                let base: String = c.nfd().filter(|d| winansi_char(*d).is_some()).collect();
-                if !base.is_empty() {
-                    out.extend(base.chars().filter_map(winansi_char));
-                } else {
-                    out.push(b'?');
+    }
+    out
+}
+
+/// What to write for a character the encoding lacks, when something plain
+/// says the same thing. Empty means it is left out on purpose.
+fn stand_in(c: char) -> Option<Vec<u8>> {
+    let ascii = |s: &str| Some(s.as_bytes().to_vec());
+    match c {
+        '\t' => ascii("    "),
+        '\u{2212}' | '\u{2010}' | '\u{2011}' => ascii("-"),
+        '\u{2192}' => ascii("->"),
+        '\u{2190}' => ascii("<-"),
+        '\u{2194}' => ascii("<->"),
+        '\u{21d2}' => ascii("=>"),
+        '\u{2264}' => ascii("<="),
+        '\u{2265}' => ascii(">="),
+        '\u{2260}' => ascii("!="),
+        '\u{2248}' => ascii("~"),
+        '\u{2713}' | '\u{2714}' => ascii("v"),
+        '\u{2717}' | '\u{2718}' => ascii("x"),
+        '\u{25e6}' | '\u{25cb}' => ascii("o"),
+        '\u{25aa}' | '\u{25a0}' => ascii("-"),
+        '\u{2032}' => ascii("'"),
+        '\u{2033}' => ascii("\""),
+        '\u{2009}' | '\u{200a}' | '\u{2002}' | '\u{2003}' | '\u{202f}' => ascii(" "),
+        '\u{200b}' | '\u{200c}' | '\u{200d}' | '\u{feff}' | '\u{fe0e}' | '\u{fe0f}' => {
+            Some(Vec::new())
+        }
+        'ł' => ascii("l"),
+        'Ł' => ascii("L"),
+        'đ' => ascii("d"),
+        'Đ' => ascii("D"),
+        'ı' => ascii("i"),
+        'ħ' => ascii("h"),
+        'Ħ' => ascii("H"),
+        'ŧ' => ascii("t"),
+        'Ŧ' => ascii("T"),
+        _ if c.is_control() => Some(Vec::new()),
+        _ => {
+            let base: Vec<u8> = c.nfd().filter_map(winansi_char).collect();
+            (!base.is_empty()).then_some(base)
+        }
+    }
+}
+
+fn writable(c: char) -> bool {
+    winansi_char(c).is_some() || stand_in(c).is_some()
+}
+
+// ── What the document needs that the fonts lack ─────────
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Script {
+    Greek,
+    Cyrillic,
+    Armenian,
+    Hebrew,
+    Arabic,
+    Devanagari,
+    Thai,
+    Han,
+    Kana,
+    Hangul,
+    Other,
+}
+
+impl Script {
+    fn of(c: char) -> Option<Script> {
+        let u = c as u32;
+        Some(match u {
+            0x370..=0x3ff | 0x1f00..=0x1fff => Script::Greek,
+            0x400..=0x52f | 0x1c80..=0x1c8f | 0x2de0..=0x2dff | 0xa640..=0xa69f => Script::Cyrillic,
+            0x530..=0x58f => Script::Armenian,
+            0x590..=0x5ff | 0xfb1d..=0xfb4f => Script::Hebrew,
+            0x600..=0x6ff | 0x750..=0x77f | 0x8a0..=0x8ff | 0xfb50..=0xfdff | 0xfe70..=0xfeff => {
+                Script::Arabic
+            }
+            0x900..=0x97f => Script::Devanagari,
+            0xe00..=0xe7f => Script::Thai,
+            0x2e80..=0x2fdf
+            | 0x3005
+            | 0x3007
+            | 0x3400..=0x4dbf
+            | 0x4e00..=0x9fff
+            | 0xf900..=0xfaff
+            | 0x20000..=0x2ffff => Script::Han,
+            0x3040..=0x30ff | 0x31f0..=0x31ff | 0xff66..=0xff9f => Script::Kana,
+            0x1100..=0x11ff | 0x3130..=0x318f | 0xac00..=0xd7af => Script::Hangul,
+            _ if c.is_alphabetic() && !is_latin(u) => Script::Other,
+            _ => return None,
+        })
+    }
+
+    fn letters(self) -> &'static str {
+        match self {
+            Script::Greek => "Greek letters",
+            Script::Cyrillic => "Cyrillic letters",
+            Script::Armenian => "Armenian letters",
+            Script::Hebrew => "Hebrew letters",
+            Script::Arabic => "Arabic letters",
+            Script::Devanagari => "Devanagari letters",
+            Script::Thai => "Thai letters",
+            Script::Han => "Chinese characters",
+            Script::Kana => "Japanese characters",
+            Script::Hangul => "Korean letters",
+            Script::Other => "letters from other writing systems",
+        }
+    }
+}
+
+fn is_latin(u: u32) -> bool {
+    matches!(u, 0x41..=0x24f | 0x250..=0x2af | 0x1e00..=0x1eff | 0x2c60..=0x2c7f | 0xa720..=0xa7ff)
+}
+
+/// What the document asks of the fonts, with the text put into the form the
+/// fonts are written from (accents joined to their letters).
+struct Needs {
+    scripts: Vec<Script>,
+    replaced: Vec<char>,
+    /// Letters written without their accent or stroke.
+    simplified: Vec<char>,
+}
+
+fn survey(doc: &mut Doc) -> Needs {
+    let mut needs = Needs {
+        scripts: Vec::new(),
+        replaced: Vec::new(),
+        simplified: Vec::new(),
+    };
+    doc.for_each_text_mut(&mut |text| {
+        *text = text.nfc().collect();
+        for c in text.chars() {
+            if (c.is_whitespace() && c != '\u{a0}') || writable(c) {
+                let simplified = c.is_alphabetic() && winansi_char(c).is_none();
+                if simplified && !needs.simplified.contains(&c) {
+                    needs.simplified.push(c);
                 }
                 continue;
             }
-        };
-        out.extend_from_slice(fallback.as_bytes());
+            match Script::of(c) {
+                Some(script) if !needs.scripts.contains(&script) => needs.scripts.push(script),
+                Some(_) => {}
+                None if !needs.replaced.contains(&c) => needs.replaced.push(c),
+                None => {}
+            }
+        }
+    });
+    needs
+}
+
+fn join_names(names: &[&str]) -> String {
+    match names {
+        [] => String::new(),
+        [only] => only.to_string(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
     }
-    out
+}
+
+fn refusal(scripts: &[Script]) -> String {
+    // Japanese is written with Chinese characters as well; say it once.
+    let japanese = scripts.contains(&Script::Kana);
+    let names: Vec<&str> = scripts
+        .iter()
+        .filter(|s| !(japanese && **s == Script::Han))
+        .map(|s| s.letters())
+        .collect();
+    format!(
+        "This document has {}, which Transfigure can’t write into a PDF yet. Convert it to .docx or .html instead.",
+        join_names(&names)
+    )
+}
+
+fn some_of(chars: &[char]) -> String {
+    const SHOWN: usize = 5;
+    let shown: Vec<String> = chars.iter().take(SHOWN).map(char::to_string).collect();
+    match chars.len().saturating_sub(SHOWN) {
+        0 => shown.join(", "),
+        n => format!("{} and {n} more", shown.join(", ")),
+    }
+}
+
+fn letter_notes(needs: &Needs) -> Vec<String> {
+    let simplified = (!needs.simplified.is_empty()).then(|| {
+        format!(
+            "Some letters are written without their accents in the PDF: {}.",
+            some_of(&needs.simplified)
+        )
+    });
+    let replaced = (!needs.replaced.is_empty()).then(|| {
+        format!(
+            "These characters can’t be written into a PDF yet and show as question marks: {}.",
+            some_of(&needs.replaced)
+        )
+    });
+    simplified.into_iter().chain(replaced).collect()
 }
 
 fn winansi_char(c: char) -> Option<u8> {
@@ -243,19 +408,23 @@ struct Page {
     ops: String,
     links: Vec<([f32; 4], String)>,
     images: Vec<usize>,
+    width: f32,
+    height: f32,
 }
 
 impl Page {
-    fn new() -> Self {
+    fn new(width: f32, height: f32) -> Self {
         Page {
             ops: String::new(),
             links: Vec::new(),
             images: Vec::new(),
+            width,
+            height,
         }
     }
 }
 
-fn assemble(pages: Vec<Page>, width: f32, height: f32, title: Option<&str>) -> Vec<u8> {
+fn assemble(pages: Vec<Page>, title: Option<&str>) -> Vec<u8> {
     let mut b = Builder::new();
     let catalog = b.reserve();
     let pages_id = b.reserve();
@@ -275,6 +444,7 @@ fn assemble(pages: Vec<Page>, width: f32, height: f32, title: Option<&str>) -> V
 
     let mut kids = Vec::new();
     for page in pages {
+        let (width, height) = (page.width, page.height);
         let content = b.stream("", page.ops.as_bytes(), true);
         let annots: String = page
             .links
@@ -333,6 +503,8 @@ const MARGIN_TOP: f32 = 72.0;
 const MARGIN_BOTTOM: f32 = 72.0;
 const CONTENT_W: f32 = PAGE_W - 2.0 * MARGIN_X;
 
+const CODE_SIZE: f32 = 9.0;
+const CODE_FLOOR: f32 = 6.0;
 const BODY_SIZE: f32 = 10.5;
 const BODY_LEADING: f32 = 15.0;
 const INK: &str = "0.110 0.098 0.090";
@@ -348,6 +520,8 @@ struct Frag {
     size: f32,
     x: f32,
     width: f32,
+    /// How far the baseline is lifted (raised text) or dropped (lowered).
+    rise: f32,
     style: Style,
     link: Option<String>,
 }
@@ -376,6 +550,8 @@ fn wrap(inl: &[Span], width: f32, size: f32, base: Style) -> Vec<Line> {
             italic: span.style.italic || base.italic,
             code: span.style.code || base.code,
             strike: span.style.strike,
+            sup: span.style.sup,
+            sub: span.style.sub,
         };
         let mut word = String::new();
         for c in span.text.chars() {
@@ -394,7 +570,19 @@ fn wrap(inl: &[Span], width: f32, size: f32, base: Style) -> Vec<Line> {
         }
     }
 
-    let size_for = |st: Style| if st.code { size * 0.92 } else { size };
+    let size_for = |st: Style| {
+        let natural = if st.code { size * 0.92 } else { size };
+        if st.sup || st.sub {
+            natural * 0.7
+        } else {
+            natural
+        }
+    };
+    let rise_for = |st: Style| match (st.sup, st.sub) {
+        (true, _) => size * 0.35,
+        (_, true) => -size * 0.12,
+        _ => 0.0,
+    };
     let mut lines = vec![Line::default()];
     let mut pending_space: Option<(Style, Option<String>)> = None;
 
@@ -416,6 +604,7 @@ fn wrap(inl: &[Span], width: f32, size: f32, base: Style) -> Vec<Line> {
                 size: sz,
                 x: line.width,
                 width: w,
+                rise: rise_for(st),
                 style: st,
                 link,
             });
@@ -487,14 +676,17 @@ struct Layout {
     y: f32,
     /// Vertical space requested before the next block, collapsed at page tops.
     gap: f32,
+    /// A table took the page sideways; the next thing goes on an upright one.
+    upright_next: bool,
 }
 
 impl Layout {
     fn new() -> Self {
         Layout {
-            pages: vec![Page::new()],
+            pages: vec![Page::new(PAGE_W, PAGE_H)],
             y: PAGE_H - MARGIN_TOP,
             gap: 0.0,
+            upright_next: false,
         }
     }
 
@@ -502,18 +694,46 @@ impl Layout {
         self.pages.last_mut().expect("at least one page")
     }
 
+    fn page_height(&self) -> f32 {
+        self.pages.last().expect("at least one page").height
+    }
+
+    fn top(&self) -> f32 {
+        self.page_height() - MARGIN_TOP
+    }
+
+    /// Start a page like the one before it, or a sideways or upright one.
+    fn new_page_of(&mut self, width: f32, height: f32) {
+        let page = self.page();
+        if page.ops.is_empty() && page.images.is_empty() {
+            page.width = width;
+            page.height = height;
+        } else {
+            self.pages.push(Page::new(width, height));
+        }
+        self.y = self.top();
+        self.gap = 0.0;
+    }
+
     fn new_page(&mut self) {
-        self.pages.push(Page::new());
-        self.y = PAGE_H - MARGIN_TOP;
+        let (width, height) = {
+            let page = self.pages.last().expect("at least one page");
+            (page.width, page.height)
+        };
+        self.pages.push(Page::new(width, height));
+        self.y = self.top();
         self.gap = 0.0;
     }
 
     fn at_top(&self) -> bool {
-        self.y >= PAGE_H - MARGIN_TOP - 0.01
+        self.y >= self.top() - 0.01
     }
 
     /// Make room for `h` points (plus any pending gap), breaking the page if needed.
     fn reserve(&mut self, h: f32) {
+        if std::mem::take(&mut self.upright_next) {
+            self.new_page_of(PAGE_W, PAGE_H);
+        }
         let gap = if self.at_top() { 0.0 } else { self.gap };
         if self.y - gap - h < MARGIN_BOTTOM && !self.at_top() {
             self.new_page();
@@ -531,6 +751,7 @@ impl Layout {
         let page = self.pages.last_mut().expect("page");
         for f in &line.frags {
             let fx = x + f.x;
+            let baseline = baseline + f.rise;
             if f.style.code && f.bytes.iter().any(|b| *b != b' ') {
                 page.ops.push_str(&format!(
                     "{CODE_BG} rg {:.2} {:.2} {:.2} {:.2} re f\n",
@@ -695,12 +916,16 @@ impl Layout {
                 self.space(8.0);
             }
             Block::Code(code) => {
-                let size = 9.0;
-                let leading = 12.6;
                 let pad = 8.0;
+                let code = code.replace('\t', "    ");
+                // Set smaller, down to a floor, so the longest line fits.
+                let longest = code.lines().map(|l| l.chars().count()).max().unwrap_or(1);
+                let fit = (width - 2.0 * pad) / (longest.max(1) as f32 * 0.6);
+                let size = fit.clamp(CODE_FLOOR, CODE_SIZE);
+                let leading = size * 1.4;
                 let cols = ((width - 2.0 * pad) / (size * 0.6)).floor().max(10.0) as usize;
                 let mut lines = Vec::new();
-                for raw in code.replace('\t', "    ").lines() {
+                for raw in code.lines() {
                     let chars: Vec<char> = raw.chars().collect();
                     if chars.is_empty() {
                         lines.push(String::new());
@@ -750,117 +975,91 @@ impl Layout {
         if cols == 0 {
             return;
         }
-        let size = 9.5;
-        let leading = 13.0;
-        let pad = 5.0;
+        let measured = measure_columns(rows, cols);
+        let grid = Grid::choose(&measured, x, width);
 
-        // Natural (unwrapped) and minimum (longest word) widths per column.
-        let mut natural = vec![0.0f32; cols];
-        let mut minimum = vec![0.0f32; cols];
-        for (r, row) in rows.iter().enumerate() {
-            let base = Style {
-                bold: r == 0,
-                ..Style::default()
-            };
-            for (c, cell) in row.iter().enumerate() {
-                let line = wrap(cell, f32::MAX, size, base);
-                let nat = line.iter().map(|l| l.width).fold(0.0, f32::max);
-                natural[c] = natural[c].max(nat);
-                for span in cell {
-                    let font = Font::for_style(Style {
-                        bold: span.style.bold || base.bold,
-                        ..span.style
-                    });
-                    for w in span.text.split_whitespace() {
-                        minimum[c] =
-                            minimum[c].max(font.measure(&winansi(w), size).min(width / 3.0));
-                    }
-                }
-            }
-        }
-        let avail = width - 2.0 * pad * cols as f32;
-        let total_nat: f32 = natural.iter().sum();
-        let widths: Vec<f32> = if total_nat <= avail {
-            natural.clone()
-        } else {
-            let total_min: f32 = minimum.iter().sum();
-            let extra = (avail - total_min).max(0.0);
-            let flex: f32 = natural
-                .iter()
-                .zip(&minimum)
-                .map(|(n, m)| (n - m).max(0.0))
-                .sum::<f32>()
-                .max(1.0);
-            natural
-                .iter()
-                .zip(&minimum)
-                .map(|(n, m)| m + extra * (n - m).max(0.0) / flex)
-                .collect()
-        };
-        let table_w: f32 = widths.iter().sum::<f32>() + 2.0 * pad * cols as f32;
-
-        let layout_row = |r: usize, row: &Vec<Vec<Span>>| -> (Vec<Vec<Line>>, f32) {
-            let base = Style {
-                bold: r == 0,
-                ..Style::default()
-            };
-            let cells: Vec<Vec<Line>> = (0..cols)
-                .map(|c| {
-                    let empty = Vec::new();
-                    wrap(row.get(c).unwrap_or(&empty), widths[c], size, base)
-                })
-                .collect();
-            let n = cells.iter().map(Vec::len).max().unwrap_or(1).max(1);
-            (cells, n as f32 * leading + 2.0 * pad)
-        };
-
+        let header = grid.layout_row(0, &rows[0]);
+        let first_data_lines = rows
+            .get(1)
+            .map_or(0, |r| grid.layout_row(1, r).lines().min(2));
         self.space(4.0);
-        let header = layout_row(0, &rows[0]);
+        if grid.sideways {
+            self.new_page_of(PAGE_H, PAGE_W);
+        }
+        // A header with nothing under it is no use at the foot of a page.
+        self.reserve(header.height(&grid) + first_data_lines as f32 * grid.leading);
         for (r, row) in rows.iter().enumerate() {
-            let (cells, h) = if r == 0 {
+            let cells = if r == 0 {
                 header.clone()
             } else {
-                layout_row(r, row)
+                grid.layout_row(r, row)
             };
-            let top_before = self.at_top();
-            self.reserve(h);
-            // Repeat the header row at the top of a continuation page.
-            if r > 0 && self.at_top() && !top_before {
-                self.draw_row(&header.0, header.1, x, &widths, pad, leading, table_w, true);
-            }
-            self.draw_row(&cells, h, x, &widths, pad, leading, table_w, r == 0);
+            self.draw_row_over_pages(&cells, &header, &grid, r == 0);
         }
         self.space(10.0);
+        self.upright_next = grid.sideways;
     }
 
-    #[allow(clippy::too_many_arguments)]
+    /// Draw a row, carrying on at the top of the next page (under the header
+    /// again) if it is too tall for what is left of this one.
+    fn draw_row_over_pages(
+        &mut self,
+        cells: &RowLines,
+        header: &RowLines,
+        grid: &Grid,
+        is_header: bool,
+    ) {
+        let mut from = 0;
+        loop {
+            let left = cells.lines() - from;
+            let room = self.y - MARGIN_BOTTOM - 2.0 * grid.pad;
+            let fit = (room / grid.leading).floor().max(0.0) as usize;
+            if fit >= left {
+                self.draw_row(cells, from..cells.lines(), grid, is_header);
+                return;
+            }
+            // Not even two lines (or one, if that is all there is) fit.
+            if fit < left.min(2) && !self.at_top() {
+                self.new_page();
+                self.draw_row(header, 0..header.lines(), grid, true);
+                continue;
+            }
+            let take = fit.max(1);
+            self.draw_row(cells, from..from + take, grid, is_header);
+            from += take;
+            self.new_page();
+            self.draw_row(header, 0..header.lines(), grid, true);
+        }
+    }
+
     fn draw_row(
         &mut self,
-        cells: &[Vec<Line>],
-        h: f32,
-        x: f32,
-        widths: &[f32],
-        pad: f32,
-        leading: f32,
-        table_w: f32,
+        cells: &RowLines,
+        lines: std::ops::Range<usize>,
+        grid: &Grid,
         header: bool,
     ) {
+        let (x, pad, leading) = (grid.x, grid.pad, grid.leading);
+        let h = lines.len() as f32 * leading + 2.0 * pad;
+        self.reserve(h);
         let y = self.y;
         if header {
             self.page().ops.push_str(&format!(
-                "{CODE_BG} rg {x:.2} {:.2} {table_w:.2} {h:.2} re f\n",
-                y - h
+                "{CODE_BG} rg {x:.2} {:.2} {:.2} {h:.2} re f\n",
+                y - h,
+                grid.width()
             ));
         }
         let mut cx = x;
-        for (c, lines) in cells.iter().enumerate() {
-            for (i, line) in lines.iter().enumerate() {
+        for (c, cell) in cells.0.iter().enumerate() {
+            for (i, line) in cell.iter().skip(lines.start).take(lines.len()).enumerate() {
                 let baseline = y - pad - leading * i as f32 - leading * 0.78;
                 self.draw_line(line, cx + pad, baseline, INK);
             }
-            cx += widths[c] + 2.0 * pad;
+            cx += grid.widths[c] + 2.0 * pad;
         }
         let by = y - h;
+        let table_w = grid.width();
         self.page().ops.push_str(&format!(
             "{RULE} RG 0.5 w {x:.2} {by:.2} m {:.2} {by:.2} l S\n",
             x + table_w
@@ -875,7 +1074,187 @@ impl Layout {
     }
 }
 
-pub fn render_doc(doc: &Doc) -> Vec<u8> {
+// ── Tables ──────────────────────────────────────────────
+
+const TABLE_SIZE: f32 = 9.5;
+const TABLE_FLOOR: f32 = 6.0;
+const TABLE_LEADING: f32 = 13.0;
+const TABLE_PAD: f32 = 5.0;
+
+/// The widths of a table's columns at the usual size: as wide as their
+/// longest line (natural) and as narrow as their longest word (minimum).
+struct Measured {
+    natural: Vec<f32>,
+    minimum: Vec<f32>,
+}
+
+fn measure_columns(rows: &[Vec<Vec<Span>>], cols: usize) -> Measured {
+    let mut natural = vec![0.0f32; cols];
+    let mut minimum = vec![0.0f32; cols];
+    for (r, row) in rows.iter().enumerate() {
+        let base = Style {
+            bold: r == 0,
+            ..Style::default()
+        };
+        for (c, cell) in row.iter().enumerate() {
+            let line = wrap(cell, f32::MAX, TABLE_SIZE, base);
+            let nat = line.iter().map(|l| l.width).fold(0.0, f32::max);
+            natural[c] = natural[c].max(nat);
+            for span in cell {
+                let font = Font::for_style(Style {
+                    bold: span.style.bold || base.bold,
+                    ..span.style
+                });
+                for w in span.text.split_whitespace() {
+                    minimum[c] = minimum[c].max(font.measure(&winansi(w), TABLE_SIZE));
+                }
+            }
+        }
+    }
+    Measured { natural, minimum }
+}
+
+/// Where a table goes: its type size, column widths and whether it needs the
+/// page turned sideways.
+struct Grid {
+    x: f32,
+    size: f32,
+    pad: f32,
+    leading: f32,
+    widths: Vec<f32>,
+    sideways: bool,
+}
+
+/// One row laid out: for each column, its lines.
+#[derive(Clone)]
+struct RowLines(Vec<Vec<Line>>);
+
+impl RowLines {
+    fn lines(&self) -> usize {
+        self.0.iter().map(Vec::len).max().unwrap_or(1).max(1)
+    }
+
+    fn height(&self, grid: &Grid) -> f32 {
+        self.lines() as f32 * grid.leading + 2.0 * grid.pad
+    }
+}
+
+impl Grid {
+    fn width(&self) -> f32 {
+        self.widths.iter().sum::<f32>() + 2.0 * self.pad * self.widths.len() as f32
+    }
+
+    fn layout_row(&self, r: usize, row: &[Vec<Span>]) -> RowLines {
+        let base = Style {
+            bold: r == 0,
+            ..Style::default()
+        };
+        let empty = Vec::new();
+        RowLines(
+            (0..self.widths.len())
+                .map(|c| {
+                    wrap(
+                        row.get(c).unwrap_or(&empty),
+                        self.widths[c],
+                        self.size,
+                        base,
+                    )
+                })
+                .collect(),
+        )
+    }
+
+    /// The largest size from the usual one down to a floor at which the
+    /// words fit their columns, trying the page upright, then sideways. A
+    /// table that fits neither way is set at the floor with its longest
+    /// words broken, and shrunk further only so that every column is as
+    /// wide as a letter.
+    fn choose(measured: &Measured, x: f32, width: f32) -> Grid {
+        let cols = measured.natural.len();
+        let sideways_extra = PAGE_H - PAGE_W;
+        let grid_at = |size: f32, sideways: bool, widths: Vec<f32>| Grid {
+            x,
+            size,
+            pad: TABLE_PAD * size / TABLE_SIZE,
+            leading: TABLE_LEADING * size / TABLE_SIZE,
+            widths,
+            sideways,
+        };
+        for sideways in [false, true] {
+            let room = width + if sideways { sideways_extra } else { 0.0 };
+            let mut size = TABLE_SIZE;
+            while size >= TABLE_FLOOR - 0.01 {
+                let k = size / TABLE_SIZE;
+                let pad = TABLE_PAD * k;
+                let avail = room - 2.0 * pad * cols as f32;
+                let minimum: Vec<f32> = measured.minimum.iter().map(|m| m * k).collect();
+                if minimum.iter().sum::<f32>() <= avail {
+                    let natural: Vec<f32> = measured.natural.iter().map(|n| n * k).collect();
+                    let widths = share_out(&natural, &minimum, avail);
+                    return grid_at(size, sideways, widths);
+                }
+                size -= 0.5;
+            }
+        }
+        // Sideways, at the floor, breaking what is longer than its share.
+        let mut size = TABLE_FLOOR;
+        let room = width + sideways_extra;
+        loop {
+            let k = size / TABLE_SIZE;
+            let pad = TABLE_PAD * k;
+            let avail = room - 2.0 * pad * cols as f32;
+            if avail / cols as f32 >= size || size < 2.0 {
+                let minimum: Vec<f32> = measured.minimum.iter().map(|m| m * k).collect();
+                let widths = water_fill(&minimum, avail.max(0.0));
+                return grid_at(size, true, widths);
+            }
+            size *= 0.9;
+        }
+    }
+}
+
+/// Column widths for a table that fits: the natural ones if they all fit,
+/// otherwise each column's minimum and a share of what is left over.
+fn share_out(natural: &[f32], minimum: &[f32], avail: f32) -> Vec<f32> {
+    if natural.iter().sum::<f32>() <= avail {
+        return natural.to_vec();
+    }
+    let extra = (avail - minimum.iter().sum::<f32>()).max(0.0);
+    let flex: f32 = natural
+        .iter()
+        .zip(minimum)
+        .map(|(n, m)| (n - m).max(0.0))
+        .sum::<f32>()
+        .max(1.0);
+    natural
+        .iter()
+        .zip(minimum)
+        .map(|(n, m)| m + extra * (n - m).max(0.0) / flex)
+        .collect()
+}
+
+/// Widths that sum to `avail`, giving narrow columns what they ask for and
+/// splitting the rest evenly between the wide ones.
+fn water_fill(wanted: &[f32], avail: f32) -> Vec<f32> {
+    let mut order: Vec<usize> = (0..wanted.len()).collect();
+    order.sort_by(|a, b| wanted[*a].total_cmp(&wanted[*b]));
+    let mut widths = vec![0.0; wanted.len()];
+    let mut left = avail;
+    for (done, &i) in order.iter().enumerate() {
+        let share = left / (wanted.len() - done) as f32;
+        widths[i] = wanted[i].min(share);
+        left -= widths[i];
+    }
+    widths
+}
+
+pub fn render_doc(doc: &Doc, notes: &mut Vec<String>) -> Result<Vec<u8>, String> {
+    let mut doc = doc.clone();
+    let needs = survey(&mut doc);
+    if !needs.scripts.is_empty() {
+        return Err(refusal(&needs.scripts));
+    }
+    notes.extend(letter_notes(&needs));
     let mut layout = Layout::new();
     layout.blocks(&doc.blocks, MARGIN_X, CONTENT_W, None);
     let total = layout.pages.len();
@@ -885,13 +1264,13 @@ pub fn render_doc(doc: &Doc) -> Vec<u8> {
             let w = Font::Regular.measure(&label, 8.0);
             page.ops.push_str(&format!(
                 "BT /F1 8 Tf {MUTED} rg {:.2} {:.2} Td {} Tj ET\n",
-                (PAGE_W - w) / 2.0,
+                (page.width - w) / 2.0,
                 MARGIN_BOTTOM / 2.0,
                 hex(&label)
             ));
         }
     }
-    assemble(layout.pages, PAGE_W, PAGE_H, doc.title().as_deref())
+    Ok(assemble(layout.pages, doc.title().as_deref()))
 }
 
 // ── Image pages ─────────────────────────────────────────
@@ -1021,7 +1400,7 @@ mod tests {
     #[test]
     fn winansi_maps_typography_and_strips_accents() {
         assert_eq!(winansi("é—“x”"), vec![0xe9, 0x97, 0x93, b'x', 0x94]);
-        assert_eq!(winansi("č ł"), b"c ?".to_vec());
+        assert_eq!(winansi("č ł"), b"c l".to_vec());
         assert_eq!(winansi("a→b"), b"a->b".to_vec());
     }
 

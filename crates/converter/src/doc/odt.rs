@@ -1,8 +1,9 @@
 //! OpenDocument Text (ODT) reading.
 
-use std::collections::HashMap;
+use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, HashSet};
 
-use super::{Block, Doc, Inlines, Span, Style, normalize_inlines, push_text};
+use super::{Block, Doc, Inlines, NoteList, Omitted, Span, Style, normalize_inlines, push_text};
 use crate::xml::{self, Element, Node};
 
 #[derive(Default)]
@@ -10,21 +11,55 @@ struct StyleDef {
     parent: Option<String>,
     bold: Option<bool>,
     italic: Option<bool>,
+    strike: Option<bool>,
     mono: bool,
+    position: Option<Position>,
     list_style: Option<String>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Position {
+    Normal,
+    Raised,
+    Lowered,
+}
+
+/// `super 58%`, `sub`, or a signed percentage of the font height.
+fn text_position(value: &str) -> Position {
+    let first = value.split_whitespace().next().unwrap_or("");
+    match first {
+        "super" => Position::Raised,
+        "sub" => Position::Lowered,
+        _ => match first.trim_end_matches('%').parse::<f32>() {
+            Ok(n) if n > 0.0 => Position::Raised,
+            Ok(n) if n < 0.0 => Position::Lowered,
+            _ => Position::Normal,
+        },
+    }
 }
 
 #[derive(Default)]
 struct Ctx {
     styles: HashMap<String, StyleDef>,
-    /// list style → per-level "is numbered"
-    lists: HashMap<String, Vec<bool>>,
+    /// list style → per-level "is numbered" and first number
+    lists: HashMap<String, Vec<(bool, u32)>>,
+    /// (list style, depth) → the number its last item had, for lists that
+    /// carry on counting after something in between.
+    counted: RefCell<HashMap<(String, usize), u32>>,
+    /// Embedded objects (`Object 1`) that are equations.
+    equations: HashSet<String>,
+    notes: RefCell<NoteList>,
+    reading_a_note: Cell<bool>,
+    omitted: RefCell<Omitted>,
 }
 
-pub fn read(input: &[u8]) -> Result<Doc, String> {
+pub fn read(input: &[u8], notes: &mut Vec<String>) -> Result<Doc, String> {
     let content = xml::zip_entry(input, "content.xml")?
         .ok_or_else(|| "content.xml not found — is this an OpenDocument file?".to_string())?;
-    let mut ctx = Ctx::default();
+    let mut ctx = Ctx {
+        equations: equation_objects(input),
+        ..Ctx::default()
+    };
     if let Some(styles) = xml::zip_entry(input, "styles.xml")? {
         collect_styles(&xml::parse(&styles)?, &mut ctx);
     }
@@ -33,9 +68,38 @@ pub fn read(input: &[u8]) -> Result<Doc, String> {
     let text = root
         .find("office:text")
         .ok_or_else(|| "ODT has no text body".to_string())?;
-    Ok(Doc {
-        blocks: blocks(text, &ctx, None, 0),
-    })
+    let mut blocks = blocks(text, &ctx, None, 0);
+    ctx.notes.take().append_to(&mut blocks);
+    ctx.omitted.take().report(notes);
+    Ok(Doc { blocks })
+}
+
+/// The embedded objects (`Object 1`, …) that hold a formula.
+fn equation_objects(input: &[u8]) -> HashSet<String> {
+    let Ok(mut zip) = zip::ZipArchive::new(std::io::Cursor::new(input)) else {
+        return HashSet::new();
+    };
+    let names: Vec<String> = (0..zip.len())
+        .filter_map(|i| {
+            zip.by_index(i)
+                .ok()
+                .and_then(|f| f.name().ok().map(|n| n.to_string()))
+        })
+        .filter_map(|n| n.strip_suffix("/content.xml").map(str::to_string))
+        .filter(|n| n.starts_with("Object"))
+        .collect();
+    let mut found = HashSet::new();
+    for name in names {
+        let mut text = String::new();
+        let read = zip
+            .by_name(&format!("{name}/content.xml"))
+            .ok()
+            .and_then(|mut f| std::io::Read::read_to_string(&mut f, &mut text).ok());
+        if read.is_some() && text.contains("<math") {
+            found.insert(name);
+        }
+    }
+    found
 }
 
 fn collect_styles(root: &Element, ctx: &mut Ctx) {
@@ -64,7 +128,13 @@ fn collect_styles(root: &Element, ctx: &mut Ctx) {
                             italic: props
                                 .and_then(|p| p.attr("fo:font-style"))
                                 .map(|v| v == "italic" || v == "oblique"),
+                            strike: props
+                                .and_then(|p| p.attr("style:text-line-through-style"))
+                                .map(|v| v != "none"),
                             mono: font.contains("mono") || font.contains("courier"),
+                            position: props
+                                .and_then(|p| p.attr("style:text-position"))
+                                .map(text_position),
                             list_style: s.attr("style:list-style-name").map(str::to_string),
                         },
                     );
@@ -75,7 +145,13 @@ fn collect_styles(root: &Element, ctx: &mut Ctx) {
                     };
                     let levels = s
                         .elements()
-                        .map(|l| l.name == "text:list-level-style-number")
+                        .map(|l| {
+                            let start = l
+                                .attr("text:start-value")
+                                .and_then(|v| v.parse().ok())
+                                .unwrap_or(1);
+                            (l.name == "text:list-level-style-number", start)
+                        })
                         .collect();
                     ctx.lists.insert(name.to_string(), levels);
                 }
@@ -135,6 +211,19 @@ fn span_style(ctx: &Ctx, name: &str, mut st: Style) -> Style {
     {
         st.italic = i;
     }
+    if let Some(strike) = ch
+        .iter()
+        .find_map(|n| ctx.styles.get(*n).and_then(|s| s.strike))
+    {
+        st.strike = strike;
+    }
+    if let Some(position) = ch
+        .iter()
+        .find_map(|n| ctx.styles.get(*n).and_then(|s| s.position))
+    {
+        st.sup = position == Position::Raised;
+        st.sub = position == Position::Lowered;
+    }
     if ch
         .iter()
         .any(|n| ctx.styles.get(*n).is_some_and(|s| s.mono))
@@ -193,25 +282,44 @@ fn blocks(parent: &Element, ctx: &Ctx, list_style: Option<&str>, depth: usize) -
             }
             "text:list" => {
                 let ls = el.attr("text:style-name").or(list_style);
-                let ordered = ls
+                let level = ls
                     .and_then(|n| ctx.lists.get(n))
                     .and_then(|levels| levels.get(depth.min(levels.len().saturating_sub(1))))
-                    .copied()
-                    .or_else(|| list_from_paragraphs(el, ctx))
-                    .unwrap_or(false);
+                    .copied();
+                let (ordered, style_start) = level
+                    .or_else(|| list_from_paragraphs(el, ctx).map(|o| (o, 1)))
+                    .unwrap_or((false, 1));
                 let items: Vec<Vec<Block>> = el
                     .elements()
                     .filter(|e| matches!(e.name.as_str(), "text:list-item" | "text:list-header"))
                     .map(|item| blocks(item, ctx, ls, depth + 1))
                     .filter(|b| !b.is_empty())
                     .collect();
-                if !items.is_empty() {
-                    out.push(Block::List {
-                        ordered,
-                        start: 1,
-                        items,
-                    });
+                if items.is_empty() {
+                    continue;
                 }
+                let key = (ls.unwrap_or("").to_string(), depth);
+                let continues = el.attr("text:continue-numbering") == Some("true")
+                    || el.attr("text:continue-list").is_some();
+                let restarted_at = el
+                    .elements()
+                    .find_map(|item| item.attr("text:start-value"))
+                    .and_then(|v| v.parse().ok());
+                let start = restarted_at.unwrap_or_else(|| {
+                    let last = ctx.counted.borrow().get(&key).copied();
+                    match last {
+                        Some(last) if continues => last + 1,
+                        _ => style_start,
+                    }
+                });
+                ctx.counted
+                    .borrow_mut()
+                    .insert(key, start + items.len() as u32 - 1);
+                out.push(Block::List {
+                    ordered,
+                    start,
+                    items,
+                });
             }
             "table:table" => out.push(table(el, ctx)),
             "text:section" | "text:index-body" | "table:table-header-rows" => {
@@ -229,7 +337,7 @@ fn list_from_paragraphs(list: &Element, ctx: &Ctx) -> Option<bool> {
     let style = ctx.styles.get(p.attr("text:style-name")?)?;
     ctx.lists
         .get(style.list_style.as_deref()?)
-        .and_then(|l| l.first().copied())
+        .and_then(|l| l.first().map(|(ordered, _)| *ordered))
 }
 
 fn inlines(el: &Element, ctx: &Ctx, style: Style) -> Inlines {
@@ -260,11 +368,50 @@ fn collect(el: &Element, ctx: &Ctx, style: Style, link: Option<&str>, out: &mut 
                 }
                 "text:tab" => push_text(out, "\t", style, link),
                 "text:line-break" => out.push(Span::line_break()),
-                "text:note" | "office:annotation" | "text:bookmark-ref" => {}
+                "text:note" => {
+                    let marker = note_marker(c, ctx);
+                    push_text(out, &marker, style, None);
+                }
+                "draw:frame" => frame(c, ctx, style, link, out),
+                // A picture's title and description are not body text.
+                "svg:title" | "svg:desc" | "office:annotation" | "text:bookmark-ref" => {}
                 _ => collect(c, ctx, style, link, out),
             },
         }
     }
+}
+
+/// A frame holds a picture, an object such as a formula, or a text box.
+/// Pictures and objects are left out and counted; a text box's text stays.
+fn frame(frame: &Element, ctx: &Ctx, style: Style, link: Option<&str>, out: &mut Inlines) {
+    if frame.child("draw:image").is_some() {
+        ctx.omitted.borrow_mut().pictures += 1;
+    } else if let Some(object) = frame.child("draw:object") {
+        let directory = object
+            .attr("xlink:href")
+            .map(|h| h.trim_start_matches("./").to_string());
+        let mut omitted = ctx.omitted.borrow_mut();
+        if directory.is_some_and(|d| ctx.equations.contains(&d)) {
+            omitted.equations += 1;
+        } else {
+            omitted.objects += 1;
+        }
+    } else {
+        collect(frame, ctx, style, link, out);
+    }
+}
+
+/// The marker for a footnote or endnote, whose text goes in the Notes list.
+fn note_marker(note: &Element, ctx: &Ctx) -> String {
+    let Some(body) = note.child("text:note-body") else {
+        return String::new();
+    };
+    if ctx.reading_a_note.replace(true) {
+        return String::new();
+    }
+    let blocks = blocks(body, ctx, None, 0);
+    ctx.reading_a_note.set(false);
+    ctx.notes.borrow_mut().add(blocks)
 }
 
 /// Text of a preformatted paragraph with explicit spaces restored.
@@ -304,7 +451,15 @@ fn table(tbl: &Element, ctx: &Ctx) -> Block {
     }
     for tr in row_elems {
         let mut row = Vec::new();
-        for tc in tr.elements().filter(|e| e.name == "table:table-cell") {
+        let cells = tr.elements().filter(|e| {
+            matches!(
+                e.name.as_str(),
+                "table:table-cell" | "table:covered-table-cell"
+            )
+        });
+        for tc in cells {
+            // Cells covered by a merged one stay in the row, empty, so that
+            // the cells after them keep their columns.
             let mut cell: Inlines = Vec::new();
             for p in tc
                 .elements()

@@ -245,7 +245,15 @@ fn table_rows(data: &[u8], fmt: &str) -> Result<Vec<Vec<String>>, String> {
         "csv" => data.to_vec(),
         "json" => {
             let v: Value = serde_json::from_slice(data).map_err(|e| e.to_string())?;
-            let arr = v.as_array().ok_or("JSON is not an array")?;
+            // A workbook with several sheets is an object, one list per sheet.
+            let arr = match v.as_object() {
+                Some(book) if book.contains_key("People") && book.contains_key("Second") => {
+                    &book["People"]
+                }
+                Some(book) => return Err(format!("sheets missing: {:?}", book.keys())),
+                None => &v,
+            };
+            let arr = arr.as_array().ok_or("JSON is not an array")?;
             let mut rows = vec![vec!["id".to_string(), "name".into(), "zip".into()]];
             for r in arr {
                 rows.push(

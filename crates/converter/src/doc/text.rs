@@ -1,4 +1,4 @@
-use super::{Block, Doc, Inlines, Span};
+use super::{Block, Doc, Inlines, Span, script_text};
 
 /// Plain text: blank lines separate paragraphs, single newlines are kept as
 /// line breaks.
@@ -11,6 +11,10 @@ pub fn read(text: &str) -> Doc {
         if lines.iter().all(|l| l.trim().is_empty()) {
             continue;
         }
+        if is_preformatted(&lines) {
+            blocks.push(Block::Code(lines.join("\n")));
+            continue;
+        }
         let mut inl: Inlines = Vec::new();
         for (i, line) in lines.iter().enumerate() {
             if i > 0 {
@@ -21,6 +25,26 @@ pub fn read(text: &str) -> Doc {
         blocks.push(Block::Para(inl));
     }
     Doc { blocks }
+}
+
+/// Indented lines, or lines whose words are set in columns with runs of
+/// spaces, only mean what they say if the spaces are kept.
+fn is_preformatted(lines: &[&str]) -> bool {
+    lines.iter().any(|l| l.starts_with([' ', '\t']))
+        || lines.iter().filter(|l| has_column_gap(l)).count() >= 2
+}
+
+/// Two or more spaces (or a tab) between words, other than the double space
+/// some typists put after a full stop.
+fn has_column_gap(line: &str) -> bool {
+    let line = line.trim_start();
+    let gap_after = |i: usize| {
+        let before = line[..i].chars().next_back();
+        !matches!(before, Some('.' | '?' | '!' | ':' | ';')) && !line[i..].trim_start().is_empty()
+    };
+    line.match_indices("  ")
+        .chain(line.match_indices('\t'))
+        .any(|(i, _)| gap_after(i))
 }
 
 pub fn write(doc: &Doc) -> String {
@@ -139,6 +163,18 @@ fn render_table(rows: &[Vec<Inlines>]) -> String {
     s
 }
 
+/// The text of a span, with raised or lowered text written the way plain
+/// text can.
+fn plain(span: &Span) -> String {
+    if span.style.sup {
+        script_text(&span.text, true)
+    } else if span.style.sub {
+        script_text(&span.text, false)
+    } else {
+        span.text.clone()
+    }
+}
+
 pub fn render_inlines(inl: &[Span]) -> String {
     let mut s = String::new();
     let mut i = 0;
@@ -148,7 +184,7 @@ pub fn render_inlines(inl: &[Span]) -> String {
             while j < inl.len() && inl[j].link.as_ref() == Some(url) {
                 j += 1;
             }
-            let label: String = inl[i..j].iter().map(|s| s.text.as_str()).collect();
+            let label: String = inl[i..j].iter().map(plain).collect();
             if label.trim() == url.as_str() || label.trim().is_empty() {
                 s.push_str(url);
             } else {
@@ -156,7 +192,7 @@ pub fn render_inlines(inl: &[Span]) -> String {
             }
             i = j;
         } else {
-            s.push_str(&inl[i].text);
+            s.push_str(&plain(&inl[i]));
             i += 1;
         }
     }
