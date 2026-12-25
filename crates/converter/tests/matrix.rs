@@ -126,6 +126,8 @@ fn check_image(src: &[u8], from: &str, to: &str, out: &[u8]) -> Result<(), Strin
     let diff = mean_abs_diff(&flatten(&reference), &flatten(&img));
     let limit = match to {
         "jpg" => 12.0,
+        // Photos become lossy WebP; everything else is exact.
+        "webp" if matches!(from, "jpg" | "heic") => 12.0,
         "gif" => 16.0,
         _ => 1.0,
     };

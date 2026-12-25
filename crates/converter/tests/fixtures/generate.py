@@ -31,8 +31,9 @@ import tempfile
 import zlib
 
 import openpyxl
+import openpyxl.utils.datetime
 import pillow_heif
-from PIL import Image, ImageDraw
+from PIL import Image, ImageCms, ImageDraw
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 MARKER = "Transfigure fixture — Café naïve 42"
@@ -133,6 +134,141 @@ def images():
         '<path d="M30 6 42 26H18Z" fill="none" stroke="#fff" stroke-width="2"/>'
         "</svg>\n",
     )
+
+
+# ── Colour, photo details, pages and frames ─────────────
+
+PROFILES = "/usr/share/color/icc/colord/"
+
+
+def images_path(name):
+    return os.path.join(HERE, "images", name)
+
+
+def patches():
+    """Flat colours, big enough that chroma subsampling leaves their middles alone."""
+    img = Image.new("RGB", (96, 64))
+    colours = [
+        (220, 40, 40), (40, 180, 60), (40, 60, 200),
+        (240, 200, 40), (128, 128, 128), (200, 120, 90),
+    ]  # fmt: skip
+    for i, colour in enumerate(colours):
+        img.paste(colour, (i % 3 * 32, i // 3 * 32, i % 3 * 32 + 32, i // 3 * 32 + 32))
+    return img
+
+
+def as_srgb(img, profile):
+    """`img` as Little CMS shows it, with the settings Photoshop starts with."""
+    return ImageCms.profileToProfile(
+        img, profile, ImageCms.createProfile("sRGB"), outputMode="RGB",
+        renderingIntent=ImageCms.Intent.RELATIVE_COLORIMETRIC,
+        flags=ImageCms.Flags.BLACKPOINTCOMPENSATION,
+    )  # fmt: skip
+
+
+def heic(png, name, *options):
+    run("heif-enc", "-q", "95", *options, "-o", images_path(name), png)
+
+
+def photo_details(name, *more):
+    """Everything a phone or camera writes that points at a place or a person."""
+    run(
+        "exiftool", "-overwrite_original", "-n",
+        "-Make=Acme", "-Model=Acme One", "-LensModel=Acme 24mm",
+        "-DateTimeOriginal=2024:06:01 12:34:56", "-OffsetTimeOriginal=+01:00",
+        "-ExposureTime=0.008", "-FNumber=1.8", "-ISO=64", "-FocalLength=6.8",
+        "-GPSLatitude=51.3801", "-GPSLatitudeRef=N",
+        "-GPSLongitude=2.3602", "-GPSLongitudeRef=W",
+        "-SerialNumber=SECRET-body", "-LensSerialNumber=SECRET-lens",
+        "-OwnerName=SECRET-owner", "-Artist=SECRET-artist",
+        "-Copyright=SECRET-copyright", "-UserComment=SECRET-comment",
+        "-ImageDescription=SECRET-description", "-ImageUniqueID=SECRET-id",
+        "-XMP-photoshop:City=SECRET-city", "-XMP-dc:Creator=SECRET-creator",
+        *more, images_path(name),
+    )  # fmt: skip
+
+
+def images_edge():
+    os.makedirs(images_path(""), exist_ok=True)
+    tmp = tempfile.mkdtemp()
+    png = os.path.join(tmp, "in.png")
+    try:
+        flat = patches()
+        flat.save(images_path("patches.png"))
+        flat.save(png)
+        heic(png, "c422.heic", "-p", "chroma=422")
+        heic(png, "c444.heic", "-p", "chroma=444")
+        heic(png, "p3-nclx.heic", "--colour_primaries", "12",
+             "--transfer_characteristic", "13")  # fmt: skip
+        flat.convert("L").save(png)
+        heic(png, "grey.heic")
+        clear = flat.convert("RGBA")
+        clear.paste((40, 60, 200, 0), (64, 0, 96, 32))
+        clear.save(images_path("patches-alpha.png"))
+        heic(images_path("patches-alpha.png"), "alpha.heic")
+
+        p3 = images_path("p3.icc")
+        with open(p3, "rb") as f:
+            p3_bytes = f.read()
+        as_srgb(flat, p3).save(images_path("p3-as-srgb.png"))
+        for ext, options in [
+            ("jpg", {"quality": 97, "subsampling": 0}),
+            ("png", {}),
+            ("webp", {"lossless": True}),
+            ("tiff", {"compression": "tiff_lzw"}),
+        ]:
+            flat.save(images_path("p3." + ext), icc_profile=p3_bytes, **options)
+        flat.save(png, icc_profile=p3_bytes)
+        heic(png, "p3.heic")
+
+        fogra = PROFILES + "FOGRA39L_coated.icc"
+        with open(fogra, "rb") as f:
+            fogra_bytes = f.read()
+        ink = ImageCms.profileToProfile(
+            flat, ImageCms.createProfile("sRGB"), fogra, outputMode="CMYK"
+        )
+        assert ink is not None
+        ink.save(images_path("cmyk.jpg"), quality=97, icc_profile=fogra_bytes)
+        ink.save(images_path("cmyk.tiff"), compression="tiff_lzw",
+                 icc_profile=fogra_bytes)  # fmt: skip
+        as_srgb(ink, fogra).save(images_path("cmyk-as-srgb.png"))
+
+        thumb = os.path.join(tmp, "thumb.jpg")
+        flat.resize((48, 32)).save(thumb, comment=b"SECRET-thumbnail")
+        flat.save(images_path("phone.jpg"), quality=90, comment=b"SECRET-jpeg-comment")
+        photo_details("phone.jpg", "-Orientation=6", "-IPTC:City=SECRET-iptc",
+                      f"-ThumbnailImage<={thumb}")  # fmt: skip
+        with open(images_path("phone.jpg"), "ab") as f:
+            f.write(b"SECRET-motion-photo")
+        flat.save(images_path("upright.jpg"), quality=90)
+        photo_details("upright.jpg", "-IPTC:City=SECRET-iptc")
+        flat.save(images_path("phone.png"))
+        photo_details("phone.png", "-PNG:Comment=SECRET-png-comment")
+        flat.save(images_path("phone.webp"), quality=90)
+        photo_details("phone.webp")
+        flat.save(images_path("phone.tiff"), compression="tiff_lzw")
+        photo_details("phone.tiff")
+        flat.save(png)
+        heic(png, "phone.heic")
+        photo_details("phone.heic")
+
+        pages = [Image.new("RGB", (60, 80), c) for c in ["red", "lime", "blue"]]
+        pages[0].save(images_path("pages.tiff"), save_all=True,
+                      append_images=pages[1:], compression="tiff_lzw")  # fmt: skip
+        for ext in ["webp", "png"]:
+            pages[0].save(images_path("moving." + ext), save_all=True,
+                          append_images=pages[1:], duration=200)  # fmt: skip
+
+        whole = Image.effect_noise((256, 256), 60).convert("RGB")
+        whole.save(os.path.join(tmp, "whole.jpg"), quality=80)
+        with open(os.path.join(tmp, "whole.jpg"), "rb") as f:
+            data = f.read()
+        with open(images_path("cut-short.jpg"), "wb") as f:
+            f.write(data[: len(data) // 2])
+        with open(images_path("no-end-marker.jpg"), "wb") as f:
+            f.write(data[:-2])
+    finally:
+        shutil.rmtree(tmp)
 
 
 # ── Audio ───────────────────────────────────────────────
@@ -520,10 +656,17 @@ def data_edge():
     ws = wb.active
     ws.append(["kind", "value"])
     ws.append(["date", datetime.date(2024, 2, 29)])
-    ws.append(["almost midnight", datetime.datetime(2024, 12, 31, 23, 59, 59, 600000)])
-    ws.append(["rounds up", datetime.datetime(2024, 12, 31, 23, 59, 59, 999600)])
-    ws.append(["millis", datetime.datetime(2024, 3, 1, 1, 2, 3, 456000)])
-    ws.append(["datetime", datetime.datetime(2024, 3, 1, 12, 30, 0)])
+    ws.append(
+        [
+            "almost midnight",
+            datetime.datetime.fromisoformat("2024-12-31T23:59:59.600000"),
+        ]
+    )
+    ws.append(
+        ["rounds up", datetime.datetime.fromisoformat("2024-12-31T23:59:59.999600")]
+    )
+    ws.append(["millis", datetime.datetime.fromisoformat("2024-03-01T01:02:03.456000")])
+    ws.append(["datetime", datetime.datetime.fromisoformat("2024-03-01T12:30:00")])
     ws.append(["time", datetime.time(8, 15, 30)])
     ws.append(["first day", datetime.date(1900, 1, 1)])
     ws.append(["duration", datetime.timedelta(hours=36, minutes=5, seconds=7)])
@@ -952,6 +1095,8 @@ if __name__ == "__main__":
         data_edge()
     elif sys.argv[1:] == ["docs"]:
         docs()
+    elif sys.argv[1:] == ["images-edge"]:
+        images_edge()
     else:
         images()
         audio()
@@ -959,4 +1104,5 @@ if __name__ == "__main__":
         data()
         data_edge()
         docs()
+        images_edge()
     print("fixtures written to", HERE)

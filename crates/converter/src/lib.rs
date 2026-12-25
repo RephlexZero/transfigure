@@ -2,11 +2,13 @@ use serde::Deserialize;
 
 pub mod archive;
 mod audio;
+mod colour;
 mod dds;
 mod doc;
 mod image_conv;
 mod output;
 mod pdf;
+mod photo;
 mod sniff;
 mod structured;
 mod table;
