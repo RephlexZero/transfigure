@@ -13,6 +13,9 @@ pub enum Cell {
     Text(String),
     Int(i64),
     Float(f64),
+    /// A number written with a fixed count of decimals, trailing zeros
+    /// included (`12.50`).
+    Decimal(f64, usize),
     Bool(bool),
 }
 
@@ -23,8 +26,13 @@ impl Cell {
             Cell::Text(s) => s.clone(),
             Cell::Int(n) => n.to_string(),
             Cell::Float(f) => format_float(*f),
+            Cell::Decimal(f, places) => format!("{f:.places$}"),
             Cell::Bool(b) => b.to_string(),
         }
+    }
+
+    fn is_number(&self) -> bool {
+        matches!(self, Cell::Int(_) | Cell::Float(_) | Cell::Decimal(..))
     }
 
     fn to_json(&self) -> Value {
@@ -32,7 +40,7 @@ impl Cell {
             Cell::Empty => Value::Null,
             Cell::Text(s) => Value::String(s.clone()),
             Cell::Int(n) => Value::from(*n),
-            Cell::Float(f) => serde_json::Number::from_f64(*f)
+            Cell::Float(f) | Cell::Decimal(f, _) => serde_json::Number::from_f64(*f)
                 .map(Value::Number)
                 .unwrap_or_else(|| Value::String(format_float(*f))),
             Cell::Bool(b) => Value::Bool(*b),
@@ -48,31 +56,74 @@ fn format_float(f: f64) -> String {
     }
 }
 
-/// Interpret a text field. Only canonical numbers become numbers, so values
-/// like `007`, `+44`, `1,000` or `12.50` stay text and survive untouched.
-fn typed(field: &str) -> Cell {
-    if field.is_empty() {
-        return Cell::Empty;
-    }
-    let digits = field.strip_prefix('-').unwrap_or(field);
-    let canonical_int = !digits.is_empty()
+fn is_canonical_int(digits: &str) -> bool {
+    !digits.is_empty()
         && digits.bytes().all(|b| b.is_ascii_digit())
-        && (digits == "0" || !digits.starts_with('0'));
-    if canonical_int && let Ok(n) = field.parse::<i64>() {
-        return Cell::Int(n);
+        && (digits == "0" || !digits.starts_with('0'))
+}
+
+/// A field that is a number and nothing else: printing it gives the field
+/// back and Excel can show it exactly. `007`, `+44`, `1,000` and `1e3` are
+/// not; `12.50` is, as a number with two decimals.
+fn numeric(field: &str) -> Option<Cell> {
+    let digits = field.strip_prefix('-').unwrap_or(field);
+    if is_canonical_int(digits) {
+        let n: i64 = field.parse().ok()?;
+        return (digits.len() <= SAFE_DIGITS && n.to_string() == field).then_some(Cell::Int(n));
     }
-    if let Some((int, frac)) = digits.split_once('.')
-        && !int.is_empty()
-        && int.bytes().all(|b| b.is_ascii_digit())
-        && (int == "0" || !int.starts_with('0'))
-        && !frac.is_empty()
-        && frac.bytes().all(|b| b.is_ascii_digit())
-        && !frac.ends_with('0')
-        && let Ok(f) = field.parse::<f64>()
-    {
-        return Cell::Float(f);
+    let (int, frac) = digits.split_once('.')?;
+    if !is_canonical_int(int) || frac.is_empty() || !frac.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
     }
-    Cell::Text(field.to_string())
+    if significant_digits(digits) > SAFE_DIGITS {
+        return None;
+    }
+    let f: f64 = field.parse().ok()?;
+    let cell = if frac.ends_with('0') {
+        Cell::Decimal(f, frac.len())
+    } else {
+        Cell::Float(f)
+    };
+    (cell.to_text() == field).then_some(cell)
+}
+
+/// Interpret a text field on its own: only canonical numbers become numbers,
+/// so values like `007`, `+44`, `1,000` or `12.50` stay text.
+fn typed(field: &str) -> Cell {
+    match numeric(field) {
+        _ if field.is_empty() => Cell::Empty,
+        Some(Cell::Decimal(..)) | None => Cell::Text(field.to_string()),
+        Some(number) => number,
+    }
+}
+
+/// The header row is read field by field. Below it a column is numbers only
+/// when every value is one, otherwise it stays text: one `00420` among the
+/// numbers must not turn the others into something a sum would skip.
+fn type_columns(raw: Vec<Vec<String>>) -> Rows {
+    let width = raw.iter().map(Vec::len).max().unwrap_or(0);
+    let all_numbers: Vec<bool> = (0..width)
+        .map(|c| {
+            raw.iter()
+                .skip(1)
+                .filter_map(|row| row.get(c))
+                .all(|f| f.is_empty() || numeric(f).is_some())
+        })
+        .collect();
+    raw.into_iter()
+        .enumerate()
+        .map(|(r, row)| {
+            row.into_iter()
+                .enumerate()
+                .map(|(c, field)| match field.as_str() {
+                    _ if r == 0 => typed(&field),
+                    "" => Cell::Empty,
+                    _ if all_numbers[c] => numeric(&field).unwrap_or(Cell::Text(field)),
+                    _ => Cell::Text(field),
+                })
+                .collect()
+        })
+        .collect()
 }
 
 /// Excel keeps 15 significant digits; a double keeps about 15 to 17.
@@ -188,12 +239,12 @@ fn read_delimited(input: &[u8], delimiter: Option<u8>) -> Result<Rows, String> {
         .flexible(true)
         .quoting(delim != b'\t' || text.contains('"'))
         .from_reader(text.as_bytes());
-    let mut rows = Vec::new();
+    let mut raw = Vec::new();
     for rec in rdr.records() {
         let rec = rec.map_err(|e| format!("Could not parse row: {e}"))?;
-        rows.push(rec.iter().map(typed).collect());
+        raw.push(rec.iter().map(str::to_string).collect());
     }
-    Ok(rows)
+    Ok(type_columns(raw))
 }
 
 fn read_spreadsheet(input: &[u8]) -> Result<Workbook, String> {
@@ -506,14 +557,32 @@ fn header_names(rows: &Rows) -> Vec<String> {
     names
 }
 
+/// A column with a value like `12.50` is written as text throughout: a JSON
+/// number would print `12.5`, and half numbers, half text is worse.
+fn text_columns(rows: &Rows, width: usize) -> Vec<bool> {
+    (0..width)
+        .map(|c| {
+            rows.iter()
+                .skip(1)
+                .any(|row| matches!(row.get(c), Some(Cell::Decimal(..))))
+        })
+        .collect()
+}
+
 fn records(rows: &Rows) -> Vec<Value> {
     let names = header_names(rows);
+    let as_text = text_columns(rows, names.len());
     rows.iter()
         .skip(1)
         .map(|row| {
             let mut m = Map::new();
             for (i, name) in names.iter().enumerate() {
-                m.insert(name.clone(), row.get(i).map_or(Value::Null, Cell::to_json));
+                let value = match row.get(i) {
+                    None => Value::Null,
+                    Some(cell) if as_text[i] && cell.is_number() => Value::String(cell.to_text()),
+                    Some(cell) => cell.to_json(),
+                };
+                m.insert(name.clone(), value);
             }
             Value::Object(m)
         })
@@ -594,6 +663,33 @@ fn excel_sheet_names(sheets: &[Sheet]) -> Vec<String> {
     names
 }
 
+fn number_value(cell: &Cell) -> f64 {
+    match cell {
+        Cell::Int(n) => *n as f64,
+        Cell::Float(f) | Cell::Decimal(f, _) => *f,
+        _ => f64::NAN,
+    }
+}
+
+/// A column holding `12.50` shows every number with its two decimals.
+fn decimal_formats(rows: &Rows) -> Vec<Option<rust_xlsxwriter::Format>> {
+    let width = rows.iter().map(Vec::len).max().unwrap_or(0);
+    (0..width)
+        .map(|c| {
+            let places = rows
+                .iter()
+                .skip(1)
+                .filter_map(|row| match row.get(c) {
+                    Some(Cell::Decimal(_, places)) => Some(*places),
+                    _ => None,
+                })
+                .max()?;
+            let code = format!("0.{}", "0".repeat(places));
+            Some(rust_xlsxwriter::Format::new().set_num_format(code))
+        })
+        .collect()
+}
+
 fn write_xlsx(sheets: &[Sheet]) -> Result<Vec<u8>, String> {
     use rust_xlsxwriter::{Format, Workbook};
     let err = |e: rust_xlsxwriter::XlsxError| format!("XLSX error: {e}");
@@ -601,6 +697,7 @@ fn write_xlsx(sheets: &[Sheet]) -> Result<Vec<u8>, String> {
     let bold = Format::new().set_bold();
     for (data, name) in sheets.iter().zip(excel_sheet_names(sheets)) {
         let rows = &data.rows;
+        let column_formats = decimal_formats(rows);
         let sheet = book.add_worksheet();
         sheet.set_name(&name).map_err(err)?;
         for (r, row) in rows.iter().enumerate() {
@@ -620,11 +717,15 @@ fn write_xlsx(sheets: &[Sheet]) -> Result<Vec<u8>, String> {
                     Cell::Int(n) if n.unsigned_abs() > MAX_EXACT_INT => {
                         sheet.write_string(r32, c16, n.to_string()).map_err(err)?;
                     }
-                    Cell::Int(n) => {
-                        sheet.write_number(r32, c16, *n as f64).map_err(err)?;
-                    }
-                    Cell::Float(f) => {
-                        sheet.write_number(r32, c16, *f).map_err(err)?;
+                    Cell::Int(_) | Cell::Float(_) | Cell::Decimal(..) => {
+                        let value = number_value(cell);
+                        match column_formats.get(c).and_then(Option::as_ref) {
+                            Some(format) if r > 0 => {
+                                sheet.write_number_with_format(r32, c16, value, format)
+                            }
+                            _ => sheet.write_number(r32, c16, value),
+                        }
+                        .map_err(err)?;
                     }
                     Cell::Bool(b) => {
                         sheet.write_boolean(r32, c16, *b).map_err(err)?;

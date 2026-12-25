@@ -259,3 +259,75 @@ fn toml_cannot_hold_such_numbers_so_it_gets_their_text_and_a_note() {
         ["Some numbers were too large or too precise for TOML, so they were written as text."]
     );
 }
+
+// ── One type per column ─────────────────────────────────
+
+const PRICES: &str = "id,price\na,12.50\nb,12.55\nc,10.00\nd,1.5\n";
+
+fn styles_xml(xlsx: &[u8]) -> String {
+    let mut zip = zip::ZipArchive::new(Cursor::new(xlsx)).expect("a zip");
+    let mut text = String::new();
+    std::io::Read::read_to_string(&mut zip.by_name("xl/styles.xml").unwrap(), &mut text).unwrap();
+    text
+}
+
+#[test]
+fn a_column_of_prices_is_all_numbers_and_shows_its_decimals() {
+    let out = convert(PRICES.as_bytes(), "csv", "xlsx").unwrap();
+    let sheet = &workbook(&out.files[0].data)[0].1;
+    let prices: Vec<&Data> = sheet.iter().skip(1).map(|r| &r[1]).collect();
+    assert_eq!(
+        prices,
+        [
+            &Data::Float(12.5),
+            &Data::Float(12.55),
+            &Data::Float(10.0),
+            &Data::Float(1.5)
+        ]
+    );
+    assert!(styles_xml(&out.files[0].data).contains("formatCode=\"0.00\""));
+}
+
+#[test]
+fn csv_to_json_uses_numbers_only_when_they_print_the_same() {
+    let out = convert(PRICES.as_bytes(), "csv", "json").unwrap();
+    let prices: Vec<Value> = json(&out)
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["price"].clone())
+        .collect();
+    assert_eq!(prices, ["12.50", "12.55", "10.00", "1.5"]);
+    let plain = convert(b"n,x\n1,0.5\n2,-2.25\n", "csv", "json").unwrap();
+    assert_eq!(
+        json(&plain),
+        serde_json::json!([{"n": 1, "x": 0.5}, {"n": 2, "x": -2.25}])
+    );
+}
+
+#[test]
+fn one_value_that_is_not_a_number_keeps_its_whole_column_as_text() {
+    for column in [
+        ["00420", "0"],
+        ["+44", "7"],
+        ["1,000", "5"],
+        ["12", "n/a"],
+        ["1234567890123456", "7"],
+    ] {
+        let csv = format!("code\n\"{}\"\n\"{}\"\n", column[0], column[1]);
+        let xlsx = convert(csv.as_bytes(), "csv", "xlsx").unwrap();
+        let sheet = &workbook(&xlsx.files[0].data)[0].1;
+        for (row, expected) in sheet.iter().skip(1).zip(column) {
+            assert_eq!(row[0], Data::String(expected.into()), "{column:?}");
+        }
+        let json = json(&convert(csv.as_bytes(), "csv", "json").unwrap());
+        assert_eq!(json[1]["code"], column[1], "{column:?}");
+    }
+}
+
+#[test]
+fn csv_to_tsv_keeps_every_digit_of_every_value() {
+    let csv = "a,b\n1.10,007\n2.50,1e3\n";
+    let out = convert(csv.as_bytes(), "csv", "tsv").unwrap();
+    assert_eq!(text(&out.files[0]), "a\tb\n1.10\t007\n2.50\t1e3\n");
+}
