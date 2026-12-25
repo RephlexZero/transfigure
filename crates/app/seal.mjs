@@ -19,7 +19,7 @@ const sources = inline.map(([, code]) => `'sha256-${hash("sha256", code, "base64
 edit("_headers", "'sha256-inline'", sources);
 
 // What the page needs to open without a connection.
-const extra = /^\/(_headers|404\.html|index\.html|llms\.txt|og\.png|robots\.txt|sitemap\.xml|sw\.js|worker\.js|fonts\/LICENSE.*)$/;
+const extra = /^\/(_headers|404\.html|index\.html|licences\.txt|llms\.txt|og\.png|robots\.txt|sitemap\.xml|sw\.js|worker\.js|fonts\/LICENSE.*)$/;
 const files = readdirSync(dist, { recursive: true, withFileTypes: true })
   .filter((f) => f.isFile())
   .map((f) => join(f.parentPath ?? f.path, f.name).slice(dist.length).replaceAll("\\", "/"))

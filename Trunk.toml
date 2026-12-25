@@ -14,3 +14,8 @@ command_arguments = ["-c", "npx tailwindcss -i ./input.css -o ./crates/app/tailw
 stage = "post_build"
 command = "node"
 command_arguments = ["crates/app/seal.mjs"]
+
+[[hooks]]
+stage = "post_build"
+command = "node"
+command_arguments = ["crates/app/licences.mjs"]

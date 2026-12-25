@@ -28,7 +28,11 @@ This is a structural privacy guarantee, not a policy one. There is no server rec
 | Structured data | JSON, YAML, TOML, XML                              | JSON, YAML, TOML, XML                          |
 | Encoding        | Any file / Base64                                  | Base64 / original bytes                        |
 
-Documents go through one shared model (headings, emphasis, links, lists, quotes, code, tables), so every document input converts to every document output. JPEG and HEIC photos are rotated according to their EXIF orientation. Lossless audio keeps its bit depth; the quality slider sets JPG/AVIF quality and MP3 bitrate.
+Documents go through one shared model (headings, emphasis, links, lists, quotes, code, tables), so every document input converts to every document output. Pictures in documents are left out, and PDFs can only be written in the Latin alphabet.
+
+Photos are turned the right way up and their colours converted to sRGB. JPG, PNG, WebP and AVIF results keep the date, camera and exposure; the location, owner, serial numbers and thumbnail are dropped. Lossless audio keeps its bit depth. The quality slider sets JPG and AVIF quality, WebP quality for photos (other pictures become lossless WebP) and MP3 bitrate.
+
+A workbook with several sheets becomes one CSV per sheet, and a TIFF with several pages one picture per page. When something can’t be carried over, the result says what was lost; when the result would be damaged, the conversion is refused with the reason.
 
 Batch conversion is supported — drop multiple files or whole folders at once and convert them all in a single click. Files convert in parallel in background workers and a run can be cancelled. Images can be scaled down to a longest side, and results are previewed next to the original. Converted files can be downloaded individually or packaged as a ZIP, tar.gz, tar.xz or 7z archive (duplicate names get numbered).
 
@@ -42,9 +46,9 @@ Batch conversion is supported — drop multiple files or whole folders at once a
 | Styling    | Plain CSS through [Tailwind CSS v3](https://tailwindcss.com/) (reset only), self-hosted Bricolage Grotesque + JetBrains Mono |
 | Build      | [Trunk](https://trunkrs.dev/)                                |
 | Conversion | Pure Rust compiled to WebAssembly via `wasm-bindgen`         |
-| Images     | [`image`](https://github.com/image-rs/image), [`heic`](https://github.com/imazen/heic) (HEIC), [`resvg`](https://github.com/linebender/resvg) (SVG), [`bcdec_rs`](https://crates.io/crates/bcdec_rs) (DDS) |
-| Audio      | [`symphonia`](https://github.com/pdeljanov/Symphonia) (decode), [`hound`](https://github.com/ruuda/hound) (WAV), [`flacenc`](https://github.com/yotarok/flacenc-rs) (FLAC), [`rusty_mp3`](https://crates.io/crates/rusty_mp3) (MP3) |
-| Documents  | [`comrak`](https://github.com/kivikakk/comrak), [`htmd`](https://github.com/letmutex/htmd), [`docx-rs`](https://github.com/bokuweb/docx-rs), [`lopdf`](https://github.com/J-F-Liu/lopdf), and a built-in PDF layout engine |
+| Images     | [`image`](https://github.com/image-rs/image), [`heic`](https://github.com/imazen/heic) (HEIC), [`resvg`](https://github.com/linebender/resvg) (SVG), [`bcdec_rs`](https://crates.io/crates/bcdec_rs) (DDS), [`zenwebp`](https://github.com/imazen/zenwebp) (lossy WebP), [`moxcms`](https://crates.io/crates/moxcms) (colour profiles) |
+| Audio      | [`symphonia`](https://github.com/pdeljanov/Symphonia) (decode), [`rusty_mp3`](https://crates.io/crates/rusty_mp3) (MP3), and built-in WAV and FLAC writers |
+| Documents  | [`comrak`](https://github.com/kivikakk/comrak), [`htmd`](https://github.com/letmutex/htmd), [`lopdf`](https://github.com/J-F-Liu/lopdf), and built-in DOCX and PDF writers |
 | Data       | [`calamine`](https://github.com/tafia/calamine), [`rust_xlsxwriter`](https://github.com/jmcnamara/rust_xlsxwriter), [`serde_yaml_ng`](https://github.com/acatton/serde-yaml-ng), [`toml`](https://github.com/toml-rs/toml), [`quick-xml`](https://github.com/tafia/quick-xml) |
 | Hosting    | [Cloudflare Pages](https://pages.cloudflare.com/)            |
 | CI/CD      | GitHub Actions                                               |
@@ -61,6 +65,7 @@ transfigure/
 │   │   ├── src/engine.rs   # Runs conversions in workers (engine.js)
 │   │   ├── sw.js           # Service worker: keeps the app available offline
 │   │   ├── seal.mjs        # After each build: lists its files in sw.js, hashes inline scripts for the CSP
+│   │   ├── licences.mjs    # After each build: writes the notices of every package in it
 │   │   ├── src/utils.rs    # Download/format helpers
 │   │   └── index.html      # Entry point for Trunk
 │   └── converter/      # Conversion engine (no WASM dependencies)
@@ -68,7 +73,9 @@ transfigure/
 │       │   ├── lib.rs          # Public API: convert(), get_output_formats()
 │       │   ├── image_conv.rs   # Images (image crate, HEIC, SVG, ICO, image → PDF)
 │       │   ├── dds.rs          # DDS textures (BC1–BC7, uncompressed)
-│       │   ├── audio.rs        # Decode (symphonia), encode WAV / FLAC / MP3
+│       │   ├── colour.rs       # Colour profiles to sRGB
+│       │   ├── photo.rs        # Photo details: what is kept and what is dropped
+│       │   ├── audio/          # Streaming decode (symphonia), WAV / FLAC / MP3 writers, resampler
 │       │   ├── doc/            # Document model + readers and writers per format
 │       │   ├── pdf.rs          # PDF writer: text layout and image pages
 │       │   ├── table.rs        # CSV / TSV / XLSX / XLS / ODS / JSON records
@@ -76,6 +83,7 @@ transfigure/
 │       │   └── archive.rs      # ZIP, tar.gz, tar.xz, 7z output
 │       ├── tests/matrix.rs     # Runs every offered conversion on real fixtures
 │       └── tests/fixtures/     # Fixtures made by ffmpeg, LibreOffice, Pillow (generate.py)
+├── vendor/             # Patched copies of dependencies, each with its CHANGES.txt
 ├── e2e/                # Browser tests against the built site
 ├── input.css           # Tailwind source
 ├── Trunk.toml          # Trunk build config
@@ -149,7 +157,7 @@ uv run crates/converter/tests/fixtures/generate.py
 
 1. The user drops files onto the drop zone (or clicks to browse).
 2. Each file's bytes are read into memory via the [File API](https://developer.mozilla.org/en-US/docs/Web/API/File).
-3. The Leptos app calls `converter::convert(&bytes, config_json)` — a pure Rust function compiled into the same WASM binary, running in a Web Worker.
+3. The Leptos app calls `converter::convert_file(&bytes, config_json)` — a pure Rust function compiled into the same WASM binary, running in a Web Worker.
 4. The output bytes are handed back to the browser, which constructs a temporary object URL and triggers a download. No network request is involved.
 
 ---
@@ -164,4 +172,4 @@ uv run crates/converter/tests/fixtures/generate.py
 
 ## License
 
-Licensed under GNU Affero General Public License v3.0 only (AGPL-3.0-only). See [LICENSE](LICENSE).
+Licensed under GNU Affero General Public License v3.0 only (AGPL-3.0-only). See [LICENSE](LICENSE). The licences of everything it is built with are written to `licences.txt` in each build.

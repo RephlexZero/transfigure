@@ -27,12 +27,12 @@ const FAMILIES: [Family; 6] = [
     },
     Family {
         name: "Documents",
-        note: "Headings, lists, links and tables survive. PDFs are read as text only, without layout or pictures.",
+        note: "Headings, lists, links and tables survive, but pictures are left out. PDFs are read as text only.",
         reads: &["docx", "odt", "rtf", "pdf", "md", "html", "txt"],
     },
     Family {
         name: "Spreadsheets",
-        note: "Column order and leading zeros survive, and semicolon CSVs are detected.",
+        note: "Every sheet is converted. Column order and leading zeros survive.",
         reads: &["xlsx", "xls", "ods", "csv", "tsv"],
     },
     Family {
@@ -169,7 +169,7 @@ pub fn Privacy() -> impl IntoView {
     }
 }
 
-const QUESTIONS: [(&str, &str); 6] = [
+const QUESTIONS: [(&str, &str); 7] = [
     (
         "Is there a file size limit?",
         "There’s no fixed limit. Files are held in memory while they convert, so the ceiling is your device’s memory.",
@@ -183,12 +183,16 @@ const QUESTIONS: [(&str, &str); 6] = [
         "Yes. HEIC and HEIF photos become JPG, PNG, WebP or PDF, the right way up. You can drop in a whole folder at once.",
     ),
     (
+        "Do photos keep their hidden details?",
+        "The date, camera and exposure stay in JPG, PNG, WebP and AVIF results. The location, owner’s name, serial numbers and built-in thumbnail are left out.",
+    ),
+    (
         "Can it make images smaller?",
-        "Yes. Set a longest side to scale images down, and lower the quality for JPG and AVIF. The viewer shows the size before and after.",
+        "Yes. Set a longest side to scale images down, and lower the quality for JPG, AVIF, and photos saved as WebP. The viewer shows the size before and after.",
     ),
     (
         "What can’t it do?",
-        "Video isn’t supported. PDFs are read as text, so layout and pictures aren’t kept, and scanned pages have no text to read.",
+        "Video isn’t supported. PDFs are read as text, so layout and pictures aren’t kept, and scanned pages have no text to read. Text can only become a PDF if it uses the Latin alphabet.",
     ),
     (
         "What does it cost?",
@@ -243,6 +247,9 @@ pub fn Footer() -> impl IntoView {
                     "Transfigure, AGPL-3.0"
                     <a href="https://github.com/RephlexZero/transfigure" target="_blank" rel="noopener noreferrer">
                         "Source code"
+                    </a>
+                    <a href="/licences.txt" target="_blank" rel="noopener">
+                        "Licences"
                     </a>
                 </p>
             </div>
