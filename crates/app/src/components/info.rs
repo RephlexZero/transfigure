@@ -23,12 +23,14 @@ const FAMILIES: [Family; 6] = [
     },
     Family {
         name: "Audio",
-        note: "Apple M4A works, both AAC and ALAC. Lossless sources keep their bit depth.",
-        reads: &["mp3", "m4a", "aac", "wav", "flac", "ogg", "aiff", "caf"],
+        note: "Apple M4A works, both AAC and ALAC. Lossless sources keep their bit depth, and titles and covers come along.",
+        reads: &[
+            "mp3", "m4a", "aac", "wav", "flac", "ogg", "opus", "aiff", "caf",
+        ],
     },
     Family {
         name: "Documents",
-        note: "Headings, lists, links, tables and pictures survive, except in PDFs, which are read as text only and written without pictures.",
+        note: "Headings, lists, links, tables, pictures and footnotes survive, in any alphabet. PDFs are written in full, but read as text only.",
         reads: &["docx", "odt", "rtf", "epub", "pdf", "md", "html", "txt"],
     },
     Family {
@@ -193,7 +195,7 @@ const QUESTIONS: [(&str, &str); 7] = [
     ),
     (
         "What can’t it do?",
-        "Video isn’t supported. PDFs are read as text, so layout and pictures aren’t kept, and scanned pages have no text to read. Text can only become a PDF if it uses the Latin alphabet.",
+        "Video isn’t supported. PDFs are read as text, so layout and pictures aren’t kept, and scanned pages have no text to read. A document made into a PDF is laid out afresh, so its pages won’t match Word’s exactly.",
     ),
     (
         "What does it cost?",

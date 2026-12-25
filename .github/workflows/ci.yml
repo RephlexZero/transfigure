@@ -60,6 +60,15 @@ jobs:
       - name: Engines
         run: npm run e2e:engines
 
+      - name: Pictures
+        run: npm run e2e:pictures
+
+      - name: Sound
+        run: npm run e2e:sound
+
+      - name: Documents
+        run: npm run e2e:documents
+
       - name: Deploys and offline use
         run: npm run e2e:upgrade
 
