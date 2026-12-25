@@ -42,9 +42,7 @@ md5 = { package = "md-5", version = "0.10", optional = true }
 
 # Documents.
 comrak = { version = "0.36", default-features = false, optional = true }
-htmd = { version = "0.5", optional = true }
-html2text = { version = "0.16", optional = true }
-ammonia = { version = "4.2.7", optional = true }
+html5ever = { version = "0.40", optional = true }
 
 # Tables and structured data.
 csv = { version = "1", optional = true }
@@ -70,7 +68,7 @@ avif = ["dep:image", "image?/avif"]
 svg = ["dep:resvg"]
 audio = ["dep:symphonia", "dep:rusty_mp3", "dep:md5"]
 audio-more = ["audio"]
-doc = ["text", "xml", "zip", "dep:comrak", "dep:htmd", "dep:html2text", "dep:ammonia"]
+doc = ["text", "xml", "zip", "dep:comrak", "dep:html5ever", "dep:base64"]
 pdf = ["dep:flate2", "dep:unicode-normalization"]
 data = ["text", "xml", "zip", "dep:csv", "dep:calamine", "dep:rust_xlsxwriter", "dep:toml", "dep:serde_yaml_ng"]
 archive = ["zip", "text", "dep:tar", "dep:flate2", "dep:lzma-rust2", "dep:sevenz-rust2", "dep:base64"]

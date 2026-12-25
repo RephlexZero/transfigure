@@ -1,37 +1,24 @@
-use formats::{ABOUT, Fault, Hop, Job, Report, names};
+use formats::{ABOUT, Fault, Hop, Job, Report};
 
-use super::old::{Block, Doc, Omitted, push_text};
-use super::{docx, html, markdown, model, odt, rtf, safe, text};
+use super::model::{self, Block, Doc};
+use super::{docx, docx_write, html, html_write, markdown, odt, rtf, safe, text};
 use crate::io::{Input, Sink, all, only};
 
 pub fn run(inputs: Vec<Input>, hop: &Hop, _job: &Job, out: &mut dyn Sink) -> Result<Report, Fault> {
     let mut input = only(inputs)?;
     let data = all(&mut *input.data)?;
     let mut report = Report::default();
-    let made = match (hop.from.as_str(), hop.to.as_str()) {
-        // comrak renders every Markdown feature (footnotes, images, raw HTML).
-        ("md", "html") => {
-            markdown::to_html(&text_of(&data, "md", &mut report)?, &mut report).into_bytes()
-        }
-        // htmd handles arbitrary real-world HTML better than a round trip.
-        ("html", "md") => {
-            let clean = safe::html(&text_of(&data, "html", &mut report)?, &mut report);
-            html::to_markdown(&clean).into_bytes()
-        }
-        (from, to) => {
-            let doc = read(&data, from, &mut report)?;
-            match to {
-                ABOUT => return Ok(report),
-                "doc" => model::Doc::from(&doc).write()?,
-                "md" => markdown::write(&doc).into_bytes(),
-                "html" => html::write(&doc).into_bytes(),
-                "txt" => text::write(&doc).into_bytes(),
-                "docx" => docx::write(&doc)?,
-                _ => return Err(format!("Unsupported document output: {to}").into()),
-            }
-        }
+    let doc = read(&data, hop.from.as_str(), &mut report)?;
+    let made = match hop.to.as_str() {
+        ABOUT => return Ok(report),
+        "doc" => doc.write()?,
+        "md" => markdown::write(&doc, &mut report).into_bytes(),
+        "html" => html_write::write(&doc, &mut report).into_bytes(),
+        "txt" => text::write(&doc, &mut report).into_bytes(),
+        "docx" => docx_write::write(&doc, &mut report)?,
+        to => return Err(format!("Unsupported document output: {to}").into()),
     };
-    out.file(&names::output(&input.name, &hop.to), &made)?;
+    out.file(&formats::names::output(&input.name, &hop.to), &made)?;
     Ok(report)
 }
 
@@ -40,20 +27,44 @@ pub fn run(inputs: Vec<Input>, hop: &Hop, _job: &Job, out: &mut dyn Sink) -> Res
 fn read(input: &[u8], from: &str, report: &mut Report) -> Result<Doc, Fault> {
     let mut doc = read_format(input, from, report)?;
     safe::doc(&mut doc, report);
-    // Headings are bold by definition; explicit bold on them (common in word
-    // processor output) would only add noise like `# **Title**`.
-    for b in &mut doc.blocks {
-        if let Block::Heading(_, inl) = b {
-            for s in inl.iter_mut() {
-                s.style.bold = false;
-            }
-            let merged = std::mem::take(inl);
-            for s in merged {
-                push_text(inl, &s.text, s.style, s.link.as_deref());
+    unbold(&mut doc.blocks);
+    Ok(doc)
+}
+
+/// Headings and the header rows of tables are bold by definition; explicit
+/// bold on them (common in word processor output) would only add noise like
+/// `# **Title**`.
+fn unbold(blocks: &mut [Block]) {
+    let plain = |para: &mut model::Para| {
+        for inline in &mut para.inlines {
+            if let model::Inline::Text { style, .. } = inline {
+                style.bold = false;
             }
         }
+    };
+    for block in blocks {
+        match block {
+            Block::Heading { para, .. } => plain(para),
+            Block::Table(table) => {
+                let header = table.header_rows;
+                for (r, row) in table.rows.iter_mut().enumerate() {
+                    for cell in row {
+                        if r < header {
+                            for inner in &mut cell.blocks {
+                                if let Block::Para(para) | Block::Heading { para, .. } = inner {
+                                    plain(para);
+                                }
+                            }
+                        }
+                        unbold(&mut cell.blocks);
+                    }
+                }
+            }
+            Block::List(list) => list.items.iter_mut().for_each(|i| unbold(i)),
+            Block::Quote(inner) => unbold(inner),
+            _ => {}
+        }
     }
-    Ok(doc)
 }
 
 fn text_of(input: &[u8], from: &str, report: &mut Report) -> Result<String, Fault> {
@@ -65,31 +76,15 @@ fn text_of(input: &[u8], from: &str, report: &mut Report) -> Result<String, Faul
     Ok(text)
 }
 
-/// Read with a tally of what is left out, and say so in `report`.
-fn counted(report: &mut Report, read: impl FnOnce(&mut Omitted) -> Doc) -> Doc {
-    let mut omitted = Omitted::default();
-    let doc = read(&mut omitted);
-    omitted.report(report);
-    doc
-}
-
 fn read_format(input: &[u8], from: &str, report: &mut Report) -> Result<Doc, Fault> {
     match from {
-        "md" => {
-            let text = text_of(input, from, report)?;
-            Ok(counted(report, |omitted| {
-                markdown::read_counting(&text, omitted)
-            }))
-        }
-        "html" => {
-            let text = text_of(input, from, report)?;
-            Ok(counted(report, |omitted| html::read(&text, omitted)))
-        }
+        "md" => Ok(markdown::read(&text_of(input, from, report)?, report)),
+        "html" => Ok(html::read(&text_of(input, from, report)?, report)),
         "txt" => Ok(text::read(&text_of(input, from, report)?)),
         "docx" => docx::read(input, report),
         "odt" => odt::read(input, report),
         "rtf" => rtf::read(input, report),
-        "doc" => Ok((&model::Doc::read(input)?).into()),
+        "doc" => model::Doc::read(input),
         _ => Err(format!("Unsupported document format: {from}").into()),
     }
 }

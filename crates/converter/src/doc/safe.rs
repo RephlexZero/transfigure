@@ -1,11 +1,11 @@
 //! Documents come from anywhere, and what we write from them is opened in a
 //! browser or an office program: nothing in them may run there.
 
-use std::borrow::Cow;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
-
 use formats::{Code, Note, Report};
+
+use super::assemble::each_inline_mut;
+use super::model::{Doc, Inline};
+use super::pictures;
 
 /// Whether a link only goes somewhere, rather than running something.
 pub fn link_goes_somewhere(address: &str) -> bool {
@@ -24,48 +24,8 @@ pub fn link_goes_somewhere(address: &str) -> bool {
         )
 }
 
-pub fn html(markup: &str, report: &mut Report) -> String {
-    let removed = Arc::new(AtomicBool::new(runs_something(markup)));
-    let seen = removed.clone();
-    let clean = ammonia::Builder::default()
-        // What a browser never shows as text goes with its element.
-        .clean_content_tags(
-            [
-                "script", "style", "title", "noscript", "template", "iframe", "svg", "canvas",
-            ]
-            .into(),
-        )
-        .add_tags(["input", "font", "main"])
-        .add_tag_attributes("input", ["type", "checked", "disabled"])
-        .add_tag_attributes("ol", ["start"])
-        .add_tag_attributes("a", ["name"])
-        .add_generic_attributes(["id", "class", "align"])
-        .add_url_schemes(["data"])
-        .link_rel(None)
-        .id_prefix(None)
-        .attribute_filter(move |element, attribute, value| {
-            let kept = match (element, attribute) {
-                ("img", "src") => {
-                    let data = value.trim_start().to_ascii_lowercase();
-                    !data.starts_with("data:") || data.starts_with("data:image/")
-                }
-                (_, "href" | "src" | "cite") => link_goes_somewhere(value),
-                _ => true,
-            };
-            if !kept {
-                seen.store(true, Ordering::Relaxed);
-            }
-            kept.then_some(Cow::Borrowed(value))
-        })
-        .clean(markup)
-        .to_string();
-    if removed.load(Ordering::Relaxed) {
-        note(report);
-    }
-    clean
-}
-
-fn runs_something(markup: &str) -> bool {
+/// Whether some markup has a script, a frame or an event handler in it.
+pub fn runs_something(markup: &str) -> bool {
     let lower = markup.to_ascii_lowercase();
     ["<script", "<iframe", "<object", "<embed", "script:"]
         .iter()
@@ -78,26 +38,66 @@ fn runs_something(markup: &str) -> bool {
         })
 }
 
-/// Take the links that run something off their text.
-pub fn doc(doc: &mut super::old::Doc, report: &mut Report) {
+/// Take what runs something out of a document that has been read: links
+/// that do, and pictures that carry scripts.
+pub fn doc(doc: &mut Doc, report: &mut Report) {
     let mut removed = false;
-    doc.for_each_span_mut(&mut |span| {
-        if span
-            .link
-            .as_deref()
-            .is_some_and(|l| !link_goes_somewhere(l))
+    each_inline_mut(&mut doc.blocks, &mut |inline| {
+        if let Inline::Text { link, .. } = inline
+            && link.as_deref().is_some_and(|l| !link_goes_somewhere(l))
         {
-            span.link = None;
+            *link = None;
             removed = true;
         }
     });
-    if removed {
+    for note in &mut doc.notes {
+        each_inline_mut(note, &mut |inline| {
+            if let Inline::Text { link, .. } = inline
+                && link.as_deref().is_some_and(|l| !link_goes_somewhere(l))
+            {
+                *link = None;
+                removed = true;
+            }
+        });
+    }
+    let mut dropped = Vec::new();
+    for picture in &mut doc.pictures {
+        if picture.id == "svg" && pictures::svg_runs_something(&picture.bytes) {
+            picture.bytes.clear();
+            removed = true;
+            dropped.push(if picture.alt.is_empty() {
+                "svg picture".to_string()
+            } else {
+                picture.alt.clone()
+            });
+        }
+    }
+    if !dropped.is_empty() {
+        report.note(Note::of(Code::PicturesDropped, dropped.len(), dropped));
+    }
+    if removed || report.has(Code::ScriptsRemoved) {
         note(report);
     }
 }
 
-fn note(report: &mut Report) {
+pub fn note(report: &mut Report) {
     if !report.has(Code::ScriptsRemoved) {
         report.note(Note::new(Code::ScriptsRemoved));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn links_that_run_are_not_links_that_go() {
+        assert!(!link_goes_somewhere("javascript:alert(1)"));
+        assert!(!link_goes_somewhere("java\tscript:alert(1)"));
+        assert!(!link_goes_somewhere("data:text/html,x"));
+        assert!(link_goes_somewhere("https://example.com/a?b=1"));
+        assert!(link_goes_somewhere("mailto:a@example.com"));
+        assert!(link_goes_somewhere("#notes"));
+        assert!(link_goes_somewhere("other.md"));
     }
 }

@@ -202,10 +202,12 @@ fn rtf_plain_and_the_zero_forms_end_emphasis() {
 }
 
 #[test]
-fn rtf_says_what_it_leaves_out() {
+fn rtf_pictures_are_kept_where_they_are() {
+    let md = md_of(&fixture("hand.rtf"), "rtf");
+    assert_eq!(occurrences(&md, "![](data:image/png;base64,"), 1, "{md}");
     let out = convert(&fixture("hand.rtf"), "rtf", "md");
     assert!(
-        out.notes.contains(&"1 picture was left out.".to_string()),
+        !out.notes.iter().any(|n| n.contains("picture")),
         "{:?}",
         out.notes
     );
@@ -393,16 +395,22 @@ fn docx_hidden_text_stays_hidden() {
 }
 
 #[test]
-fn pictures_left_out_of_documents_are_counted() {
+fn pictures_stay_in_the_html_written_from_every_reader() {
     for (name, from) in [
         ("word.docx", "docx"),
         ("lo.docx", "docx"),
         ("lo.odt", "odt"),
         ("lo.rtf", "rtf"),
     ] {
-        let out = convert(&fixture(name), from, "txt");
+        let out = convert(&fixture(name), from, "html");
+        let html = text_of(&out);
+        assert_eq!(
+            occurrences(&html, "<img src=\"data:image/png;base64,"),
+            1,
+            "{name}: {html}"
+        );
         assert!(
-            has_note(&out, "1 picture was left out."),
+            !out.notes.iter().any(|n| n.contains("picture")),
             "{name}: {:?}",
             out.notes
         );
@@ -412,25 +420,37 @@ fn pictures_left_out_of_documents_are_counted() {
 #[test]
 fn odt_picture_titles_are_not_body_text() {
     let txt = txt_of(&fixture("lo.odt"), "odt");
-    assert!(!txt.contains("Checker picture"), "{txt}");
+    assert!(!txt.lines().any(|l| l.trim() == "Checker picture"), "{txt}");
+    assert!(txt.contains("[picture: Checker picture]"), "{txt}");
 }
 
 #[test]
-fn markdown_pictures_keep_their_description_and_are_counted() {
+fn markdown_pictures_outside_the_file_are_never_fetched_and_keep_their_address() {
     let md = "A ![Alt text](a.png) and ![](data:image/png;base64,AAAA) and ![](https://example.com/p.png).\n";
     let out = convert(md.as_bytes(), "md", "txt");
     assert_eq!(
         text_of(&out).trim(),
-        "A Alt text and [picture] and https://example.com/p.png."
+        "A Alt text (a.png) and  and https://example.com/p.png."
     );
-    assert_eq!(out.notes, ["3 pictures were left out."]);
+    assert_eq!(
+        out.notes,
+        [
+            "1 picture was left out: picture.",
+            "Files this one points to weren’t fetched, so they are missing: a.png, https://example.com/p.png."
+        ]
+    );
+    let html = text_of(&convert(md.as_bytes(), "md", "html"));
+    assert!(html.contains("<a href=\"a.png\">Alt text</a>"), "{html}");
 }
 
 #[test]
-fn html_pictures_keep_their_alt_text_and_are_counted() {
+fn html_pictures_outside_the_file_keep_their_alt_text_as_a_link() {
     let html = r#"<p>Logo: <img alt="Company logo" src="logo.png"> and <img src="b.png"></p>"#;
     let out = convert(html.as_bytes(), "html", "docx");
-    assert_eq!(out.notes, ["2 pictures were left out."]);
+    assert_eq!(
+        out.notes,
+        ["Files this one points to weren’t fetched, so they are missing: logo.png, b.png."]
+    );
     let back = txt_of(&out.files[0].data, "docx");
     assert!(back.contains("Company logo"), "{back}");
 }
@@ -544,7 +564,7 @@ fn merged_cells_keep_later_cells_in_their_columns() {
 fn merged_cells_keep_their_columns_in_the_html_and_docx_written_from_them() {
     let html = text_of(&convert(&fixture("lo.odt"), "odt", "html"));
     assert!(
-        html.contains("<th>Wide heading</th><th></th><th>Total</th>"),
+        html.contains("<td colspan=\"2\">Wide heading</td><td>Total</td>"),
         "{html}"
     );
     let docx = convert(&fixture("lo.odt"), "odt", "docx");

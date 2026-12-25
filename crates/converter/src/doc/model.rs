@@ -156,10 +156,15 @@ pub enum Marks {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct List {
     pub marks: Marks,
     pub start: u32,
     pub items: Vec<Vec<Block>>,
+    /// Task lists: for each item, whether its box is ticked. Empty when the
+    /// list has no boxes.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub checks: Vec<Option<bool>>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -168,6 +173,58 @@ pub struct Table {
     pub widths: Vec<f32>,
     pub header_rows: usize,
     pub rows: Vec<Vec<Cell>>,
+}
+
+impl Table {
+    /// A table as the rows of a plain grid: a merged cell is in the place where
+    /// it starts, and the places it covers are empty.
+    pub fn grid(&self) -> Vec<Vec<Option<&Cell>>> {
+        // For each column: rows an earlier cell still reaches into it.
+        let mut covered: Vec<u32> = Vec::new();
+        let mut rows = Vec::new();
+        for row in &self.rows {
+            let mut cells: Vec<Option<&Cell>> = Vec::new();
+            let mut at = 0;
+            let mut next = row.iter();
+            loop {
+                if covered.len() <= at {
+                    covered.resize(at + 1, 0);
+                }
+                if covered[at] > 0 {
+                    covered[at] -= 1;
+                    cells.push(None);
+                    at += 1;
+                    continue;
+                }
+                let Some(cell) = next.next() else {
+                    if covered[at..].iter().any(|c| *c > 0) {
+                        cells.push(None);
+                        at += 1;
+                        continue;
+                    }
+                    break;
+                };
+                let across = (cell.across.max(1) as usize).min(256);
+                if covered.len() < at + across {
+                    covered.resize(at + across, 0);
+                }
+                if cell.down > 1 {
+                    for slot in &mut covered[at..at + across] {
+                        *slot = cell.down - 1;
+                    }
+                }
+                cells.push(Some(cell));
+                cells.extend(std::iter::repeat_n(None, across - 1));
+                at += across;
+            }
+            rows.push(cells);
+        }
+        let width = rows.iter().map(Vec::len).max().unwrap_or(0);
+        for row in &mut rows {
+            row.resize(width, None);
+        }
+        rows
+    }
 }
 
 /// A merged cell appears once, in its first row; the places it covers are

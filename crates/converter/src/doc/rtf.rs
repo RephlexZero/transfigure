@@ -1,19 +1,17 @@
 //! RTF reading: a tokenizer, then a group stack that feeds the document
-//! model. Paragraphs, emphasis, lists, tables and links are kept; headings
-//! come from outline levels, heading styles or, failing those, font size
-//! (RTF rarely marks headings semantically). Pictures, headers and other
-//! destinations that are not body text are skipped and counted.
+//! model. Paragraphs, emphasis, lists, tables, links and pictures are kept;
+//! headings come from outline levels, heading styles or, failing those,
+//! font size (RTF rarely marks headings semantically). Headers and other
+//! destinations that are not body text are skipped.
 
 use std::collections::HashMap;
 
 use encoding_rs::{Encoding, WINDOWS_1252};
 use formats::{Fault, Report};
 
+use super::assemble::{Parts, hyperlink_target, is_empty, normalise, push_text};
 use super::docx::{Item, group_lists};
-use super::old::{
-    Block, Doc, Inlines, NoteList, Omitted, Span, Style, hyperlink_target, normalize_inlines,
-    push_text,
-};
+use super::model::{Align, Block, Cell, Dir, Doc, Inline, Marks, Para, Shift, Style, Table};
 
 const MAX_GROUP_DEPTH: usize = 200;
 const DEFAULT_SIZE: u16 = 24;
@@ -29,6 +27,8 @@ enum Token<'a> {
     Byte(u8),
     /// A control symbol such as `\~` or `\*`.
     Symbol(u8),
+    /// The raw bytes that `\binN` announces.
+    Bin(&'a [u8]),
     Text(&'a [u8]),
 }
 
@@ -82,7 +82,10 @@ impl<'a> Tokens<'a> {
         }
         if name == "bin" {
             let length = param.unwrap_or(0).max(0) as usize;
-            self.at = self.at.saturating_add(length).min(self.input.len());
+            let end = self.at.saturating_add(length).min(self.input.len());
+            let bytes = &self.input[self.at..end];
+            self.at = end;
+            return Some(Token::Bin(bytes));
         }
         Some(Token::Word(name, param))
     }
@@ -189,10 +192,12 @@ enum Dest {
     /// Not body text; still watched for pictures, text boxes and equations.
     Skip,
     FontTable,
+    ColourTable,
     StyleSheet,
     FieldInstruction,
     ListLabel,
     Note,
+    Picture,
 }
 
 #[derive(Clone, Default)]
@@ -202,6 +207,8 @@ struct ParagraphProps {
     /// The list (`\ls`) and the level in it (`\ilvl`).
     list: Option<(i32, u8)>,
     in_table: bool,
+    align: Align,
+    right_to_left: bool,
 }
 
 #[derive(Clone)]
@@ -212,11 +219,15 @@ struct State {
     bold: bool,
     italic: bool,
     strike: bool,
+    underline: bool,
+    mark: bool,
     sup: bool,
     sub: bool,
     hidden: bool,
+    /// In half-points.
     size: u16,
     font: i32,
+    colour: usize,
     chars_after_unicode: usize,
     chars_to_skip: usize,
     link: Option<String>,
@@ -234,11 +245,14 @@ impl State {
             bold: false,
             italic: false,
             strike: false,
+            underline: false,
+            mark: false,
             sup: false,
             sub: false,
             hidden: false,
             size: DEFAULT_SIZE,
             font: 0,
+            colour: 0,
             chars_after_unicode: 1,
             chars_to_skip: 0,
             link: None,
@@ -252,9 +266,12 @@ impl State {
         self.bold = false;
         self.italic = false;
         self.strike = false;
+        self.underline = false;
+        self.mark = false;
         self.sup = false;
         self.sub = false;
         self.hidden = false;
+        self.colour = 0;
         self.size = DEFAULT_SIZE;
     }
 }
@@ -269,14 +286,14 @@ struct StyleDef {
 struct ListMarker {
     list: i32,
     level: u8,
-    ordered: bool,
+    marks: Marks,
     start: u32,
 }
 
 /// A paragraph waiting to learn whether it is a heading, which depends on
 /// the body size of the whole document.
 struct RawParagraph {
-    inlines: Inlines,
+    para: Para,
     smallest_size: u16,
     outline: Option<u8>,
     list: Option<ListMarker>,
@@ -284,7 +301,37 @@ struct RawParagraph {
 
 enum Raw {
     Paragraph(RawParagraph),
-    Table(Vec<Vec<Inlines>>),
+    Table(Table),
+    PageBreak,
+}
+
+#[derive(Clone, Copy, Default)]
+struct CellFlags {
+    merged_down_first: bool,
+    merged_down: bool,
+    merged_across_first: bool,
+    merged_across: bool,
+}
+
+struct RawRow {
+    cells: Vec<Vec<Block>>,
+    /// The right edge of each cell (`\cellx`).
+    edges: Vec<i64>,
+    flags: Vec<CellFlags>,
+    left: i64,
+    header: bool,
+}
+
+/// What a `\pict` group has told so far.
+#[derive(Default)]
+struct Picture {
+    kind: Option<bool>,
+    named: &'static str,
+    bytes: Vec<u8>,
+    nibble: Option<u8>,
+    goal: [Option<i32>; 2],
+    pixels: [Option<i32>; 2],
+    scale: [i32; 2],
 }
 
 struct Reader {
@@ -292,7 +339,11 @@ struct Reader {
     too_deep: usize,
     ansi_code_page: u16,
     font_code_pages: HashMap<i32, u16>,
+    font_names: HashMap<i32, String>,
+    default_font: i32,
     font_being_defined: i32,
+    colours: Vec<[u8; 3]>,
+    colour_being_defined: [u8; 3],
     styles: HashMap<i32, StyleDef>,
 
     bytes: Vec<u8>,
@@ -303,23 +354,23 @@ struct Reader {
     list_label: String,
     finished_label: Option<String>,
 
-    notes: NoteList,
-    note_count: usize,
-    note: Inlines,
-    paragraph: Inlines,
+    parts: Parts,
+    note: Vec<Inline>,
+    paragraph: Vec<Inline>,
     smallest_size: u16,
+    picture: Picture,
     in_row: bool,
-    cell: Vec<Inlines>,
-    row: Vec<Inlines>,
-    table: Vec<Vec<Inlines>>,
-    /// The right edge of each cell in the row being read (`\cellx`), and
-    /// those of the rows kept in `table`.
+    row_header: bool,
+    row_left: i64,
+    pending_flags: CellFlags,
+    cell: Vec<Block>,
+    row: Vec<Vec<Block>>,
     edges: Vec<i64>,
-    table_edges: Vec<Vec<i64>>,
+    flags: Vec<CellFlags>,
+    table: Vec<RawRow>,
 
     raw: Vec<Raw>,
     size_chars: HashMap<u16, usize>,
-    omitted: Omitted,
 }
 
 pub fn read(input: &[u8], report: &mut Report) -> Result<Doc, Fault> {
@@ -342,7 +393,11 @@ impl Reader {
             too_deep: 0,
             ansi_code_page: 1252,
             font_code_pages: HashMap::new(),
+            font_names: HashMap::new(),
+            default_font: 0,
             font_being_defined: 0,
+            colours: Vec::new(),
+            colour_being_defined: [0; 3],
             styles: HashMap::new(),
             bytes: Vec::new(),
             units: Vec::new(),
@@ -350,20 +405,22 @@ impl Reader {
             field_link: None,
             list_label: String::new(),
             finished_label: None,
-            notes: NoteList::default(),
-            note_count: 0,
+            parts: Parts::default(),
             note: Vec::new(),
             paragraph: Vec::new(),
             smallest_size: u16::MAX,
+            picture: Picture::default(),
             in_row: false,
+            row_header: false,
+            row_left: 0,
+            pending_flags: CellFlags::default(),
             cell: Vec::new(),
             row: Vec::new(),
-            table: Vec::new(),
             edges: Vec::new(),
-            table_edges: Vec::new(),
+            flags: Vec::new(),
+            table: Vec::new(),
             raw: Vec::new(),
             size_chars: HashMap::new(),
-            omitted: Omitted::default(),
         }
     }
 
@@ -381,6 +438,16 @@ impl Reader {
 
     fn token(&mut self, token: Token) {
         match token {
+            Token::Text(bytes) if self.dest() == Dest::Picture => {
+                self.picture_hex(bytes);
+                return;
+            }
+            Token::Bin(bytes) => {
+                if self.dest() == Dest::Picture {
+                    self.picture.bytes.extend_from_slice(bytes);
+                }
+                return;
+            }
             Token::Text(_) | Token::Byte(_) if self.dest() == Dest::Skip => return,
             Token::Text(bytes) => {
                 for b in bytes {
@@ -449,9 +516,13 @@ impl Reader {
                 self.finished_label = Some(std::mem::take(&mut self.list_label));
             }
             Dest::Note => {
-                let text = normalize_inlines(std::mem::take(&mut self.note));
-                self.notes.add(vec![Block::Para(text)]);
+                let text = normalise(std::mem::take(&mut self.note));
+                self.parts.add_note(vec![Block::Para(Para {
+                    inlines: text,
+                    ..Para::default()
+                })]);
             }
+            Dest::Picture => self.finish_picture(&closed),
             _ => {}
         }
     }
@@ -464,21 +535,21 @@ impl Reader {
         match self.dest() {
             Dest::Skip | Dest::FieldInstruction => {}
             Dest::FontTable => self.font_word(name, param),
+            Dest::ColourTable => self.colour_word(name, param),
             Dest::StyleSheet => self.style_word(name, param),
+            Dest::Picture => self.picture_word(name, param),
             Dest::Body | Dest::ListLabel | Dest::Note => self.body_word(name, param),
         }
     }
 
     fn count_left_out(&mut self, name: &str) {
-        match name {
-            "pict" if !self.stack.last().is_some_and(|s| s.repeated_picture) => {
-                self.omitted.pictures += 1
-            }
-            "object" => self.omitted.objects += 1,
-            "shptxt" => self.omitted.text_boxes += 1,
-            "mmath" | "moMath" => self.omitted.equations += 1,
-            _ => {}
-        }
+        let kind = match name {
+            "object" => "embedded object",
+            "shptxt" => "text box",
+            "mmath" | "moMath" => "equation",
+            _ => return,
+        };
+        *self.parts.objects.entry(kind).or_default() += 1;
     }
 
     /// `{\*\word …}`: a destination only some readers know, which the others
@@ -514,6 +585,16 @@ impl Reader {
         }
     }
 
+    fn colour_word(&mut self, name: &str, param: Option<i32>) {
+        let value = param.unwrap_or(0).clamp(0, 255) as u8;
+        match name {
+            "red" => self.colour_being_defined[0] = value,
+            "green" => self.colour_being_defined[1] = value,
+            "blue" => self.colour_being_defined[2] = value,
+            _ => {}
+        }
+    }
+
     fn style_word(&mut self, name: &str, param: Option<i32>) {
         let value = param.unwrap_or(0);
         match name {
@@ -535,14 +616,81 @@ impl Reader {
         }
     }
 
+    fn picture_word(&mut self, name: &str, param: Option<i32>) {
+        let p = &mut self.picture;
+        match name {
+            "pngblip" => {
+                p.kind = Some(true);
+                p.named = "png";
+            }
+            "jpegblip" => {
+                p.kind = Some(true);
+                p.named = "jpg";
+            }
+            "emfblip" | "wmetafile" | "dibitmap" | "wbitmap" | "macpict" | "pmmetafile" => {
+                p.kind = Some(false);
+            }
+            "picwgoal" => p.goal[0] = param,
+            "pichgoal" => p.goal[1] = param,
+            "picw" => p.pixels[0] = param,
+            "pich" => p.pixels[1] = param,
+            "picscalex" => p.scale[0] = param.unwrap_or(100),
+            "picscaley" => p.scale[1] = param.unwrap_or(100),
+            _ => {}
+        }
+    }
+
+    /// The picture's data is written as hexadecimal digits.
+    fn picture_hex(&mut self, text: &[u8]) {
+        for b in text {
+            let Some(d) = char::from(*b).to_digit(16) else {
+                continue;
+            };
+            match self.picture.nibble.take() {
+                Some(high) => self.picture.bytes.push(high * 16 + d as u8),
+                None => self.picture.nibble = Some(d as u8),
+            }
+        }
+    }
+
+    fn finish_picture(&mut self, closed: &State) {
+        let picture = std::mem::take(&mut self.picture);
+        if closed.repeated_picture || self.dest() == Dest::Skip {
+            return;
+        }
+        let points = |goal: Option<i32>, scale: i32| {
+            goal.filter(|g| *g > 0)
+                .map(|g| g as f32 / 20.0 * if scale > 0 { scale as f32 / 100.0 } else { 1.0 })
+        };
+        let size = points(picture.goal[0], picture.scale[0])
+            .zip(points(picture.goal[1], picture.scale[1]))
+            .map(|(w, h)| [w, h]);
+        let supported = picture.kind != Some(false);
+        let index = if supported {
+            self.parts.add_picture(picture.bytes, "", "picture", size)
+        } else {
+            self.parts.dropped.push("picture".to_string());
+            None
+        };
+        if let Some(index) = index {
+            self.paragraph.push(Inline::Picture(index));
+        }
+    }
+
     fn body_word(&mut self, name: &str, param: Option<i32>) {
         let on = param != Some(0);
         if self.dest() == Dest::Note && matches!(name, "par" | "sect" | "page" | "line") {
             return self.emit(" ");
         }
         match name {
-            "par" | "sect" | "page" => self.end_paragraph(),
-            "line" => self.paragraph.push(Span::line_break()),
+            "par" | "sect" => self.end_paragraph(),
+            "page" => {
+                self.end_paragraph();
+                if !self.in_row {
+                    self.raw.push(Raw::PageBreak);
+                }
+            }
+            "line" => self.paragraph.push(Inline::Break),
             "tab" => self.emit("\t"),
             "emdash" => self.emit("\u{2014}"),
             "endash" => self.emit("\u{2013}"),
@@ -557,14 +705,36 @@ impl Reader {
             "trowd" => {
                 self.in_row = true;
                 self.edges.clear();
+                self.flags.clear();
+                self.row_header = false;
+                self.row_left = 0;
+                self.pending_flags = CellFlags::default();
             }
-            "cellx" => self.edges.push(i64::from(param.unwrap_or(0))),
+            "trleft" => self.row_left = i64::from(param.unwrap_or(0)),
+            "trhdr" => self.row_header = true,
+            "clvmgf" => self.pending_flags.merged_down_first = true,
+            "clvmrg" => self.pending_flags.merged_down = true,
+            "clmgf" => self.pending_flags.merged_across_first = true,
+            "clmrg" => self.pending_flags.merged_across = true,
+            "cellx" => {
+                self.edges.push(i64::from(param.unwrap_or(0)));
+                self.flags.push(std::mem::take(&mut self.pending_flags));
+            }
             "intbl" => self.state().paragraph.in_table = true,
             "pard" => self.state().paragraph = ParagraphProps::default(),
+            "ql" => self.state().paragraph.align = Align::Start,
+            "qc" => self.state().paragraph.align = Align::Centre,
+            "qr" => self.state().paragraph.align = Align::End,
+            "qj" => self.state().paragraph.align = Align::Justify,
+            "rtlpar" => self.state().paragraph.right_to_left = true,
+            "ltrpar" => self.state().paragraph.right_to_left = false,
             "plain" => self.state().plain(),
             "b" => self.state().bold = on,
             "i" => self.state().italic = on,
+            "ul" | "uld" | "uldb" | "ulw" => self.state().underline = on,
+            "ulnone" => self.state().underline = false,
             "strike" | "striked" => self.state().strike = on,
+            "highlight" => self.state().mark = on && param.unwrap_or(0) > 0,
             "super" => {
                 self.state().sup = on;
                 self.state().sub = false;
@@ -580,6 +750,7 @@ impl Reader {
             "v" => self.state().hidden = on,
             "fs" => self.state().size = param.unwrap_or(0).clamp(1, 1000) as u16,
             "f" => self.state().font = param.unwrap_or(0),
+            "cf" => self.state().colour = param.unwrap_or(0).max(0) as usize,
             "s" => self.state().paragraph.style = param,
             "outlinelevel" => self.state().paragraph.outline = outline_level(param.unwrap_or(9)),
             "ls" => {
@@ -593,7 +764,10 @@ impl Reader {
             }
             "ansicpg" => self.ansi_code_page = param.unwrap_or(1252).clamp(0, 65535) as u16,
             "mac" => self.ansi_code_page = 10000,
-            "deff" => self.state().font = param.unwrap_or(0),
+            "deff" => {
+                self.default_font = param.unwrap_or(0);
+                self.state().font = self.default_font;
+            }
             "field" => self.field_link = None,
             "fldrslt" => {
                 let link = self.field_link.clone();
@@ -602,33 +776,34 @@ impl Reader {
             "fldinst" => self.state().dest = Dest::FieldInstruction,
             "listtext" | "pntext" => self.state().dest = Dest::ListLabel,
             "fonttbl" => self.state().dest = Dest::FontTable,
+            "colortbl" => {
+                self.state().dest = Dest::ColourTable;
+                self.colours.clear();
+                self.colour_being_defined = [0; 3];
+            }
             "stylesheet" => self.state().dest = Dest::StyleSheet,
+            "pict" => {
+                self.picture = Picture::default();
+                self.state().dest = Dest::Picture;
+            }
             "nonshppict" => {
                 self.state().repeated_picture = true;
                 self.state().dest = Dest::Skip;
             }
-            "colortbl" | "info" | "header" | "headerl" | "headerr" | "headerf" | "footer"
-            | "footerl" | "footerr" | "footerf" | "pict" | "object" | "listtable"
-            | "listoverridetable" | "revtbl" | "rsidtbl" | "generator" | "themedata"
-            | "colorschememapping" | "latentstyles" | "datastore" | "xmlnstbl" | "background"
-            | "shpinst" => self.state().dest = Dest::Skip,
+            "info" | "header" | "headerl" | "headerr" | "headerf" | "footer" | "footerl"
+            | "footerr" | "footerf" | "object" | "listtable" | "listoverridetable" | "revtbl"
+            | "rsidtbl" | "generator" | "themedata" | "colorschememapping" | "latentstyles"
+            | "datastore" | "xmlnstbl" | "background" | "shpinst" => self.state().dest = Dest::Skip,
             "footnote" => self.start_note(),
             _ => {}
         }
     }
 
-    /// The text of a footnote goes to the Notes list; a marker stands for
-    /// it in the paragraph.
+    /// The text of a footnote goes to the document's notes; a mark in the
+    /// paragraph points to it.
     fn start_note(&mut self) {
-        self.note_count += 1;
-        let marker = format!("[{}]", self.note_count);
-        let state = self.stack.last().expect("the outermost group");
-        let style = Style {
-            bold: state.bold,
-            italic: state.italic,
-            ..Style::default()
-        };
-        push_text(&mut self.paragraph, &marker, style, None);
+        let at = self.parts.notes.len();
+        self.paragraph.push(Inline::Note(at));
         self.state().dest = Dest::Note;
     }
 
@@ -696,32 +871,79 @@ impl Reader {
             Dest::Body => self.emit_body(text),
             Dest::FieldInstruction => self.field_instruction.push_str(text),
             Dest::ListLabel => self.list_label.push_str(text),
-            Dest::Note => push_text(&mut self.note, text, Style::default(), None),
+            Dest::Note => {
+                let style = self.style_now();
+                push_text(&mut self.note, text, &style, None);
+            }
             Dest::StyleSheet => self.emit_style_name(text),
-            Dest::Skip | Dest::FontTable => {}
+            Dest::FontTable => {
+                let id = self.font_being_defined;
+                self.font_names
+                    .entry(id)
+                    .or_default()
+                    .push_str(&text.replace(';', ""));
+            }
+            Dest::ColourTable => {
+                for _ in text.matches(';') {
+                    self.colours.push(self.colour_being_defined);
+                    self.colour_being_defined = [0; 3];
+                }
+            }
+            Dest::Skip | Dest::Picture => {}
+        }
+    }
+
+    /// What the text being written looks like.
+    fn style_now(&self) -> Style {
+        let state = self.stack.last().expect("the outermost group");
+        let name = self.font_names.get(&state.font).map(|n| n.trim());
+        let mono = name.is_some_and(|n| {
+            let n = n.to_lowercase();
+            n.contains("courier") || n.contains("mono") || n.contains("consolas")
+        });
+        let font = name
+            .filter(|n| !n.is_empty() && !mono && state.font != self.default_font)
+            .map(std::sync::Arc::<str>::from);
+        let colour = (state.colour > 0)
+            .then(|| self.colours.get(state.colour).copied())
+            .flatten()
+            .filter(|c| *c != [0, 0, 0]);
+        Style {
+            bold: state.bold,
+            italic: state.italic,
+            strike: state.strike,
+            underline: state.underline,
+            mark: state.mark,
+            code: mono,
+            shift: if state.sup {
+                Shift::Super
+            } else if state.sub {
+                Shift::Sub
+            } else {
+                Shift::None
+            },
+            font,
+            size: Some(f32::from(state.size) / 2.0),
+            colour,
         }
     }
 
     fn emit_body(&mut self, text: &str) {
         let state = self.stack.last().expect("the outermost group");
         if state.hidden {
+            if !text.trim().is_empty() {
+                self.parts.hidden_text = true;
+            }
             return;
         }
-        let style = Style {
-            bold: state.bold,
-            italic: state.italic,
-            strike: state.strike,
-            sup: state.sup,
-            sub: state.sub,
-            ..Style::default()
-        };
         let size = state.size;
+        let link = state.link.clone();
+        let style = self.style_now();
         if text.chars().any(|c| !c.is_whitespace()) {
             self.smallest_size = self.smallest_size.min(size);
             *self.size_chars.entry(size).or_default() += text.chars().count();
         }
-        let link = state.link.clone();
-        push_text(&mut self.paragraph, text, style, link.as_deref());
+        push_text(&mut self.paragraph, text, &style, link.as_deref());
     }
 
     fn emit_style_name(&mut self, text: &str) {
@@ -732,8 +954,8 @@ impl Reader {
 
     // ── Paragraphs and tables ──
 
-    fn take_paragraph(&mut self) -> (Inlines, u16) {
-        let inlines = normalize_inlines(std::mem::take(&mut self.paragraph));
+    fn take_paragraph(&mut self) -> (Vec<Inline>, u16) {
+        let inlines = normalise(std::mem::take(&mut self.paragraph));
         let smallest = std::mem::replace(&mut self.smallest_size, u16::MAX);
         (inlines, smallest)
     }
@@ -747,14 +969,24 @@ impl Reader {
             .clone();
         let (inlines, smallest_size) = self.take_paragraph();
         let label = self.finished_label.take();
+        let para = Para {
+            inlines,
+            align: props.align,
+            dir: if props.right_to_left {
+                Dir::Rtl
+            } else {
+                Dir::Auto
+            },
+            ..Para::default()
+        };
         if props.in_table || self.in_row {
-            if !inlines.is_empty() {
-                self.cell.push(inlines);
+            if !is_empty(&para.inlines) {
+                self.cell.push(Block::Para(para));
             }
             return;
         }
         self.flush_table();
-        if inlines.is_empty() {
+        if is_empty(&para.inlines) {
             return;
         }
         let outline = props
@@ -766,7 +998,7 @@ impl Reader {
             (None, None) => None,
         };
         self.raw.push(Raw::Paragraph(RawParagraph {
-            inlines,
+            para,
             smallest_size,
             outline,
             list,
@@ -775,27 +1007,28 @@ impl Reader {
 
     fn end_cell(&mut self) {
         let (inlines, _) = self.take_paragraph();
-        if !inlines.is_empty() {
-            self.cell.push(inlines);
+        if !is_empty(&inlines) {
+            self.cell.push(Block::Para(Para {
+                inlines,
+                ..Para::default()
+            }));
         }
-        let mut joined: Inlines = Vec::new();
-        for (i, paragraph) in std::mem::take(&mut self.cell).into_iter().enumerate() {
-            if i > 0 {
-                joined.push(Span::line_break());
-            }
-            joined.extend(paragraph);
-        }
-        self.row.push(joined);
+        self.row.push(std::mem::take(&mut self.cell));
     }
 
     fn end_row(&mut self) {
         if !self.cell.is_empty() || !self.paragraph.is_empty() {
             self.end_cell();
         }
-        let row = std::mem::take(&mut self.row);
-        if !row.is_empty() {
-            self.table.push(row);
-            self.table_edges.push(std::mem::take(&mut self.edges));
+        let cells = std::mem::take(&mut self.row);
+        if !cells.is_empty() {
+            self.table.push(RawRow {
+                cells,
+                edges: std::mem::take(&mut self.edges),
+                flags: std::mem::take(&mut self.flags),
+                left: self.row_left,
+                header: self.row_header,
+            });
         }
         self.in_row = false;
     }
@@ -803,8 +1036,9 @@ impl Reader {
     fn flush_table(&mut self) {
         if !self.table.is_empty() {
             let rows = std::mem::take(&mut self.table);
-            let edges = std::mem::take(&mut self.table_edges);
-            self.raw.push(Raw::Table(spread_spans(rows, &edges)));
+            if let Some(table) = build_table(rows) {
+                self.raw.push(Raw::Table(table));
+            }
         }
     }
 
@@ -838,50 +1072,130 @@ impl Reader {
             .max_by_key(|(size, chars)| (**chars, std::cmp::Reverse(**size)))
             .map_or(DEFAULT_SIZE, |(size, _)| *size)
             .max(1);
+        let body_points = f32::from(body_size) / 2.0;
         let mut items = Vec::new();
         for raw in self.raw {
             match raw {
-                Raw::Table(rows) => items.push(Item::Block(Block::Table(rows))),
+                Raw::Table(table) => items.push(Item::Block(Block::Table(table))),
+                Raw::PageBreak => items.push(Item::Block(Block::PageBreak)),
                 Raw::Paragraph(p) => items.push(paragraph_item(p, body_size)),
             }
         }
-        self.omitted.report(report);
         let mut blocks = group_lists(items);
-        self.notes.append_to(&mut blocks);
-        Doc { blocks }
+        // Sizes are only kept where they differ from the body's.
+        super::assemble::each_inline_mut(&mut blocks, &mut |inline| {
+            if let Inline::Text { style, .. } = inline
+                && style.size == Some(body_points)
+            {
+                style.size = None;
+            }
+        });
+        for block in &mut blocks {
+            if let Block::Heading { para, .. } = block {
+                for inline in &mut para.inlines {
+                    if let Inline::Text { style, .. } = inline {
+                        style.size = None;
+                    }
+                }
+            }
+        }
+        for note in &mut self.parts.notes {
+            super::assemble::each_inline_mut(note, &mut |inline| {
+                if let Inline::Text { style, .. } = inline {
+                    style.size = None;
+                }
+            });
+        }
+        self.parts.report(report);
+        self.parts.finish(blocks)
     }
 }
 
-/// A cell that spans several columns is one cell in RTF, but wider than
-/// the cells in other rows. Give it the empty cells it covers, so that the
-/// cells after it stay in their columns.
-fn spread_spans(rows: Vec<Vec<Inlines>>, edges: &[Vec<i64>]) -> Vec<Vec<Inlines>> {
+/// A table from its rows, with the cells that span columns and rows made
+/// into single cells.
+fn build_table(rows: Vec<RawRow>) -> Option<Table> {
     const SAME_EDGE: i64 = 30;
-    let mut grid: Vec<i64> = edges.iter().flatten().copied().collect();
+    let mut grid: Vec<i64> = rows
+        .iter()
+        .flat_map(|r| r.edges.iter().copied().chain(std::iter::once(r.left)))
+        .collect();
     grid.sort_unstable();
     grid.dedup_by(|a, b| (*a - *b).abs() < SAME_EDGE);
-    rows.into_iter()
-        .zip(edges)
-        .map(|(row, edges)| {
-            if row.len() != edges.len() {
-                return row;
-            }
-            let mut spread = Vec::new();
-            let mut left: Option<i64> = None;
-            for (cell, &right) in row.into_iter().zip(edges) {
-                let columns = grid
+    let widths: Vec<f32> = grid
+        .windows(2)
+        .map(|w| (w[1] - w[0]) as f32 / 20.0)
+        .collect();
+    let widths = if widths.is_empty() || widths.iter().any(|w| *w <= 0.0) {
+        Vec::new()
+    } else {
+        widths
+    };
+    let mut out: Vec<Vec<Cell>> = Vec::new();
+    // For each grid column, the cell above that a merge down would extend.
+    let mut above: HashMap<usize, (usize, usize)> = HashMap::new();
+    let mut header_rows = 0;
+    let mut in_header = true;
+    for row in rows {
+        if in_header && row.header {
+            header_rows += 1;
+        } else {
+            in_header = false;
+        }
+        let aligned = row.cells.len() == row.edges.len();
+        let r = out.len();
+        let mut cells: Vec<Cell> = Vec::new();
+        let mut left = row.left;
+        let mut column = grid
+            .iter()
+            .position(|g| (*g - row.left).abs() < SAME_EDGE)
+            .unwrap_or(0);
+        for (i, blocks) in row.cells.into_iter().enumerate() {
+            let flags = row.flags.get(i).copied().unwrap_or_default();
+            let across = if aligned {
+                let right = row.edges[i];
+                let n = grid
                     .iter()
-                    .filter(|&&edge| {
-                        left.is_none_or(|l| edge > l + SAME_EDGE) && edge <= right + SAME_EDGE
-                    })
+                    .filter(|&&edge| edge > left + SAME_EDGE && edge <= right + SAME_EDGE)
                     .count();
-                spread.push(cell);
-                spread.resize(spread.len() + columns.clamp(1, 64) - 1, Vec::new());
-                left = Some(right);
+                left = right;
+                n.clamp(1, 64)
+            } else {
+                1
+            };
+            if flags.merged_across
+                && !flags.merged_across_first
+                && let Some(previous) = cells.last_mut()
+            {
+                previous.across += across as u32;
+                column += across;
+                continue;
             }
-            spread
-        })
-        .collect()
+            if flags.merged_down
+                && !flags.merged_down_first
+                && let Some(&(from_row, from_cell)) = above.get(&column)
+                && from_row < r
+            {
+                out[from_row][from_cell].down += 1;
+                column += across;
+                continue;
+            }
+            cells.push(Cell {
+                blocks,
+                across: across as u32,
+                down: 1,
+                fill: None,
+            });
+            above.insert(column, (r, cells.len() - 1));
+            column += across;
+        }
+        out.push(cells);
+    }
+    out.retain(|r| !r.is_empty());
+    (!out.is_empty()).then(|| Table {
+        widths,
+        header_rows: header_rows.min(out.len()),
+        rows: out,
+    })
 }
 
 fn outline_level(value: i32) -> Option<u8> {
@@ -904,29 +1218,58 @@ fn list_marker(list: i32, level: u8, label: Option<&str>) -> ListMarker {
     let lettered = letters.len() < label.len()
         && !letters.is_empty()
         && letters.chars().all(|c| c.is_alphabetic());
-    let ordered = !digits.is_empty() || lettered;
+    let roman = lettered
+        && letters.len() > 1
+        && letters
+            .chars()
+            .all(|c| "ivxlcdm".contains(c.to_ascii_lowercase()));
+    let marks = if !digits.is_empty() {
+        Marks::Decimal
+    } else if roman && letters.chars().all(char::is_lowercase) {
+        Marks::LowerRoman
+    } else if roman {
+        Marks::UpperRoman
+    } else if lettered && letters.chars().all(char::is_uppercase) {
+        Marks::UpperLetter
+    } else if lettered {
+        Marks::LowerLetter
+    } else {
+        Marks::Bullet
+    };
     ListMarker {
         list,
         level,
-        ordered,
+        marks,
         start: digits.parse().unwrap_or(1),
     }
 }
 
 fn paragraph_item(p: RawParagraph, body_size: u16) -> Item {
     if let Some(level) = p.outline {
-        return Item::Block(Block::Heading((level + 1).min(6), p.inlines));
+        return Item::Block(Block::Heading {
+            level: (level + 1).min(6),
+            para: p.para,
+        });
     }
     if let Some(marker) = p.list {
         return Item::ListPara {
             list: marker.list.to_string(),
             level: marker.level,
-            ordered: marker.ordered,
+            marks: marker.marks,
             start: marker.start,
-            inlines: p.inlines,
+            para: p.para,
         };
     }
-    let short = p.inlines.iter().map(|s| s.text.len()).sum::<usize>() < 200;
+    let short = p
+        .para
+        .inlines
+        .iter()
+        .map(|i| match i {
+            Inline::Text { text, .. } => text.len(),
+            _ => 0,
+        })
+        .sum::<usize>()
+        < 200;
     let ratio = f32::from(p.smallest_size) / f32::from(body_size);
     let level = match ratio {
         r if short && r >= 1.7 => Some(1),
@@ -935,7 +1278,10 @@ fn paragraph_item(p: RawParagraph, body_size: u16) -> Item {
         _ => None,
     };
     Item::Block(match level {
-        Some(level) => Block::Heading(level, p.inlines),
-        None => Block::Para(p.inlines),
+        Some(level) => Block::Heading {
+            level,
+            para: p.para,
+        },
+        None => Block::Para(p.para),
     })
 }
