@@ -865,3 +865,20 @@ fn nested_docx_tables_and_xml_deep_do_not_overflow() {
     );
     assert!(txt_of(rtf.as_bytes(), "rtf").contains('x'));
 }
+
+// ── RTF written by LibreOffice ──────────────────────────
+
+#[test]
+fn rtf_cells_that_span_columns_by_their_widths_keep_later_cells_in_their_columns() {
+    assert_merged_table(&md_of(&fixture("lo.rtf"), "rtf"));
+}
+
+#[test]
+fn rtf_footnotes_written_as_extension_destinations_are_kept() {
+    let txt = txt_of(&fixture("lo.rtf"), "rtf");
+    assert!(txt.contains("Footnoted claim[1] continues here."), "{txt}");
+    assert!(
+        txt.contains("1. FOOTNOTEBODY source is Smith 2024."),
+        "{txt}"
+    );
+}

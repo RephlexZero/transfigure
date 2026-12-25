@@ -311,6 +311,10 @@ struct Reader {
     cell: Vec<Inlines>,
     row: Vec<Inlines>,
     table: Vec<Vec<Inlines>>,
+    /// The right edge of each cell in the row being read (`\cellx`), and
+    /// those of the rows kept in `table`.
+    edges: Vec<i64>,
+    table_edges: Vec<Vec<i64>>,
 
     raw: Vec<Raw>,
     size_chars: HashMap<u16, usize>,
@@ -354,6 +358,8 @@ impl Reader {
             cell: Vec::new(),
             row: Vec::new(),
             table: Vec::new(),
+            edges: Vec::new(),
+            table_edges: Vec::new(),
             raw: Vec::new(),
             size_chars: HashMap::new(),
             omitted: Omitted::default(),
@@ -485,6 +491,7 @@ impl Reader {
                 self.state().dest = Dest::Skip;
             }
             "listtext" => self.state().dest = Dest::ListLabel,
+            "footnote" => self.start_note(),
             _ => self.state().dest = Dest::Skip,
         }
     }
@@ -546,7 +553,11 @@ impl Reader {
             "emspace" | "enspace" | "qmspace" => self.emit(" "),
             "cell" => self.end_cell(),
             "row" => self.end_row(),
-            "trowd" => self.in_row = true,
+            "trowd" => {
+                self.in_row = true;
+                self.edges.clear();
+            }
+            "cellx" => self.edges.push(i64::from(param.unwrap_or(0))),
             "intbl" => self.state().paragraph.in_table = true,
             "pard" => self.state().paragraph = ParagraphProps::default(),
             "plain" => self.state().plain(),
@@ -783,13 +794,16 @@ impl Reader {
         let row = std::mem::take(&mut self.row);
         if !row.is_empty() {
             self.table.push(row);
+            self.table_edges.push(std::mem::take(&mut self.edges));
         }
         self.in_row = false;
     }
 
     fn flush_table(&mut self) {
         if !self.table.is_empty() {
-            self.raw.push(Raw::Table(std::mem::take(&mut self.table)));
+            let rows = std::mem::take(&mut self.table);
+            let edges = std::mem::take(&mut self.table_edges);
+            self.raw.push(Raw::Table(spread_spans(rows, &edges)));
         }
     }
 
@@ -835,6 +849,38 @@ impl Reader {
         self.notes.append_to(&mut blocks);
         Doc { blocks }
     }
+}
+
+/// A cell that spans several columns is one cell in RTF, but wider than
+/// the cells in other rows. Give it the empty cells it covers, so that the
+/// cells after it stay in their columns.
+fn spread_spans(rows: Vec<Vec<Inlines>>, edges: &[Vec<i64>]) -> Vec<Vec<Inlines>> {
+    const SAME_EDGE: i64 = 30;
+    let mut grid: Vec<i64> = edges.iter().flatten().copied().collect();
+    grid.sort_unstable();
+    grid.dedup_by(|a, b| (*a - *b).abs() < SAME_EDGE);
+    rows.into_iter()
+        .zip(edges)
+        .map(|(row, edges)| {
+            if row.len() != edges.len() {
+                return row;
+            }
+            let mut spread = Vec::new();
+            let mut left: Option<i64> = None;
+            for (cell, &right) in row.into_iter().zip(edges) {
+                let columns = grid
+                    .iter()
+                    .filter(|&&edge| {
+                        left.is_none_or(|l| edge > l + SAME_EDGE) && edge <= right + SAME_EDGE
+                    })
+                    .count();
+                spread.push(cell);
+                spread.resize(spread.len() + columns.clamp(1, 64) - 1, Vec::new());
+                left = Some(right);
+            }
+            spread
+        })
+        .collect()
 }
 
 fn outline_level(value: i32) -> Option<u8> {
