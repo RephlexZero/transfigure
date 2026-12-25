@@ -6,6 +6,7 @@ use serde_json::{Map, Value};
 
 use crate::Output;
 use crate::output::Part;
+use crate::text_in;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Cell {
@@ -168,13 +169,13 @@ struct Workbook {
 }
 
 impl Workbook {
-    fn single(rows: Rows) -> Self {
+    fn single((rows, notes): (Rows, Vec<String>)) -> Self {
         Self {
             sheets: vec![Sheet {
                 name: "Sheet1".into(),
                 rows,
             }],
-            notes: Vec::new(),
+            notes,
         }
     }
 }
@@ -207,44 +208,176 @@ fn read(input: &[u8], from: &str) -> Result<Rows, String> {
     Ok(book.sheets.remove(0).rows)
 }
 
-/// Pick the delimiter used in the first line, ignoring quoted text: CSV
-/// exported by Excel in much of Europe uses semicolons.
-fn sniff_delimiter(text: &str) -> u8 {
-    let first = text.lines().next().unwrap_or("");
-    let mut counts = [0usize; 4];
-    let cands = *b",;\t|";
-    let mut quoted = false;
-    for b in first.bytes() {
-        if b == b'"' {
-            quoted = !quoted;
-        } else if !quoted && let Some(i) = cands.iter().position(|c| *c == b) {
-            counts[i] += 1;
-        }
-    }
-    let (best, n) = counts
-        .iter()
-        .enumerate()
-        .max_by_key(|(i, n)| (**n, std::cmp::Reverse(*i)))
-        .expect("non-empty");
-    if *n == 0 { b',' } else { cands[best] }
-}
+const DELIMITERS: &[u8; 4] = b",;\t|";
+const RECORDS_TO_SNIFF: usize = 20;
 
-fn read_delimited(input: &[u8], delimiter: Option<u8>) -> Result<Rows, String> {
-    let text = String::from_utf8_lossy(input);
-    let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
-    let delim = delimiter.unwrap_or_else(|| sniff_delimiter(text));
-    let mut rdr = csv::ReaderBuilder::new()
-        .delimiter(delim)
+fn csv_reader(text: &str, delimiter: u8, quoting: bool) -> csv::Reader<&[u8]> {
+    csv::ReaderBuilder::new()
+        .delimiter(delimiter)
         .has_headers(false)
         .flexible(true)
-        .quoting(delim != b'\t' || text.contains('"'))
-        .from_reader(text.as_bytes());
-    let mut raw = Vec::new();
-    for rec in rdr.records() {
-        let rec = rec.map_err(|e| format!("Could not parse row: {e}"))?;
-        raw.push(rec.iter().map(str::to_string).collect());
+        .quoting(quoting)
+        .from_reader(text.as_bytes())
+}
+
+/// How many of the first records have the same, most common, column count
+/// (and what it is). A delimiter that leaves every line one column wide
+/// scores nothing.
+fn agreement(text: &str, delimiter: u8) -> (usize, usize) {
+    let widths: Vec<usize> = csv_reader(text, delimiter, true)
+        .records()
+        .take(RECORDS_TO_SNIFF)
+        .filter_map(Result::ok)
+        .map(|record| record.len())
+        .collect();
+    widths
+        .iter()
+        .map(|w| (widths.iter().filter(|x| *x == w).count(), *w))
+        .filter(|(_, width)| *width > 1)
+        .max()
+        .unwrap_or((0, 0))
+}
+
+/// The delimiter the first records agree on. Excel in much of Europe writes
+/// semicolons, and a title line above the header must not decide.
+fn sniff_delimiter(text: &str) -> u8 {
+    DELIMITERS
+        .iter()
+        .rev()
+        .copied()
+        .max_by_key(|d| agreement(text, *d))
+        .filter(|d| agreement(text, *d) != (0, 0))
+        .unwrap_or(b',')
+}
+
+/// Excel's own hint, `sep=;`, on a first line of its own.
+fn split_separator_line(text: &str) -> (Option<u8>, &str) {
+    let line_end = text.find(['\r', '\n']).unwrap_or(text.len());
+    let line = &text[..line_end];
+    let named = line
+        .get(..4)
+        .filter(|head| head.eq_ignore_ascii_case("sep="))
+        .and_then(|_| line[4..].bytes().next().filter(|_| line.len() == 5))
+        .filter(|b| b.is_ascii() && *b != b'"');
+    let Some(delimiter) = named else {
+        return (None, text);
+    };
+    let rest = &text[line_end..];
+    let rest = rest
+        .strip_prefix("\r\n")
+        .or_else(|| rest.strip_prefix(['\r', '\n']))
+        .unwrap_or(rest);
+    (Some(delimiter), rest)
+}
+
+/// True when a quote opens a field and the file ends before it closes.
+fn ends_inside_quote(text: &str, delimiter: u8) -> bool {
+    let bytes = text.as_bytes();
+    let (mut open, mut at_field_start, mut i) = (false, true, 0);
+    while i < bytes.len() {
+        let b = bytes[i];
+        if open {
+            if b == b'"' && bytes.get(i + 1) == Some(&b'"') {
+                i += 1;
+            } else if b == b'"' {
+                open = false;
+            }
+        } else if b == b'"' && at_field_start {
+            open = true;
+            at_field_start = false;
+        } else {
+            at_field_start = b == delimiter || b == b'\n' || b == b'\r';
+        }
+        i += 1;
     }
-    Ok(type_columns(raw))
+    open
+}
+
+fn parse_csv(text: &str, delimiter: u8, quoting: bool) -> Result<Vec<Vec<String>>, String> {
+    csv_reader(text, delimiter, quoting)
+        .records()
+        .map(|record| {
+            let record = record.map_err(|_| "A row of this file couldn’t be read.".to_string())?;
+            Ok(record.iter().map(str::to_string).collect())
+        })
+        .collect()
+}
+
+/// A quoted TSV field: its text and where it ends, if its closing quote
+/// is followed by a tab, a line end or the end of the file.
+fn quoted_tsv_field(text: &str, start: usize) -> Option<(String, usize)> {
+    let bytes = text.as_bytes();
+    let (mut value, mut from) = (String::new(), start + 1);
+    loop {
+        let quote = from + text[from..].find('"')?;
+        value.push_str(&text[from..quote]);
+        if bytes.get(quote + 1) == Some(&b'"') {
+            value.push('"');
+            from = quote + 2;
+            continue;
+        }
+        let end = quote + 1;
+        return matches!(bytes.get(end), None | Some(b'\t' | b'\n' | b'\r'))
+            .then_some((value, end));
+    }
+}
+
+fn tsv_field(text: &str, start: usize) -> (String, usize) {
+    if text.as_bytes()[start] == b'"'
+        && let Some(quoted) = quoted_tsv_field(text, start)
+    {
+        return quoted;
+    }
+    let end = text[start..]
+        .find(['\t', '\n', '\r'])
+        .map_or(text.len(), |at| start + at);
+    (text[start..end].to_string(), end)
+}
+
+fn parse_tsv(text: &str) -> Vec<Vec<String>> {
+    let bytes = text.as_bytes();
+    let (mut rows, mut row, mut i) = (Vec::new(), Vec::new(), 0);
+    while i < bytes.len() {
+        let (field, end) = tsv_field(text, i);
+        row.push(field);
+        i = end;
+        if bytes.get(i) == Some(&b'\t') {
+            i += 1;
+            if i == bytes.len() {
+                row.push(String::new());
+            }
+            continue;
+        }
+        if bytes.get(i) == Some(&b'\r') && bytes.get(i + 1) == Some(&b'\n') {
+            i += 1;
+        }
+        i += 1;
+        if row.len() > 1 || !row[0].is_empty() {
+            rows.push(std::mem::take(&mut row));
+        }
+        row.clear();
+    }
+    rows
+}
+
+fn read_delimited(input: &[u8], delimiter: Option<u8>) -> Result<(Rows, Vec<String>), String> {
+    let (decoded, guess) = text_in::decode(input, None)?;
+    let mut notes = Vec::from_iter(guess);
+    let (named, text) = split_separator_line(&decoded);
+    let delimiter = named.or(delimiter).unwrap_or_else(|| sniff_delimiter(text));
+    let raw = if delimiter == b'\t' {
+        parse_tsv(text)
+    } else if ends_inside_quote(text, delimiter) {
+        notes.push(
+            "A quotation mark in this file was never closed, so quotation marks were read as \
+             ordinary characters."
+                .into(),
+        );
+        parse_csv(text, delimiter, false)?
+    } else {
+        parse_csv(text, delimiter, true)?
+    };
+    Ok((type_columns(raw), notes))
 }
 
 fn read_spreadsheet(input: &[u8]) -> Result<Workbook, String> {
@@ -422,8 +555,13 @@ fn flatten(prefix: &str, obj: &Map<String, Value>, out: &mut Vec<(String, Value)
     }
 }
 
-fn read_json(input: &[u8]) -> Result<Rows, String> {
-    let value: Value = serde_json::from_slice(input).map_err(|e| format!("Invalid JSON: {e}"))?;
+fn read_json(input: &[u8]) -> Result<(Rows, Vec<String>), String> {
+    let (text, guess) = text_in::decode(input, None)?;
+    let value: Value = serde_json::from_str(&text).map_err(|e| format!("Invalid JSON: {e}"))?;
+    Ok((json_rows(value), Vec::from_iter(guess)))
+}
+
+fn json_rows(value: Value) -> Rows {
     let items: Vec<Value> = match value {
         Value::Array(a) => a,
         Value::Object(ref o) => {
@@ -438,7 +576,7 @@ fn read_json(input: &[u8]) -> Result<Rows, String> {
         other => vec![other],
     };
     if items.iter().all(Value::is_array) {
-        return Ok(items
+        return items
             .iter()
             .map(|r| {
                 r.as_array()
@@ -447,7 +585,7 @@ fn read_json(input: &[u8]) -> Result<Rows, String> {
                     .map(json_cell)
                     .collect()
             })
-            .collect());
+            .collect();
     }
     let mut header: Vec<String> = Vec::new();
     let mut records = Vec::new();
@@ -477,7 +615,7 @@ fn read_json(input: &[u8]) -> Result<Rows, String> {
                 .collect(),
         );
     }
-    Ok(rows)
+    rows
 }
 
 // ── Writers ─────────────────────────────────────────────

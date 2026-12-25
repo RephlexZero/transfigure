@@ -331,3 +331,148 @@ fn csv_to_tsv_keeps_every_digit_of_every_value() {
     let out = convert(csv.as_bytes(), "csv", "tsv").unwrap();
     assert_eq!(text(&out.files[0]), "a\tb\n1.10\t007\n2.50\t1e3\n");
 }
+
+// ── Delimited text and JSON as files really come ────────
+
+fn utf16(text: &str, big_endian: bool) -> Vec<u8> {
+    std::iter::once(0xfeff)
+        .chain(text.encode_utf16())
+        .flat_map(|u| {
+            if big_endian {
+                u.to_be_bytes()
+            } else {
+                u.to_le_bytes()
+            }
+        })
+        .collect()
+}
+
+#[test]
+fn utf16_csv_and_tsv_are_read_as_text() {
+    for big in [false, true] {
+        let csv = utf16("Name,Größe\nJosé,1\n日本,2\n", big);
+        let out = convert(&csv, "csv", "json").unwrap();
+        assert_eq!(
+            json(&out),
+            serde_json::json!([{"Name": "José", "Größe": 1}, {"Name": "日本", "Größe": 2}])
+        );
+        assert!(out.notes.is_empty());
+        let tsv = utf16("Name\tGröße\nJosé\t1\n", big);
+        let out = convert(&tsv, "tsv", "json").unwrap();
+        assert_eq!(
+            json(&out),
+            serde_json::json!([{"Name": "José", "Größe": 1}])
+        );
+    }
+}
+
+#[test]
+fn windows_text_csv_keeps_its_letters_and_says_it_was_a_guess() {
+    let out = convert(
+        b"Name;Preis\nM\xfcller;5 \x80\nK\xf6ln;3 \x80\n",
+        "csv",
+        "json",
+    )
+    .unwrap();
+    assert_eq!(
+        json(&out),
+        serde_json::json!([{"Name": "Müller", "Preis": "5 €"}, {"Name": "Köln", "Preis": "3 €"}])
+    );
+    assert_eq!(out.notes.len(), 1);
+    assert!(out.notes[0].contains("Windows"), "{:?}", out.notes);
+}
+
+#[test]
+fn json_with_a_byte_order_mark_or_in_utf16_converts_to_tables() {
+    let with_mark = [b"\xef\xbb\xbf".as_slice(), br#"[{"a":1}]"#].concat();
+    let from_utf16 = utf16(r#"[{"a":1}]"#, false);
+    for input in [with_mark, from_utf16] {
+        for to in ["csv", "xlsx"] {
+            convert(&input, "json", to).unwrap_or_else(|e| panic!("{to}: {e}"));
+        }
+        assert_eq!(
+            text(&convert(&input, "json", "csv").unwrap().files[0]),
+            "a\n1\n"
+        );
+    }
+}
+
+#[test]
+fn json_in_an_unmarked_old_encoding_says_it_was_a_guess() {
+    let out = convert(b"[{\"n\":\"Caf\xe9\"}]", "json", "csv").unwrap();
+    assert_eq!(text(&out.files[0]), "n\nCafé\n");
+    assert!(out.notes[0].contains("Windows"));
+}
+
+#[test]
+fn a_sep_line_names_the_delimiter_and_is_not_data() {
+    for (input, expected) in [
+        ("sep=;\na;b\n1;2\n", "a\tb\n1\t2\n"),
+        ("sep=|\r\nx|y\r\n3|4\r\n", "x\ty\n3\t4\n"),
+        ("SEP=,\na,b\n1,2\n", "a\tb\n1\t2\n"),
+    ] {
+        let out = convert(input.as_bytes(), "csv", "tsv").unwrap();
+        assert_eq!(text(&out.files[0]), expected, "{input:?}");
+    }
+}
+
+#[test]
+fn the_delimiter_is_the_one_most_records_agree_on() {
+    let titled = "My Report\nid;name\n1;x\n2;y\n";
+    let out = convert(titled.as_bytes(), "csv", "tsv").unwrap();
+    assert_eq!(text(&out.files[0]), "My Report\nid\tname\n1\tx\n2\ty\n");
+    let commas_in_the_title = "Report, 2024, draft\nid;name\n1;x\n2;y\n";
+    let out = convert(commas_in_the_title.as_bytes(), "csv", "tsv").unwrap();
+    assert_eq!(
+        text(&out.files[0]),
+        "Report, 2024, draft\nid\tname\n1\tx\n2\ty\n"
+    );
+}
+
+#[test]
+fn a_stray_quote_does_not_swallow_the_rest_of_a_csv() {
+    let csv = "a,b\nHe said \"hi\",2\n\"unclosed,3\nx,4\ny,5\n";
+    let out = convert(csv.as_bytes(), "csv", "json").unwrap();
+    assert_eq!(
+        json(&out),
+        serde_json::json!([
+            {"a": "He said \"hi\"", "b": 2},
+            {"a": "\"unclosed", "b": 3},
+            {"a": "x", "b": 4},
+            {"a": "y", "b": 5},
+        ])
+    );
+    assert_eq!(
+        out.notes,
+        [
+            "A quotation mark in this file was never closed, so quotation marks were read as ordinary characters."
+        ]
+    );
+}
+
+#[test]
+fn a_well_quoted_csv_gives_no_quote_note() {
+    let csv = "a,b\n\"x, y\",\"line\nbreak\"\n\"say \"\"hi\"\"\",2\n";
+    let out = convert(csv.as_bytes(), "csv", "json").unwrap();
+    assert!(out.notes.is_empty());
+    assert_eq!(json(&out)[0]["b"], "line\nbreak");
+    assert_eq!(json(&out)[1]["a"], "say \"hi\"");
+}
+
+#[test]
+fn in_a_tsv_a_quote_opens_a_field_only_if_it_closes_properly() {
+    let inch = "a\tb\n\"5 inch\t3\nx\t4\ny\t5\n";
+    let out = convert(inch.as_bytes(), "tsv", "json").unwrap();
+    assert_eq!(
+        json(&out),
+        serde_json::json!([
+            {"a": "\"5 inch", "b": 3},
+            {"a": "x", "b": 4},
+            {"a": "y", "b": 5},
+        ])
+    );
+    let proper = "a\tb\n\"one\ttwo\"\t1\n\"say \"\"hi\"\"\"\t2\n";
+    let out = convert(proper.as_bytes(), "tsv", "json").unwrap();
+    assert_eq!(json(&out)[0]["a"], "one\ttwo");
+    assert_eq!(json(&out)[1]["a"], "say \"hi\"");
+}
