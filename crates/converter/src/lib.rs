@@ -121,7 +121,7 @@ pub fn convert_file(input: &[u8], config_json: &str) -> Result<Output, String> {
             image_conv::convert_image(input, from, to, &config)
         }
         (Some(Kind::Audio), Some(Kind::Audio)) if AUDIO_OUT.contains(&to) => {
-            audio::convert(input, from, to, config.quality).map(Output::from)
+            audio::convert(input, from, to, config.quality)
         }
         (Some(Kind::Document), Some(Kind::Document)) if DOC_OUT.contains(&to) => {
             doc::convert(input, from, to)

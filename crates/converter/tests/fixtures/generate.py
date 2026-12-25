@@ -353,6 +353,40 @@ HTML = f"""<!DOCTYPE html>
 """
 
 
+def audio_path(name):
+    return os.path.join(HERE, "audio", name)
+
+
+def tones(layout, count, seconds=0.5):
+    """A different tone in each channel: 300 Hz, 500 Hz, 700 Hz and so on."""
+    parts = "|".join(f"0.25*sin(2*PI*{300 + 200 * i}*t)" for i in range(count))
+    return ["-f", "lavfi", "-i",
+            f"aevalsrc={parts}:c={layout}:s=48000:d={seconds}"]  # fmt: skip
+
+
+def audio_edge():
+    os.makedirs(audio_path(""), exist_ok=True)
+    cover = audio_path("_cover.jpg")
+    patches().save(cover)
+    six, four, two = tones("5.1", 6), tones("quad", 4), tones("stereo", 2)
+    tags = ["-metadata", "title=Song", "-metadata", "artist=Singer"]
+    for name, options in {
+        "surround.ogg": [*six, "-c:a", "libvorbis", "-q:a", "6"],
+        "surround.m4a": [*six, "-c:a", "aac", "-b:a", "192k"],
+        "surround.flac": [*six, "-sample_fmt", "s16"],
+        "quad.flac": [*four, "-sample_fmt", "s16"],
+        "alac24.m4a": [*two, "-c:a", "alac", "-sample_fmt", "s32p"],
+        "float.wav": [*two, "-c:a", "pcm_f32le"],
+        "adpcm.wav": [*two, "-c:a", "adpcm_ms"],
+        "opus.ogg": [*two, "-c:a", "libopus"],
+        "gapless.mp3": [*two, "-c:a", "libmp3lame", "-b:a", "128k"],
+        "tagged.mp3": [*two, "-i", cover, "-map", "0", "-map", "1",
+                       "-c:v", "copy", *tags],
+    }.items():  # fmt: skip
+        run("ffmpeg", "-y", *options, audio_path(name))
+    os.remove(cover)
+
+
 def documents():
     write("doc.md", MARKDOWN)
     write("doc.html", HTML)
@@ -1097,6 +1131,8 @@ if __name__ == "__main__":
         docs()
     elif sys.argv[1:] == ["images-edge"]:
         images_edge()
+    elif sys.argv[1:] == ["audio-edge"]:
+        audio_edge()
     else:
         images()
         audio()
@@ -1105,4 +1141,5 @@ if __name__ == "__main__":
         data_edge()
         docs()
         images_edge()
+        audio_edge()
     print("fixtures written to", HERE)

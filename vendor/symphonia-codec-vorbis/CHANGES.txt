@@ -1,0 +1,7 @@
+symphonia-codec-vorbis 0.5.5 by Philip Deljanov and the Symphonia authors,
+under the Mozilla Public License 2.0 (see LICENSE), with two changes:
+
+- src/lib.rs: channel couplings are undone from last to first, as section
+  4.3.5 of the Vorbis I specification requires.
+- src/residue.rs: the classifications of each channel are stored a whole
+  number of codewords apart, so one channel no longer overwrites the next.

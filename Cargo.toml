@@ -12,6 +12,11 @@ edition = "2024"
 license = "AGPL-3.0-only"
 license-file = "LICENSE"
 
+# Vorbis with more than two channels decodes to the wrong channels without two
+# small fixes (see vendor/symphonia-codec-vorbis/CHANGES.txt).
+[patch.crates-io]
+symphonia-codec-vorbis = { path = "vendor/symphonia-codec-vorbis" }
+
 [profile.release]
 opt-level = "z"
 lto = true

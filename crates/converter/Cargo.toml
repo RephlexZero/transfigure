@@ -18,8 +18,7 @@ tar = "0.4"
 flate2 = "1"
 lzma-rs = { version = "0.3", features = ["raw_decoder"] }
 sevenz-rust2 = { version = "0.27", default-features = false, features = ["compress"] }
-symphonia = { version = "0.5", default-features = false, features = ["mp3", "flac", "vorbis", "ogg", "wav", "pcm", "aac", "alac", "isomp4", "aiff", "caf"] }
-hound = "3"
+symphonia = { version = "0.5", default-features = false, features = ["mp3", "flac", "vorbis", "ogg", "wav", "pcm", "aac", "alac", "isomp4", "aiff", "caf", "adpcm", "mp2"] }
 lopdf = { version = "0.42", default-features = false }
 # HEIC/HEIF decoding (pure Rust; AGPL-3.0-only, same licence as this project).
 heic = { version = "0.2.1", default-features = false, features = ["backend-rust"] }
@@ -30,9 +29,10 @@ moxcms = "0.8.1"
 zune-core = "0.5"
 zune-jpeg = "0.5.12"
 tiff = "0.11.3"
-# MP3 and FLAC encoding (pure Rust).
-rusty_mp3 = "0.8"
-flacenc = { version = "0.5", default-features = false }
+# MP3 encoding (pure Rust). Pinned: this version was read before it was used.
+rusty_mp3 = "=1.8.0"
+# FLAC files carry a checksum of their sound.
+md5 = { package = "md-5", version = "0.10" }
 # Spreadsheets: read XLSX/XLS/ODS, write XLSX.
 calamine = { version = "0.40", default-features = false }
 # "wasm" reads the clock through JS; without it every XLSX write panics in
@@ -50,3 +50,6 @@ encoding_rs = "0.8.44"
 # DDS textures (the image crate dropped its DDS decoder).
 ddsfile = "0.6"
 bcdec_rs = "0.2"
+
+[dev-dependencies]
+hound = "3"
