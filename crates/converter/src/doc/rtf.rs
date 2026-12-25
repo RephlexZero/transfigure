@@ -1271,7 +1271,12 @@ fn paragraph_item(p: RawParagraph, body_size: u16) -> Item {
         })
         .sum::<usize>()
         < 200;
-    let ratio = f32::from(p.smallest_size) / f32::from(body_size);
+    // A paragraph with no text, such as a picture on its own, is no heading.
+    let ratio = if p.smallest_size == u16::MAX {
+        1.0
+    } else {
+        f32::from(p.smallest_size) / f32::from(body_size)
+    };
     let level = match ratio {
         r if short && r >= 1.7 => Some(1),
         r if short && r >= 1.35 => Some(2),

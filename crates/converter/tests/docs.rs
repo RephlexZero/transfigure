@@ -2291,3 +2291,43 @@ fn epub_with_copy_protection_is_refused_and_one_with_scrambled_fonts_is_not() {
         .is_ok()
     );
 }
+
+// ── Damaged files ───────────────────────────────────────
+
+#[test]
+fn damaged_documents_of_every_kind_are_refused_or_read_and_never_panic() {
+    let sources = [
+        ("docx", "word.docx"),
+        ("docx", "pictures.docx"),
+        ("odt", "lo.odt"),
+        ("epub", "book.epub"),
+        ("rtf", "lo.rtf"),
+        ("html", "features.html"),
+        ("md", "corpus/report.md"),
+    ];
+    for (from, name) in sources {
+        let data = fixture(name);
+        let step = (data.len() / 60).max(1);
+        for end in (0..data.len()).step_by(step) {
+            let _ = convert_file(&data[..end], from, "html");
+        }
+        let mut state = 0x9e37_79b9u32;
+        for round in 0..40 {
+            let mut broken = data.clone();
+            for _ in 0..1 + round % 4 {
+                state = state.wrapping_mul(1664525).wrapping_add(1013904223);
+                let at = state as usize % broken.len();
+                broken[at] ^= 1 << (state >> 29);
+            }
+            for to in ["docx", "md"] {
+                let _ = convert_file(&broken, from, to);
+            }
+        }
+    }
+}
+
+#[test]
+fn doc_4_an_rtf_picture_on_its_own_is_a_paragraph_and_not_a_heading() {
+    let txt = txt_of(&fixture("lo.rtf"), "rtf");
+    assert!(txt.contains("Image below:\n\n[picture]\n\nLists"), "{txt}");
+}

@@ -297,3 +297,69 @@ impl Doc {
         parse().ok_or(Fault::Damaged)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cell(across: u32, down: u32) -> Cell {
+        Cell {
+            across,
+            down,
+            ..Cell::default()
+        }
+    }
+
+    #[test]
+    fn a_document_travels_between_engines_whole() {
+        let doc = Doc {
+            blocks: vec![Block::List(List {
+                marks: Marks::LowerRoman,
+                start: 3,
+                items: vec![vec![Block::Rule], vec![Block::PageBreak]],
+                checks: vec![Some(true), None],
+            })],
+            notes: vec![vec![Block::Rule]],
+            pictures: vec![Picture {
+                id: "png".into(),
+                bytes: vec![1, 2, 3, 255],
+                alt: "alt".into(),
+                size: Some([10.0, 5.5]),
+            }],
+            page: Some(PageBox {
+                width: 100.0,
+                height: 200.0,
+                margins: [1.0, 2.0, 3.0, 4.0],
+            }),
+            title: Some("Title".into()),
+            language: Some("en-GB".into()),
+        };
+        assert_eq!(Doc::read(&doc.write().unwrap()).unwrap(), doc);
+        assert!(Doc::read(b"not a document").is_err());
+    }
+
+    #[test]
+    fn merged_cells_sit_where_they_start_and_leave_empty_places_under_them() {
+        let table = Table {
+            rows: vec![
+                vec![cell(2, 1), cell(1, 2)],
+                vec![cell(1, 1), cell(1, 1)],
+                vec![cell(3, 1)],
+            ],
+            ..Table::default()
+        };
+        let places: Vec<Vec<bool>> = table
+            .grid()
+            .iter()
+            .map(|row| row.iter().map(Option::is_some).collect())
+            .collect();
+        assert_eq!(
+            places,
+            [
+                [true, false, true],
+                [true, true, false],
+                [true, false, false]
+            ]
+        );
+    }
+}

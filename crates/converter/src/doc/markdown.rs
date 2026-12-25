@@ -1055,9 +1055,27 @@ fn list_marker_width(list: &List, i: usize) -> usize {
     }
 }
 
-fn is_marked(inline: Option<&Inline>) -> bool {
-    matches!(inline, Some(Inline::Text { style, .. })
-        if style.bold || style.italic || style.strike || style.shift != Shift::None || style.code)
+/// Whether the inline next to some text carries marks that touch it: a
+/// space between them keeps the marks apart.
+fn marked_against(inline: Option<&Inline>, before: bool) -> bool {
+    match inline {
+        Some(Inline::Text { text, style, .. })
+            if style.bold
+                || style.italic
+                || style.strike
+                || style.shift != Shift::None
+                || style.code =>
+        {
+            let edge = if before {
+                text.chars().next_back()
+            } else {
+                text.chars().next()
+            };
+            edge.is_some_and(|c| !c.is_whitespace())
+        }
+        Some(Inline::Maths(_)) => before,
+        _ => false,
+    }
 }
 
 /// Emphasis around some text. The marks `*` and `~~` only mean emphasis
@@ -1070,9 +1088,6 @@ fn wrap_flags(
     inlines: &[Inline],
     at: usize,
 ) -> String {
-    let neighbours_marked = (at > 0 && is_marked(inlines.get(at - 1)))
-        || is_marked(inlines.get(at + 1))
-        || matches!(inlines.get(at.wrapping_sub(1)), Some(Inline::Maths(_)));
     let lead = body.len() - body.trim_start().len();
     let trail = body.len() - body.trim_end().len();
     let core = body.trim();
@@ -1081,6 +1096,9 @@ fn wrap_flags(
             .chars()
             .next_back()
             .is_some_and(|c| c.is_alphanumeric());
+    let previous = at.checked_sub(1).and_then(|p| inlines.get(p));
+    let neighbours_marked = (lead == 0 && marked_against(previous, true))
+        || (trail == 0 && marked_against(inlines.get(at + 1), false));
     let marks_ok = may_use_marks && hugs && !neighbours_marked && !core.contains("&#");
     let mut inner = core.to_string();
     if inner.is_empty() {

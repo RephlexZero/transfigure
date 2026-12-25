@@ -79,7 +79,7 @@ pub fn write(doc: &Doc, report: &mut Report) -> String {
         s.push_str("Notes\n-----\n\n");
         let items: Vec<String> = doc.notes.iter().map(|n| w.blocks(n)).collect();
         for (i, item) in items.iter().enumerate() {
-            s.push_str(&item_text(&format!("{}. ", i + 1), item));
+            s.push_str(&item_text(&format!("{}. ", i + 1), "", item));
         }
     }
     let trimmed = s.trim_end().len();
@@ -98,14 +98,15 @@ pub fn write(doc: &Doc, report: &mut Report) -> String {
     s
 }
 
-/// A list item's text, with its marker on the first line and the rest
-/// lined up under the words.
-fn item_text(marker: &str, body: &str) -> String {
+/// A list item's text, with its marker (and a check box) on the first line
+/// and the rest lined up under the marker.
+fn item_text(marker: &str, check: &str, body: &str) -> String {
     let pad = " ".repeat(marker.chars().count());
     let mut s = String::new();
     for (j, line) in body.trim_end().lines().enumerate() {
         if j == 0 {
             s.push_str(marker);
+            s.push_str(check);
         } else if !line.is_empty() {
             s.push_str(&pad);
         }
@@ -113,7 +114,8 @@ fn item_text(marker: &str, body: &str) -> String {
         s.push('\n');
     }
     if body.trim().is_empty() {
-        s.push_str(marker.trim_end());
+        s.push_str(marker);
+        s.push_str(check.trim_end());
         s.push('\n');
     }
     s
@@ -228,14 +230,22 @@ impl Writer<'_> {
     fn list(&mut self, list: &List) -> String {
         let mut s = String::new();
         for (i, item) in list.items.iter().enumerate() {
-            let mut marker = marker(list.marks, list.start as usize + i);
-            match list.checks.get(i).copied().flatten() {
-                Some(true) => marker.push_str("[x] "),
-                Some(false) => marker.push_str("[ ] "),
-                None => {}
+            let marker = marker(list.marks, list.start as usize + i);
+            let check = match list.checks.get(i).copied().flatten() {
+                Some(true) => "[x] ",
+                Some(false) => "[ ] ",
+                None => "",
+            };
+            // A list inside an item follows its words without a gap.
+            let mut body = String::new();
+            for (k, child) in item.iter().enumerate() {
+                body.push_str(self.blocks(std::slice::from_ref(child)).trim_end());
+                if let Some(next) = item.get(k + 1) {
+                    let tight = matches!(next, Block::List(_)) && matches!(child, Block::Para(_));
+                    body.push_str(if tight { "\n" } else { "\n\n" });
+                }
             }
-            let body = self.blocks(item);
-            s.push_str(&item_text(&marker, &body));
+            s.push_str(&item_text(&marker, check, &body));
         }
         s
     }

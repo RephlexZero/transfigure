@@ -867,7 +867,14 @@ fn table(tbl: &Element, ctx: &Ctx, depth: usize) -> Option<Table> {
         if row.is_empty() {
             continue;
         }
-        for _ in 0..repeats(tr, "table:number-rows-repeated") {
+        // Rows repeated to fill a sheet are empty, and one says it.
+        let empty = row.iter().all(|c| c.blocks.is_empty());
+        let again = if empty {
+            1
+        } else {
+            repeats(tr, "table:number-rows-repeated")
+        };
+        for _ in 0..again {
             rows.push(row.clone());
             if header && header_rows == rows.len() - 1 {
                 header_rows += 1;
