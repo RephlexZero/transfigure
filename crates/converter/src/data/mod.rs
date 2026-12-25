@@ -23,12 +23,12 @@ pub fn run(inputs: Vec<Input>, hop: &Hop, _job: &Job, out: &mut dyn Sink) -> Res
             guess.into_iter().chain(lost).collect::<Vec<_>>(),
         ));
     }
-    table::cells::convert(&data, &input.name, from, to, out)
+    table::convert(&data, &input.name, from, to, out)
 }
 
 fn read(text: &str, from: &str) -> Result<Value, Fault> {
     match from {
-        "json" => serde_json::from_str(text).map_err(|e| format!("Invalid JSON: {e}").into()),
+        "json" => table::parse_json(text),
         "yaml" => read_yaml(text),
         "toml" => {
             let v: toml::Value = toml::from_str(text).map_err(|e| format!("Invalid TOML: {e}"))?;
@@ -249,7 +249,7 @@ fn to_toml(v: &Value, inexact: &mut bool) -> Option<toml::Value> {
             let token = n.to_string();
             if let Ok(i) = token.parse::<i64>() {
                 toml::Value::Integer(i)
-            } else if let Some(f) = table::cells::exact_float(&token) {
+            } else if let Some(f) = table::exact_float(&token) {
                 toml::Value::Float(f)
             } else {
                 *inexact = true;

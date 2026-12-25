@@ -1131,9 +1131,127 @@ def docs():
         shutil.rmtree(tmp)
 
 
+def soffice_to(source, fmt, target):
+    """LibreOffice's copy of a file, saved as `target`."""
+    tmp = tempfile.mkdtemp()
+    try:
+        run("soffice", "--headless", "--convert-to", fmt, "--outdir", tmp, source)
+        stem = os.path.splitext(os.path.basename(source))[0]
+        ext = os.path.splitext(target)[1]
+        shutil.copy(os.path.join(tmp, stem + ext), target)
+    finally:
+        shutil.rmtree(tmp)
+
+
+def data_workbooks():
+    """Workbooks that keep dates, formats, merges and formulas, in the three
+    spreadsheet formats. The XLSX is saved by LibreOffice so that its formulas
+    carry results; the XLS and ODS are LibreOffice's copies of it."""
+    import datetime
+
+    from openpyxl.workbook.workbook import Workbook
+
+    scratch = tempfile.mkdtemp()
+    try:
+        wb = Workbook()
+        ws = wb.active
+        ws.title = "Types"
+        ws.append(["kind", "value"])
+        rows = [
+            ("date", datetime.date(2024, 2, 29), "yyyy-mm-dd"),
+            ("datetime", datetime.datetime(2024, 3, 1, 12, 30), "yyyy-mm-dd hh:mm:ss"),
+            (
+                "millis",
+                datetime.datetime.fromisoformat("2024-03-01T01:02:03.456000"),
+                "yyyy-mm-dd hh:mm:ss.000",
+            ),
+            ("time", datetime.time(8, 15, 30), "hh:mm:ss"),
+            (
+                "duration",
+                datetime.timedelta(hours=36, minutes=5, seconds=7),
+                "[h]:mm:ss",
+            ),
+            ("a whole day", datetime.timedelta(hours=24), "[h]:mm:ss"),
+            ("percent", 0.125, "0.0%"),
+            ("padded", 420, "00000"),
+            ("money", 1234.5, "#,##0.00"),
+            ("science", 12345.678, "0.00E+00"),
+            ("long id", 123456789012345678, "General"),
+            ("yes", True, "General"),
+            ("code", "007", "General"),
+        ]
+        for kind, value, code in rows:
+            ws.append([kind, value])
+            ws.cell(ws.max_row, 2).number_format = code
+        ws.column_dimensions["A"].width = 24
+        calc = wb.create_sheet("Calc")
+        calc.append(["qty", "price", "total"])
+        calc.append([2, 3.5, "=A2*B2"])
+        calc.append([4, 5.25, "=A3*B3"])
+        calc.append(["merged across two", None, None])
+        calc.merge_cells("A4:B4")
+        for r in (2, 3):
+            calc.cell(r, 3).number_format = "0.00"
+        calc.column_dimensions["A"].width = 30
+        wb.create_sheet("Hidden").append(["SECRET"])
+        wb["Hidden"].sheet_state = "hidden"
+        source = os.path.join(scratch, "typed.xlsx")
+        wb.save(source)
+        soffice_to(source, "xlsx:Calc MS Excel 2007 XML", edge("typed.xlsx"))
+        # Converting a copy keeps LibreOffice from reading its own output name.
+        saved = os.path.join(scratch, "saved", "typed.xlsx")
+        os.makedirs(os.path.dirname(saved))
+        shutil.copy(edge("typed.xlsx"), saved)
+        soffice_to(saved, "xls:MS Excel 97", edge("typed.xls"))
+        soffice_to(saved, "ods", edge("typed.ods"))
+
+        wb = Workbook()
+        wb.epoch = openpyxl.utils.datetime.CALENDAR_MAC_1904
+        ws = wb.active
+        ws.append(["kind", "value"])
+        ws.append(["date", datetime.date(2024, 2, 29)])
+        ws.append(["datetime", datetime.datetime(2024, 3, 1, 12, 30, 15)])
+        ws.append(["time", datetime.time(8, 15, 30)])
+        ws.append(["duration", datetime.timedelta(hours=36, minutes=5, seconds=7)])
+        for r, code in (
+            (2, "yyyy-mm-dd"),
+            (3, "yyyy-mm-dd hh:mm:ss"),
+            (4, "hh:mm:ss"),
+            (5, "[h]:mm:ss"),
+        ):
+            ws.cell(r, 2).number_format = code
+        wb.save(edge("typed1904.xlsx"))
+        soffice_to(edge("typed1904.xlsx"), "xls:MS Excel 97", edge("typed1904.xls"))
+
+        # Identifiers longer than a double holds, stored as numbers and as text.
+        wb = Workbook()
+        ws = wb.active
+        ws.append(["user", "tweet_id", "as text"])
+        ws.append(["ann", 1234567890123456789, "1234567890123456789"])
+        ws.append(["bob", 123456789012345678, "123456789012345678"])
+        wb.save(edge("ids.xlsx"))
+
+        # Dressed up: what the converter does not carry over.
+        from openpyxl.styles import Border, Font, PatternFill, Side
+
+        wb = Workbook()
+        ws = wb.active
+        ws.append(["head", "figure"])
+        ws.append(["x", 1.5])
+        ws["A1"].font = Font(bold=True, color="FF0000")
+        ws["A1"].fill = PatternFill("solid", fgColor="FFFF00")
+        ws["B2"].border = Border(left=Side(style="thin"))
+        wb.save(edge("styled.xlsx"))
+    finally:
+        shutil.rmtree(scratch)
+
+
+
 if __name__ == "__main__":
     if sys.argv[1:] == ["data-edge"]:
         data_edge()
+    elif sys.argv[1:] == ["data-workbooks"]:
+        data_workbooks()
     elif sys.argv[1:] == ["docs"]:
         docs()
     elif sys.argv[1:] == ["images-edge"]:
@@ -1146,6 +1264,7 @@ if __name__ == "__main__":
         documents()
         data()
         data_edge()
+        data_workbooks()
         docs()
         images_edge()
         audio_edge()

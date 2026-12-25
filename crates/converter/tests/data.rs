@@ -846,40 +846,280 @@ fn a_formula_with_a_saved_result_gives_the_result() {
     assert!(out.notes.is_empty(), "{:?}", out.notes);
 }
 
-const FLATTENED: [&str; 2] = [
-    "Formulas became their results.",
-    "Not kept: number formats, merged cells.",
-];
+// ── What a spreadsheet keeps when it becomes one ────────
+
+fn open_xlsx(data: &[u8]) -> calamine::Xlsx<Cursor<Vec<u8>>> {
+    calamine::open_workbook_from_rs(Cursor::new(data.to_vec())).expect("an XLSX workbook")
+}
+
+/// A cell's position from its name: `B2` is row 1, column 1.
+fn at(name: &str) -> (u32, u32) {
+    let letters = name.trim_end_matches(|c: char| c.is_ascii_digit());
+    let column = letters
+        .bytes()
+        .fold(0, |n, b| n * 26 + u32::from(b - b'A' + 1));
+    (
+        name[letters.len()..].parse::<u32>().unwrap() - 1,
+        column - 1,
+    )
+}
+
+fn code_at(book: &mut calamine::Xlsx<Cursor<Vec<u8>>>, sheet: &str, cell: &str) -> String {
+    let styles = book.worksheet_style(sheet).expect("styles");
+    let format = styles.get(at(cell)).and_then(|s| s.number_format.clone());
+    // LibreOffice writes `yyyy\-mm\-dd`; both mean the same.
+    format.map_or("General".into(), |f| f.format_code.replace('\\', ""))
+}
+
+fn value_at(book: &mut calamine::Xlsx<Cursor<Vec<u8>>>, sheet: &str, cell: &str) -> Data {
+    let range = book.worksheet_range(sheet).expect("a sheet");
+    range.get_value(at(cell)).cloned().unwrap_or(Data::Empty)
+}
+
+fn serial(data: &Data) -> (f64, bool) {
+    match data {
+        Data::DateTime(d) => (d.as_f64(), d.is_duration()),
+        other => panic!("not a date or time: {other:?}"),
+    }
+}
+
+fn near(got: f64, expected: f64) {
+    assert!((got - expected).abs() < 1e-9, "{got} is not {expected}");
+}
+
+const SPREADSHEETS: [&str; 3] = ["typed.xlsx", "typed.xls", "typed.ods"];
 
 #[test]
-fn a_spreadsheet_that_loses_formulas_or_formatting_in_xlsx_says_so_once() {
-    for name in ["formulas-saved.xlsx", "merged.xlsx", "dates.xlsx"] {
+fn data_15_dates_survive_xls_to_xlsx() {
+    for name in SPREADSHEETS {
         let out = convert_fixture(name, "xlsx");
-        for said in FLATTENED {
-            assert_eq!(
-                out.notes.iter().filter(|n| *n == said).count(),
-                1,
-                "{name}: {:?}",
-                out.notes
-            );
+        let mut book = open_xlsx(&out.files[0].data);
+        let expected = [
+            ("B2", 45351.0, false),
+            ("B3", 45352.0 + 12.5 / 24.0, false),
+            ("B4", 45352.0 + 3723.456 / 86400.0, false),
+            ("B5", (8.0 * 3600.0 + 15.0 * 60.0 + 30.0) / 86400.0, false),
+            ("B6", (36.0 * 3600.0 + 5.0 * 60.0 + 7.0) / 86400.0, true),
+            ("B7", 1.0, true),
+        ];
+        for (cell, days, duration) in expected {
+            let (got, is_duration) = serial(&value_at(&mut book, "Types", cell));
+            near(got, days);
+            assert_eq!(is_duration, duration, "{name} {cell}");
         }
     }
 }
 
 #[test]
-fn no_flattening_note_when_nothing_was_flattened() {
-    for (name, to) in [
-        ("order.xlsx", "xlsx"),
-        ("formulas-saved.xlsx", "csv"),
-        ("merged.xlsx", "csv"),
-        ("dates.xlsx", "json"),
-    ] {
-        let out = convert_fixture(name, to);
-        assert!(
-            !out.notes.iter().any(|n| FLATTENED.contains(&n.as_str())),
-            "{name} to {to}"
+fn data_15_dates_in_1904_workbooks_come_out_as_the_same_days() {
+    for name in ["typed1904.xlsx", "typed1904.xls"] {
+        let out = convert_fixture(name, "xlsx");
+        let mut book = open_xlsx(&out.files[0].data);
+        near(serial(&value_at(&mut book, "Sheet", "B2")).0, 45351.0);
+        near(
+            serial(&value_at(&mut book, "Sheet", "B3")).0,
+            45352.0 + 12.5 / 24.0 + 15.0 / 86400.0,
+        );
+        near(
+            serial(&value_at(&mut book, "Sheet", "B4")).0,
+            8.25833333333333 / 24.0,
+        );
+        assert!(serial(&value_at(&mut book, "Sheet", "B5")).1, "{name}");
+        let csv = convert_fixture(name, "csv");
+        assert_eq!(
+            text(&csv.files[0]),
+            "kind,value\ndate,2024-02-29\ndatetime,2024-03-01T12:30:15\ntime,08:15:30\nduration,36:05:07\n"
         );
     }
-    let from_csv = convert(b"a,b\n1,2\n", "csv", "xlsx").unwrap();
-    assert!(from_csv.notes.is_empty());
+}
+
+#[test]
+fn data_15_number_formats_survive() {
+    for name in SPREADSHEETS {
+        let out = convert_fixture(name, "xlsx");
+        let mut book = open_xlsx(&out.files[0].data);
+        for (cell, format) in [
+            ("B2", "yyyy-mm-dd"),
+            ("B3", "yyyy-mm-dd hh:mm:ss"),
+            ("B4", "yyyy-mm-dd hh:mm:ss.000"),
+            ("B5", "hh:mm:ss"),
+            ("B6", "[h]:mm:ss"),
+            ("B8", "0.0%"),
+            ("B9", "00000"),
+            ("B10", "#,##0.00"),
+            ("B11", "0.00E+00"),
+        ] {
+            assert_eq!(code_at(&mut book, "Types", cell), format, "{name} {cell}");
+        }
+        assert_eq!(value_at(&mut book, "Types", "B8"), Data::Float(0.125));
+        assert_eq!(value_at(&mut book, "Types", "B9"), Data::Float(420.0));
+        assert_eq!(code_at(&mut book, "Calc", "C2"), "0.00", "{name}");
+    }
+}
+
+#[test]
+fn data_15_merged_cells_and_column_widths_survive() {
+    for name in SPREADSHEETS {
+        let out = convert_fixture(name, "xlsx");
+        let mut book = open_xlsx(&out.files[0].data);
+        let merged = book.merge_cells_by_sheet_name("Calc").unwrap();
+        assert_eq!(merged.len(), 1, "{name}");
+        assert_eq!((merged[0].start, merged[0].end), ((3, 0), (3, 1)), "{name}");
+        let widths = [
+            ("xl/worksheets/sheet1.xml", 24.0),
+            ("xl/worksheets/sheet2.xml", 30.0),
+        ];
+        for (path, chars) in widths {
+            let xml = zip_text(&out.files[0].data, path);
+            let width: f64 = xml
+                .split("<col ")
+                .nth(1)
+                .and_then(|col| col.split("width=\"").nth(1))
+                .and_then(|w| w.split('"').next())
+                .and_then(|w| w.parse().ok())
+                .unwrap_or_else(|| panic!("{name} {path}: no column width in {xml}"));
+            // Excel adds a little padding to what the person asked for.
+            assert!((width - chars).abs() < 1.0, "{name} {path}: {width}");
+        }
+    }
+}
+
+fn zip_text(zip: &[u8], path: &str) -> String {
+    let mut zip = zip::ZipArchive::new(Cursor::new(zip)).expect("a zip");
+    let mut text = String::new();
+    std::io::Read::read_to_string(&mut zip.by_name(path).unwrap(), &mut text).unwrap();
+    text
+}
+
+#[test]
+fn data_15_formulas_travel_with_their_saved_results() {
+    for name in SPREADSHEETS {
+        let out = convert_fixture(name, "xlsx");
+        assert!(
+            out.notes.iter().all(|n| !n.contains("formula")),
+            "{name}: {:?}",
+            out.notes
+        );
+        let sheet = zip_text(&out.files[0].data, "xl/worksheets/sheet2.xml");
+        assert!(sheet.contains("<f>A2*B2</f><v>7</v>"), "{name}: {sheet}");
+        assert!(sheet.contains("<f>A3*B3</f><v>21</v>"), "{name}: {sheet}");
+        let mut book = open_xlsx(&out.files[0].data);
+        assert_eq!(
+            book.worksheet_formula("Calc")
+                .unwrap()
+                .get_value(at("C2"))
+                .unwrap(),
+            "A2*B2"
+        );
+    }
+}
+
+#[test]
+fn data_15_booleans_and_errors_survive() {
+    let out = convert_fixture("errors.xlsx", "xlsx");
+    let sheet = zip_text(&out.files[0].data, "xl/worksheets/sheet1.xml");
+    assert_eq!(sheet.matches("t=\"e\"").count(), 7, "{sheet}");
+    let mut book = open_xlsx(&out.files[0].data);
+    let name = book.sheet_names()[0].clone();
+    assert_eq!(value_at(&mut book, &name, "B2").to_string(), "#DIV/0!");
+    let flags = convert(br#"[{"ok":true,"no":false}]"#, "json", "xlsx").unwrap();
+    let sheet = zip_text(&flags.files[0].data, "xl/worksheets/sheet1.xml");
+    assert_eq!(sheet.matches("t=\"b\"").count(), 2, "{sheet}");
+}
+
+#[test]
+fn data_15_three_sheets_with_one_hidden_give_two_files_and_a_note() {
+    for name in SPREADSHEETS {
+        let out = convert_fixture(name, "csv");
+        assert_eq!(labels(&out), ["Types", "Calc"], "{name}");
+        assert_eq!(
+            out.notes,
+            ["1 hidden sheet was left out: Hidden."],
+            "{name}"
+        );
+        assert!(
+            !out.files.iter().any(|f| text(f).contains("SECRET")),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn data_15_zero_padding_formats_apply_to_csv() {
+    for name in SPREADSHEETS {
+        let out = convert_fixture(name, "csv");
+        let types = text(&out.files[0]);
+        assert!(types.contains("padded,00420\n"), "{name}: {types}");
+        assert!(types.contains("percent,0.125\n"), "{name}: {types}");
+        assert!(types.contains("money,1234.5\n"), "{name}: {types}");
+        assert!(types.contains("code,007\n"), "{name}: {types}");
+        assert_eq!(
+            text(&out.files[1]),
+            "qty,price,total\n2,3.5,7.00\n4,5.25,21.00\nmerged across two,,\n"
+        );
+        let as_json = json(&convert_fixture(name, "json"));
+        assert_eq!(as_json["Types"][7]["value"], "00420", "{name}");
+        // One zero-padded number makes the whole column text.
+        assert_eq!(as_json["Types"][6]["value"], "0.125", "{name}");
+    }
+}
+
+#[test]
+fn data_15_long_ids_keep_their_digits_wherever_the_source_has_them() {
+    // A number cell holds a double, so the digits are already gone from the
+    // file; the same ids in text cells are not.
+    let out = convert_fixture("ids.xlsx", "csv");
+    assert_eq!(
+        text(&out.files[0]),
+        "user,tweet_id,as text\nann,1234567890123457000,1234567890123456789\nbob,123456789012345700,123456789012345678\n"
+    );
+    let xlsx = convert_fixture("ids.xlsx", "xlsx");
+    let sheet = &workbook(&xlsx.files[0].data)[0].1;
+    assert_eq!(sheet[1][2], Data::String("1234567890123456789".into()));
+    assert_eq!(sheet[2][2], Data::String("123456789012345678".into()));
+    let big = convert(br#"[{"id":9007199254740993}]"#, "json", "xlsx").unwrap();
+    assert_eq!(
+        big.notes,
+        [
+            "Some numbers have more digits than the new format keeps, so they were written as text: 9007199254740993."
+        ]
+    );
+}
+
+#[test]
+fn data_15_what_cannot_be_carried_over_is_named() {
+    let out = convert_fixture("styled.xlsx", "xlsx");
+    assert_eq!(out.notes, ["Not kept: fonts, colours and borders."]);
+    for name in [
+        "typed.xlsx",
+        "typed.xls",
+        "typed.ods",
+        "formulas-saved.xlsx",
+        "merged.xlsx",
+        "dates.xlsx",
+        "order.xlsx",
+    ] {
+        let out = convert_fixture(name, "xlsx");
+        assert!(
+            !out.notes
+                .iter()
+                .any(|n| n.contains("Not kept") || n.contains("became their results")),
+            "{name}: {:?}",
+            out.notes
+        );
+    }
+    let csv = convert_fixture("styled.xlsx", "csv");
+    assert!(csv.notes.is_empty(), "{:?}", csv.notes);
+}
+
+#[test]
+fn data_16_formulas_without_a_saved_result_stay_text_in_xlsx_too() {
+    let out = convert_fixture("formulas.xlsx", "xlsx");
+    let sheet = &workbook(&out.files[0].data)[0].1;
+    assert_eq!(sheet[1][2], Data::String("=A2*B2".into()));
+    assert!(
+        out.notes.iter().any(|n| n.contains("no saved result")),
+        "{:?}",
+        out.notes
+    );
 }
