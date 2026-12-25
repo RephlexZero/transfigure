@@ -1242,6 +1242,24 @@ def data_workbooks():
         ws["A1"].fill = PatternFill("solid", fgColor="FFFF00")
         ws["B2"].border = Border(left=Side(style="thin"))
         wb.save(edge("styled.xlsx"))
+        soffice_to(edge("styled.xlsx"), "ods", edge("styled.ods"))
+        soffice_to(edge("styled.xlsx"), "xls:MS Excel 97", edge("styled.xls"))
+
+        # Errors and truth values, as LibreOffice writes them in its own formats.
+        wb = Workbook()
+        ws = wb.active
+        ws.append(["what", "result"])
+        for label, formula in [
+            ("div", "=1/0"),
+            ("na", "=NA()"),
+            ("value", '="a"+1'),
+            ("yes", "=TRUE()"),
+            ("no", "=1>2"),
+        ]:
+            ws.append([label, formula])
+        wb.save(os.path.join(scratch, "calc.xlsx"))
+        for ext, fmt in (("ods", "ods"), ("xls", "xls:MS Excel 97")):
+            soffice_to(os.path.join(scratch, "calc.xlsx"), fmt, edge(f"calc.{ext}"))
     finally:
         shutil.rmtree(scratch)
 

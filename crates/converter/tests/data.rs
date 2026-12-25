@@ -1095,8 +1095,14 @@ fn data_15_long_ids_keep_their_digits_wherever_the_source_has_them() {
 
 #[test]
 fn data_15_what_cannot_be_carried_over_is_named() {
-    let out = convert_fixture("styled.xlsx", "xlsx");
-    assert_eq!(out.notes, ["Not kept: fonts, colours and borders."]);
+    for name in ["styled.xlsx", "styled.ods", "styled.xls"] {
+        let out = convert_fixture(name, "xlsx");
+        assert_eq!(
+            out.notes,
+            ["Not kept: fonts, colours and borders."],
+            "{name}"
+        );
+    }
     for name in [
         "typed.xlsx",
         "typed.xls",
@@ -1117,6 +1123,22 @@ fn data_15_what_cannot_be_carried_over_is_named() {
     }
     let csv = convert_fixture("styled.xlsx", "csv");
     assert!(csv.notes.is_empty(), "{:?}", csv.notes);
+}
+
+#[test]
+fn data_25_errors_and_truth_values_read_the_same_from_ods_and_xls() {
+    for name in ["calc.ods", "calc.xls"] {
+        let out = convert_fixture(name, "csv");
+        assert_eq!(
+            text(&out.files[0]),
+            "what,result\ndiv,#DIV/0!\nna,#N/A\nvalue,#VALUE!\nyes,true\nno,false\n",
+            "{name}"
+        );
+        let xlsx = convert_fixture(name, "xlsx");
+        let sheet = zip_text(&xlsx.files[0].data, "xl/worksheets/sheet1.xml");
+        assert_eq!(sheet.matches("t=\"e\"").count(), 3, "{name}: {sheet}");
+        assert_eq!(sheet.matches("t=\"b\"").count(), 2, "{name}: {sheet}");
+    }
 }
 
 #[test]
@@ -1775,6 +1797,12 @@ fn archives_keep_folders_and_clean_and_number_their_names() {
     let (sevenz, notes) = archive_of(&files, "7z");
     assert_eq!(&sevenz[..6], b"7z\xbc\xaf\x27\x1c");
     assert_eq!(notes.len(), 1);
+    let listed =
+        sevenz_rust2::Archive::read(&mut Cursor::new(&sevenz), &sevenz_rust2::Password::empty())
+            .unwrap();
+    let names: Vec<String> = listed.files.iter().map(|f| f.name.clone()).collect();
+    assert_safe_and_unique(&names);
+    assert_eq!(names[9], "tree/a/b/IMG (2).png");
 }
 
 #[test]

@@ -102,7 +102,9 @@ pub fn read(input: &[u8]) -> Result<Read, Fault> {
     };
     let mut read = Read::default();
     let mut unsaved = 0;
-    let mut styled = false;
+    let mut styled = records
+        .as_ref()
+        .is_some_and(|r| r.values().any(|sheet| sheet.dressed));
     let mut interned: HashMap<String, Arc<str>> = HashMap::new();
     for (name, visible) in &listed {
         let range = book

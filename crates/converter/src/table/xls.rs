@@ -135,6 +135,47 @@ impl<'a> Compound<'a> {
 pub struct SheetScan {
     pub formats: HashMap<(u32, u32), Arc<str>>,
     pub widths: Widths,
+    /// A cell with a value has bold or coloured text, a fill, a border or
+    /// an alignment.
+    pub dressed: bool,
+}
+
+/// How a cell format is made up, apart from how it shows numbers.
+struct Xf {
+    format: u16,
+    font: u16,
+    /// Borders, fill, alignment: anything but plain.
+    plain: bool,
+}
+
+/// A font that is more than the plain black one: bold, italic, struck
+/// through, underlined or in a colour.
+fn font_is_dressed(body: &[u8]) -> Option<bool> {
+    let (flags, colour, weight) = (u16_at(body, 2)?, u16_at(body, 4)?, u16_at(body, 6)?);
+    let underline = *body.get(10)?;
+    Some(
+        weight > 400
+            || flags & 0b1010 != 0
+            || underline != 0
+            || !matches!(colour, 0x7fff | 0x40 | 0x08),
+    )
+}
+
+fn xf_of(body: &[u8]) -> Option<Xf> {
+    let alignment = *body.get(6)?;
+    let borders = u16_at(body, 10)?;
+    let fill = u32_at(body, 14)? >> 26;
+    let plain = alignment & 0b0000_1111 == 0
+        && (alignment >> 4) & 7 == 2
+        && *body.get(7)? == 0
+        && *body.get(8)? & 0b0001_1111 == 0
+        && borders == 0
+        && fill == 0;
+    Some(Xf {
+        format: u16_at(body, 2)?,
+        font: u16_at(body, 0)?,
+        plain,
+    })
 }
 
 pub type Scan = HashMap<String, SheetScan>;
@@ -225,7 +266,8 @@ pub fn scan(input: &[u8]) -> Option<Scan> {
     let file = Compound::open(input)?;
     let book = file.stream("Workbook")?;
     let mut formats: HashMap<u16, String> = HashMap::new();
-    let mut xfs: Vec<u16> = Vec::new();
+    let mut xfs: Vec<Xf> = Vec::new();
+    let mut fonts: Vec<bool> = Vec::new();
     let mut sheets: Vec<(String, usize)> = Vec::new();
     for (id, body) in (Records { data: &book, at: 0 }) {
         match id {
@@ -233,15 +275,25 @@ pub fn scan(input: &[u8]) -> Option<Scan> {
             0x041e => {
                 formats.insert(u16_at(body, 0)?, string(body, 2, true)?);
             }
-            0x00e0 => xfs.push(u16_at(body, 2)?),
+            0x0031 => fonts.push(font_is_dressed(body)?),
+            0x00e0 => xfs.push(xf_of(body)?),
             0x0085 => sheets.push((string(body, 6, false)?, u32_at(body, 0)? as usize)),
             0x000a => break,
             _ => {}
         }
     }
     let mut interned: HashMap<u16, Option<Arc<str>>> = HashMap::new();
+    // Font number 4 does not exist, so the ones after it are a step ahead.
+    let font_dressed = |font: u16| {
+        let at = if font > 4 { font - 1 } else { font };
+        fonts.get(usize::from(at)).copied().unwrap_or(false)
+    };
+    let dressed = |xf: u16| {
+        xfs.get(usize::from(xf))
+            .is_some_and(|x| !x.plain || font_dressed(x.font))
+    };
     let mut code_of_xf = |xf: u16| -> Option<Arc<str>> {
-        let id = *xfs.get(usize::from(xf))?;
+        let id = xfs.get(usize::from(xf))?.format;
         interned
             .entry(id)
             .or_insert_with(|| {
@@ -262,6 +314,7 @@ pub fn scan(input: &[u8]) -> Option<Scan> {
             at: start,
         }) {
             let mut cell = |sheet: &mut SheetScan, row: u16, col: u16, xf: u16| {
+                sheet.dressed |= dressed(xf);
                 if let Some(code) = code_of_xf(xf) {
                     sheet.formats.insert((u32::from(row), u32::from(col)), code);
                 }
@@ -281,6 +334,11 @@ pub fn scan(input: &[u8]) -> Option<Scan> {
                         u16_at(body, 2)?,
                         u16_at(body, 4)?,
                     );
+                }
+                // Text, truth values and errors have no number format to keep, but
+                // may be dressed.
+                0x00fd | 0x0204 | 0x00d6 | 0x0205 if depth == 1 => {
+                    sheet.dressed |= dressed(u16_at(body, 4)?);
                 }
                 0x00bd if depth == 1 => {
                     let (row, first) = (u16_at(body, 0)?, u16_at(body, 2)?);
