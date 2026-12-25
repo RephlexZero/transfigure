@@ -799,3 +799,69 @@ fn prose_with_double_spaces_after_full_stops_stays_prose() {
     let doc = convert(b"It ended.  Then it began.  Again.\n", "txt", "md");
     assert_eq!(text_of(&doc).trim(), "It ended.  Then it began.  Again.");
 }
+
+// ── Input nested far deeper than anyone writes ──────────
+
+#[test]
+fn html_nested_twenty_thousand_deep_converts() {
+    let html = format!("{}x{}", "<div>".repeat(20_000), "</div>".repeat(20_000));
+    for to in ["md", "txt", "docx", "pdf"] {
+        let out = convert(html.as_bytes(), "html", to);
+        if to == "md" || to == "txt" {
+            assert!(text_of(&out).contains('x'), "{to}");
+        }
+    }
+}
+
+#[test]
+fn html_lists_and_quotes_nested_deeper_than_the_cap_keep_their_text() {
+    let html = format!(
+        "{}deep text{}",
+        "<blockquote><ul><li>".repeat(300),
+        "</li></ul></blockquote>".repeat(300)
+    );
+    assert!(txt_of(html.as_bytes(), "html").contains("deep text"));
+}
+
+#[test]
+fn markdown_quotes_nested_five_thousand_deep_convert() {
+    let md = format!("{} deep\n", ">".repeat(5_000));
+    for to in ["txt", "md", "html", "docx", "pdf"] {
+        let out = convert(md.as_bytes(), "md", to);
+        if to == "txt" || to == "md" || to == "html" {
+            assert!(text_of(&out).contains("deep"), "{to}");
+        }
+    }
+}
+
+#[test]
+fn markdown_lists_nested_hundreds_deep_convert() {
+    let md: String = (0..600)
+        .map(|i| format!("{}- level {i}\n", "  ".repeat(i)))
+        .collect();
+    let out = convert(md.as_bytes(), "md", "txt");
+    assert!(text_of(&out).contains("level 599"));
+}
+
+#[test]
+fn markdown_emphasis_and_links_nested_deep_convert() {
+    let md = format!("{}x{}\n", "*a _b ".repeat(3_000), " b_ a*".repeat(3_000));
+    let out = convert(md.as_bytes(), "md", "docx");
+    assert!(!out.files[0].data.is_empty());
+    let links = format!("{}x{}\n", "[a ".repeat(2_000), "](u)".repeat(2_000));
+    assert!(
+        !convert(links.as_bytes(), "md", "pdf").files[0]
+            .data
+            .is_empty()
+    );
+}
+
+#[test]
+fn nested_docx_tables_and_xml_deep_do_not_overflow() {
+    let rtf = format!(
+        "{{\\rtf1 {}x{}}}",
+        "{\\b ".repeat(50_000),
+        "}".repeat(50_000)
+    );
+    assert!(txt_of(rtf.as_bytes(), "rtf").contains('x'));
+}

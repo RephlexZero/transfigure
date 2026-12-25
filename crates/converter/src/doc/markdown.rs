@@ -38,6 +38,7 @@ pub fn read_counting(md: &str, omitted: &mut Omitted) -> Doc {
     let arena = Arena::new();
     let root = comrak::parse_document(&arena, md, &options());
     let mut ctx = Ctx {
+        depth: 0,
         omitted,
         notes: NoteList::default(),
         definitions: HashMap::new(),
@@ -55,7 +56,12 @@ pub fn read_counting(md: &str, omitted: &mut Omitted) -> Doc {
     Doc { blocks }
 }
 
+/// Nesting deeper than this is flattened: nobody writes it by hand, and
+/// every level costs stack.
+const MAX_DEPTH: usize = 100;
+
 struct Ctx<'o> {
+    depth: usize,
     omitted: &'o mut Omitted,
     notes: NoteList,
     /// Footnote name → its body, until it is first referred to.
@@ -65,6 +71,38 @@ struct Ctx<'o> {
 }
 
 fn blocks<'a>(node: &'a AstNode<'a>, ctx: &mut Ctx) -> Vec<Block> {
+    if ctx.depth >= MAX_DEPTH {
+        return flattened_blocks(node, ctx);
+    }
+    ctx.depth += 1;
+    let blocks = blocks_within(node, ctx);
+    ctx.depth -= 1;
+    blocks
+}
+
+/// Everything under a node as one level of blocks, for nesting too deep to
+/// keep.
+fn flattened_blocks<'a>(node: &'a AstNode<'a>, ctx: &mut Ctx) -> Vec<Block> {
+    let mut out = Vec::new();
+    for descendant in node.descendants().skip(1) {
+        let value = descendant.data.borrow().value.clone();
+        match value {
+            NodeValue::Paragraph => out.push(Block::Para(inlines_of(descendant, ctx))),
+            NodeValue::Heading(h) => {
+                out.push(Block::Heading(h.level, inlines_of(descendant, ctx)));
+            }
+            NodeValue::CodeBlock(c) => {
+                out.push(Block::Code(c.literal.trim_end_matches('\n').to_string()))
+            }
+            NodeValue::HtmlBlock(h) => out.extend(html::read(&h.literal, ctx.omitted).blocks),
+            _ => {}
+        }
+    }
+    out.retain(|b| !matches!(b, Block::Para(inl) if inl.is_empty()));
+    out
+}
+
+fn blocks_within<'a>(node: &'a AstNode<'a>, ctx: &mut Ctx) -> Vec<Block> {
     let mut out = Vec::new();
     for child in node.children() {
         let value = child.data.borrow().value.clone();
@@ -124,6 +162,26 @@ fn inlines_of<'a>(node: &'a AstNode<'a>, ctx: &mut Ctx) -> Inlines {
 }
 
 fn collect<'a>(
+    node: &'a AstNode<'a>,
+    style: Style,
+    link: Option<&str>,
+    out: &mut Inlines,
+    ctx: &mut Ctx,
+) {
+    if ctx.depth >= 2 * MAX_DEPTH {
+        for descendant in node.descendants().skip(1) {
+            if let NodeValue::Text(t) = &descendant.data.borrow().value {
+                push_text(out, t, style, link);
+            }
+        }
+        return;
+    }
+    ctx.depth += 1;
+    collect_within(node, style, link, out, ctx);
+    ctx.depth -= 1;
+}
+
+fn collect_within<'a>(
     node: &'a AstNode<'a>,
     style: Style,
     link: Option<&str>,
