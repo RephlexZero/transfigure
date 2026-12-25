@@ -2331,3 +2331,25 @@ fn doc_4_an_rtf_picture_on_its_own_is_a_paragraph_and_not_a_heading() {
     let txt = txt_of(&fixture("lo.rtf"), "rtf");
     assert!(txt.contains("Image below:\n\n[picture]\n\nLists"), "{txt}");
 }
+
+#[test]
+fn rtf_page_size_title_and_language_are_read() {
+    let rtf = br"{\rtf1\ansi\deflang2057\paperw12240\paperh15840\margl1000\margr1000{\info{\title  My  Letter }{\author Nobody}}Hello\par}";
+    let out = convert(rtf, "rtf", "docx");
+    let xml = String::from_utf8(zip_bytes(&out.files[0].data, "word/document.xml")).unwrap();
+    assert!(
+        xml.contains(r#"<w:pgSz w:w="12240" w:h="15840"/>"#),
+        "{xml}"
+    );
+    assert!(
+        xml.contains(r#"w:left="1000""#) && xml.contains(r#"w:top="1440""#),
+        "{xml}"
+    );
+    let core = String::from_utf8(zip_bytes(&out.files[0].data, "docProps/core.xml")).unwrap();
+    assert!(
+        core.contains("<dc:title>My Letter</dc:title>")
+            && core.contains("<dc:language>en-GB</dc:language>"),
+        "{core}"
+    );
+    assert!(!all_xml(&out.files[0].data).contains("Nobody"));
+}

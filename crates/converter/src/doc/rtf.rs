@@ -11,7 +11,9 @@ use formats::{Fault, Report};
 
 use super::assemble::{Parts, drop_dominant, hyperlink_target, is_empty, normalise, push_text};
 use super::docx::{Item, group_lists};
-use super::model::{Align, Block, Cell, Dir, Doc, Inline, Marks, Para, Shift, Style, Table};
+use super::model::{
+    Align, Block, Cell, Dir, Doc, Inline, Marks, PageBox, Para, Shift, Style, Table,
+};
 
 const MAX_GROUP_DEPTH: usize = 200;
 const DEFAULT_SIZE: u16 = 24;
@@ -198,6 +200,7 @@ enum Dest {
     ListLabel,
     Note,
     Picture,
+    Title,
 }
 
 #[derive(Clone, Default)]
@@ -355,6 +358,11 @@ struct Reader {
     finished_label: Option<String>,
 
     parts: Parts,
+    title: String,
+    /// The paper's width and height, and its margins (top, right, bottom,
+    /// left), in twips, as the file says them.
+    paper: [Option<i32>; 2],
+    margins: [Option<i32>; 4],
     note: Vec<Inline>,
     paragraph: Vec<Inline>,
     smallest_size: u16,
@@ -406,6 +414,9 @@ impl Reader {
             list_label: String::new(),
             finished_label: None,
             parts: Parts::default(),
+            title: String::new(),
+            paper: [None; 2],
+            margins: [None; 4],
             note: Vec::new(),
             paragraph: Vec::new(),
             smallest_size: u16::MAX,
@@ -533,7 +544,9 @@ impl Reader {
             return self.extension_destination(name);
         }
         match self.dest() {
-            Dest::Skip | Dest::FieldInstruction => {}
+            // The title is the one thing in the information group that is kept.
+            Dest::Skip if name == "title" => self.state().dest = Dest::Title,
+            Dest::Skip | Dest::FieldInstruction | Dest::Title => {}
             Dest::FontTable => self.font_word(name, param),
             Dest::ColourTable => self.colour_word(name, param),
             Dest::StyleSheet => self.style_word(name, param),
@@ -762,6 +775,13 @@ impl Reader {
                 let level = param.unwrap_or(0).clamp(0, 8) as u8;
                 self.state().paragraph.list = Some((list, level));
             }
+            "paperw" => self.paper[0] = param,
+            "paperh" => self.paper[1] = param,
+            "margt" => self.margins[0] = param,
+            "margr" => self.margins[1] = param,
+            "margb" => self.margins[2] = param,
+            "margl" => self.margins[3] = param,
+            "deflang" => self.parts.language = param.and_then(language_tag),
             "ansicpg" => self.ansi_code_page = param.unwrap_or(1252).clamp(0, 65535) as u16,
             "mac" => self.ansi_code_page = 10000,
             "deff" => {
@@ -889,6 +909,7 @@ impl Reader {
                     self.colour_being_defined = [0; 3];
                 }
             }
+            Dest::Title => self.title.push_str(text),
             Dest::Skip | Dest::Picture => {}
         }
     }
@@ -1107,6 +1128,26 @@ impl Reader {
             });
         }
         drop_dominant(&mut blocks, &mut self.parts.notes);
+        let title = self.title.split_whitespace().collect::<Vec<_>>().join(" ");
+        self.parts.title = (!title.is_empty()).then_some(title);
+        if let [Some(width), Some(height)] = self.paper
+            && width > 0
+            && height > 0
+        {
+            // What the format says when it says nothing else.
+            let margin =
+                |at: usize, default: i32| self.margins[at].unwrap_or(default).max(0) as f32 / 20.0;
+            self.parts.page = Some(PageBox {
+                width: width as f32 / 20.0,
+                height: height as f32 / 20.0,
+                margins: [
+                    margin(0, 1440),
+                    margin(1, 1800),
+                    margin(2, 1440),
+                    margin(3, 1800),
+                ],
+            });
+        }
         self.parts.report(report);
         self.parts.finish(blocks)
     }
@@ -1197,6 +1238,38 @@ fn build_table(rows: Vec<RawRow>) -> Option<Table> {
         header_rows: header_rows.min(out.len()),
         rows: out,
     })
+}
+
+/// The language Windows calls by number.
+fn language_tag(id: i32) -> Option<String> {
+    Some(
+        match id {
+            1033 => "en-US",
+            2057 => "en-GB",
+            3081 => "en-AU",
+            1031 => "de-DE",
+            1036 => "fr-FR",
+            1034 | 3082 => "es-ES",
+            1040 => "it-IT",
+            1043 => "nl-NL",
+            1049 => "ru-RU",
+            1041 => "ja-JP",
+            2052 => "zh-CN",
+            1028 => "zh-TW",
+            1042 => "ko-KR",
+            1025 => "ar-SA",
+            1037 => "he-IL",
+            1046 => "pt-BR",
+            2070 => "pt-PT",
+            1045 => "pl-PL",
+            1053 => "sv-SE",
+            1038 => "hu-HU",
+            1029 => "cs-CZ",
+            1055 => "tr-TR",
+            _ => return None,
+        }
+        .to_string(),
+    )
 }
 
 fn outline_level(value: i32) -> Option<u8> {
