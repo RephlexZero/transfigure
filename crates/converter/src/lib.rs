@@ -125,11 +125,9 @@ pub fn convert_file(input: &[u8], config_json: &str) -> Result<Output, String> {
             doc::convert(input, from, to)
         }
         // JSON is both: records go to table formats, anything to data formats.
-        (Some(Kind::Table), _) if TABLE_OUT.contains(&to) => {
-            table::write(&table::read(input, from)?, to).map(Output::from)
-        }
+        (Some(Kind::Table), _) if TABLE_OUT.contains(&to) => table::convert(input, from, to),
         (Some(Kind::Data), _) if from == "json" && TABLE_OUT.contains(&to) => {
-            table::write(&table::read(input, "json")?, to).map(Output::from)
+            table::convert(input, "json", to)
         }
         (Some(Kind::Data), Some(Kind::Data)) => structured::convert(input, from, to),
         _ => Err(format!(

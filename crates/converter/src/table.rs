@@ -4,6 +4,9 @@ use std::io::Cursor;
 
 use serde_json::{Map, Value};
 
+use crate::Output;
+use crate::output::Part;
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Cell {
     Empty,
@@ -74,16 +77,56 @@ fn typed(field: &str) -> Cell {
 
 pub type Rows = Vec<Vec<Cell>>;
 
+/// One sheet of a workbook. A CSV or JSON file is a workbook of one sheet.
+pub struct Sheet {
+    pub name: String,
+    pub rows: Rows,
+}
+
+#[derive(Default)]
+struct Workbook {
+    sheets: Vec<Sheet>,
+    notes: Vec<String>,
+}
+
+impl Workbook {
+    fn single(rows: Rows) -> Self {
+        Self {
+            sheets: vec![Sheet {
+                name: "Sheet1".into(),
+                rows,
+            }],
+            notes: Vec::new(),
+        }
+    }
+}
+
+pub fn convert(input: &[u8], from: &str, to: &str) -> Result<Output, String> {
+    let book = read_workbook(input, from)?;
+    let files = write_workbook(&book.sheets, to)?;
+    Ok(Output {
+        files,
+        notes: book.notes,
+    })
+}
+
 // ── Readers ─────────────────────────────────────────────
 
-pub fn read(input: &[u8], from: &str) -> Result<Rows, String> {
+fn read_workbook(input: &[u8], from: &str) -> Result<Workbook, String> {
     match from {
-        "csv" => read_delimited(input, None),
-        "tsv" => read_delimited(input, Some(b'\t')),
+        "csv" => read_delimited(input, None).map(Workbook::single),
+        "tsv" => read_delimited(input, Some(b'\t')).map(Workbook::single),
         "xlsx" | "xls" | "xlsm" | "xlsb" | "ods" => read_spreadsheet(input),
-        "json" => read_json(input),
+        "json" => read_json(input).map(Workbook::single),
         _ => Err(format!("Unsupported table format: {from}")),
     }
+}
+
+/// The first sheet on its own.
+#[cfg(test)]
+fn read(input: &[u8], from: &str) -> Result<Rows, String> {
+    let mut book = read_workbook(input, from)?;
+    Ok(book.sheets.remove(0).rows)
 }
 
 /// Pick the delimiter used in the first line, ignoring quoted text: CSV
@@ -126,17 +169,57 @@ fn read_delimited(input: &[u8], delimiter: Option<u8>) -> Result<Rows, String> {
     Ok(rows)
 }
 
-fn read_spreadsheet(input: &[u8]) -> Result<Rows, String> {
-    use calamine::{Data, Reader};
+fn read_spreadsheet(input: &[u8]) -> Result<Workbook, String> {
+    use calamine::{Reader, SheetType, SheetVisible};
     let mut book = calamine::open_workbook_auto_from_rs(Cursor::new(input))
-        .map_err(|e| format!("Could not open spreadsheet: {e}"))?;
-    let sheets = book.worksheets();
-    // The first sheet with any content.
-    let (_, range) = sheets
-        .into_iter()
-        .find(|(_, r)| r.rows().any(|row| row.iter().any(|c| *c != Data::Empty)))
-        .ok_or_else(|| "The spreadsheet is empty".to_string())?;
-    let mut rows: Rows = range
+        .map_err(|_| "This spreadsheet couldn’t be opened. It may be damaged.".to_string())?;
+    let listed: Vec<(String, bool)> = book
+        .sheets_metadata()
+        .iter()
+        .filter(|s| s.typ == SheetType::WorkSheet)
+        .map(|s| (s.name.clone(), s.visible == SheetVisible::Visible))
+        .collect();
+    let mut notes = Vec::new();
+    let chosen: Vec<&str> = if listed.iter().any(|(_, shown)| *shown) {
+        for (name, _) in listed.iter().filter(|(_, shown)| !shown) {
+            notes.push(format!("Left out the hidden sheet “{name}”."));
+        }
+        listed
+            .iter()
+            .filter(|(_, shown)| *shown)
+            .map(|(n, _)| n.as_str())
+            .collect()
+    } else {
+        if !listed.is_empty() {
+            notes.push(
+                "Every sheet in this workbook is hidden, so all of them were converted.".into(),
+            );
+        }
+        listed.iter().map(|(n, _)| n.as_str()).collect()
+    };
+    let mut sheets = Vec::new();
+    for name in chosen {
+        let range = book
+            .worksheet_range(name)
+            .map_err(|_| format!("The sheet “{name}” couldn’t be read."))?;
+        let mut rows = sheet_rows(&range);
+        trim(&mut rows);
+        if !rows.is_empty() {
+            sheets.push(Sheet {
+                name: name.to_string(),
+                rows,
+            });
+        }
+    }
+    if sheets.is_empty() {
+        return Err("The spreadsheet is empty".into());
+    }
+    Ok(Workbook { sheets, notes })
+}
+
+fn sheet_rows(range: &calamine::Range<calamine::Data>) -> Rows {
+    use calamine::Data;
+    range
         .rows()
         .map(|row| {
             row.iter()
@@ -153,9 +236,7 @@ fn read_spreadsheet(input: &[u8]) -> Result<Rows, String> {
                 })
                 .collect()
         })
-        .collect();
-    trim(&mut rows);
-    Ok(rows)
+        .collect()
 }
 
 /// Excel serial date (days since 1899-12-30) as ISO 8601.
@@ -305,12 +386,32 @@ fn read_json(input: &[u8]) -> Result<Rows, String> {
 
 // ── Writers ─────────────────────────────────────────────
 
+fn write_workbook(sheets: &[Sheet], to: &str) -> Result<Vec<Part>, String> {
+    let part = |label: &str, data: Vec<u8>| Part {
+        label: label.to_string(),
+        data,
+    };
+    match (to, sheets) {
+        ("xlsx", _) => Ok(vec![part("", write_xlsx(sheets)?)]),
+        ("json", [one]) => Ok(vec![part("", write(&one.rows, "json")?)]),
+        ("json", _) => Ok(vec![part("", write_json_sheets(sheets)?)]),
+        (_, [one]) => Ok(vec![part("", write(&one.rows, to)?)]),
+        _ => sheets
+            .iter()
+            .map(|s| Ok(part(&s.name, write(&s.rows, to)?)))
+            .collect(),
+    }
+}
+
 pub fn write(rows: &Rows, to: &str) -> Result<Vec<u8>, String> {
     match to {
         "csv" => write_delimited(rows, b','),
         "tsv" => write_delimited(rows, b'\t'),
         "json" => write_json(rows),
-        "xlsx" => write_xlsx(rows),
+        "xlsx" => write_xlsx(&[Sheet {
+            name: "Sheet1".into(),
+            rows: rows.clone(),
+        }]),
         _ => Err(format!("Unsupported table output: {to}")),
     }
 }
@@ -360,10 +461,9 @@ fn header_names(rows: &Rows) -> Vec<String> {
     names
 }
 
-fn write_json(rows: &Rows) -> Result<Vec<u8>, String> {
+fn records(rows: &Rows) -> Vec<Value> {
     let names = header_names(rows);
-    let records: Vec<Value> = rows
-        .iter()
+    rows.iter()
         .skip(1)
         .map(|row| {
             let mut m = Map::new();
@@ -372,49 +472,120 @@ fn write_json(rows: &Rows) -> Result<Vec<u8>, String> {
             }
             Value::Object(m)
         })
-        .collect();
-    let mut out = serde_json::to_vec_pretty(&records).map_err(|e| e.to_string())?;
+        .collect()
+}
+
+fn pretty(value: &Value) -> Result<Vec<u8>, String> {
+    let mut out = serde_json::to_vec_pretty(value).map_err(|e| e.to_string())?;
     out.push(b'\n');
     Ok(out)
 }
 
-fn write_xlsx(rows: &Rows) -> Result<Vec<u8>, String> {
+fn write_json(rows: &Rows) -> Result<Vec<u8>, String> {
+    pretty(&Value::Array(records(rows)))
+}
+
+fn write_json_sheets(sheets: &[Sheet]) -> Result<Vec<u8>, String> {
+    let keyed: Map<String, Value> = sheets
+        .iter()
+        .map(|s| (s.name.clone(), Value::Array(records(&s.rows))))
+        .collect();
+    pretty(&Value::Object(keyed))
+}
+
+const EXCEL_NAME_LIMIT: usize = 31;
+
+fn truncate_utf16(text: &str, limit: usize) -> String {
+    let mut used = 0;
+    text.chars()
+        .take_while(|c| {
+            used += c.len_utf16();
+            used <= limit
+        })
+        .collect()
+}
+
+fn clean_sheet_name(name: &str, number: usize) -> String {
+    let replaced: String = name
+        .chars()
+        .map(|c| {
+            if matches!(c, '[' | ']' | ':' | '*' | '?' | '/' | '\\') || c.is_control() {
+                '-'
+            } else {
+                c
+            }
+        })
+        .collect();
+    let cut = truncate_utf16(replaced.trim(), EXCEL_NAME_LIMIT);
+    let trimmed = cut.trim_matches(|c: char| c == '\'' || c.is_whitespace());
+    if trimmed.is_empty() {
+        format!("Sheet{number}")
+    } else {
+        trimmed.to_string()
+    }
+}
+
+/// Excel sheet names: at most 31 characters, none of `[]:*?/\`, no
+/// apostrophe at either end, and different from each other whatever the case.
+fn excel_sheet_names(sheets: &[Sheet]) -> Vec<String> {
+    let mut taken = vec!["history".to_string()];
+    let mut names = Vec::new();
+    for (i, sheet) in sheets.iter().enumerate() {
+        let base = clean_sheet_name(&sheet.name, i + 1);
+        let mut name = base.clone();
+        let mut n = 2;
+        while taken.contains(&name.to_lowercase()) {
+            let suffix = format!(" ({n})");
+            let room = EXCEL_NAME_LIMIT - suffix.len();
+            name = format!("{}{suffix}", truncate_utf16(&base, room).trim_end());
+            n += 1;
+        }
+        taken.push(name.to_lowercase());
+        names.push(name);
+    }
+    names
+}
+
+fn write_xlsx(sheets: &[Sheet]) -> Result<Vec<u8>, String> {
     use rust_xlsxwriter::{Format, Workbook};
     let err = |e: rust_xlsxwriter::XlsxError| format!("XLSX error: {e}");
     let mut book = Workbook::new();
     let bold = Format::new().set_bold();
-    let sheet = book.add_worksheet();
-    sheet.set_name("Sheet1").map_err(err)?;
-    for (r, row) in rows.iter().enumerate() {
-        let r32 = u32::try_from(r).map_err(|_| "Too many rows for XLSX".to_string())?;
-        for (c, cell) in row.iter().enumerate() {
-            let c16 = u16::try_from(c).map_err(|_| "Too many columns for XLSX".to_string())?;
-            match cell {
-                Cell::Empty => {}
-                Cell::Text(s) if r == 0 => {
-                    sheet
-                        .write_string_with_format(r32, c16, s, &bold)
-                        .map_err(err)?;
-                }
-                Cell::Text(s) => {
-                    sheet.write_string(r32, c16, s).map_err(err)?;
-                }
-                Cell::Int(n) => {
-                    sheet.write_number(r32, c16, *n as f64).map_err(err)?;
-                }
-                Cell::Float(f) => {
-                    sheet.write_number(r32, c16, *f).map_err(err)?;
-                }
-                Cell::Bool(b) => {
-                    sheet.write_boolean(r32, c16, *b).map_err(err)?;
+    for (data, name) in sheets.iter().zip(excel_sheet_names(sheets)) {
+        let rows = &data.rows;
+        let sheet = book.add_worksheet();
+        sheet.set_name(&name).map_err(err)?;
+        for (r, row) in rows.iter().enumerate() {
+            let r32 = u32::try_from(r).map_err(|_| "Too many rows for XLSX".to_string())?;
+            for (c, cell) in row.iter().enumerate() {
+                let c16 = u16::try_from(c).map_err(|_| "Too many columns for XLSX".to_string())?;
+                match cell {
+                    Cell::Empty => {}
+                    Cell::Text(s) if r == 0 => {
+                        sheet
+                            .write_string_with_format(r32, c16, s, &bold)
+                            .map_err(err)?;
+                    }
+                    Cell::Text(s) => {
+                        sheet.write_string(r32, c16, s).map_err(err)?;
+                    }
+                    Cell::Int(n) => {
+                        sheet.write_number(r32, c16, *n as f64).map_err(err)?;
+                    }
+                    Cell::Float(f) => {
+                        sheet.write_number(r32, c16, *f).map_err(err)?;
+                    }
+                    Cell::Bool(b) => {
+                        sheet.write_boolean(r32, c16, *b).map_err(err)?;
+                    }
                 }
             }
         }
+        if rows.len() > 1 {
+            sheet.set_freeze_panes(1, 0).map_err(err)?;
+        }
+        sheet.autofit();
     }
-    if rows.len() > 1 {
-        sheet.set_freeze_panes(1, 0).map_err(err)?;
-    }
-    sheet.autofit();
     book.save_to_buffer().map_err(err)
 }
 

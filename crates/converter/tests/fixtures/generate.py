@@ -24,6 +24,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 
 import openpyxl
@@ -370,9 +371,214 @@ port = 8002
     write("data.base64", base64.b64encode(MARKER.encode()).decode() + "\n")
 
 
+# ── Data edge cases ─────────────────────────────────────
+#
+# Kept in `data/` so the conversion matrix, which walks this directory, does
+# not try to treat them as typical files. `tests/data.rs` reads them.
+
+EDGE = os.path.join(HERE, "data")
+
+
+def edge(name):
+    os.makedirs(EDGE, exist_ok=True)
+    return os.path.join(EDGE, name)
+
+
+def through_soffice(source, fmt, ext):
+    tmp = tempfile.mkdtemp()
+    try:
+        run("soffice", "--headless", "--convert-to", fmt, "--outdir", tmp, source)
+        stem = os.path.splitext(os.path.basename(source))[0]
+        shutil.copy(os.path.join(tmp, stem + "." + ext), edge(f"{stem}.{ext}"))
+    finally:
+        shutil.rmtree(tmp)
+
+
+def hide_every_sheet(path):
+    """openpyxl refuses to save a workbook with no visible sheet."""
+    import zipfile
+
+    with zipfile.ZipFile(path) as zin:
+        members = [(i, zin.read(i.filename)) for i in zin.infolist()]
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as zout:
+        for info, body in members:
+            if info.filename == "xl/workbook.xml":
+                body = body.replace(b'state="visible" r:id', b'state="hidden" r:id')
+            zout.writestr(info, body)
+
+
+def write_ods(path, sheets):
+    """A bare-bones ODS, for sheet names that no spreadsheet program would
+    let a person type."""
+    import zipfile
+    from xml.sax.saxutils import quoteattr
+
+    tables = "".join(
+        f"<table:table table:name={quoteattr(name)}>"
+        + "".join(
+            "<table:table-row>"
+            + "".join(
+                f'<table:table-cell office:value-type="string"><text:p>{cell}</text:p></table:table-cell>'
+                for cell in row
+            )
+            + "</table:table-row>"
+            for row in rows
+        )
+        + "</table:table>"
+        for name, rows in sheets
+    )
+    content = (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" '
+        'xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0" '
+        'xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0" office:version="1.2">'
+        f"<office:body><office:spreadsheet>{tables}</office:spreadsheet></office:body>"
+        "</office:document-content>"
+    )
+    manifest = (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<manifest:manifest xmlns:manifest="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0" manifest:version="1.2">'
+        '<manifest:file-entry manifest:full-path="/" manifest:media-type="application/vnd.oasis.opendocument.spreadsheet"/>'
+        '<manifest:file-entry manifest:full-path="content.xml" manifest:media-type="text/xml"/>'
+        "</manifest:manifest>"
+    )
+    with zipfile.ZipFile(path, "w") as z:
+        z.writestr(
+            "mimetype",
+            "application/vnd.oasis.opendocument.spreadsheet",
+            zipfile.ZIP_STORED,
+        )
+        z.writestr("META-INF/manifest.xml", manifest, zipfile.ZIP_DEFLATED)
+        z.writestr("content.xml", content, zipfile.ZIP_DEFLATED)
+
+
+def data_edge():
+    import datetime
+
+    from openpyxl.workbook.workbook import Workbook
+
+    # The first sheet sorts after the second, which XLS and ODS readers once
+    # turned upside down.
+    wb = Workbook()
+    first = wb.active
+    first.title = "Sales"
+    first.append(["item", "qty"])
+    first.append(["real data", 1])
+    second = wb.create_sheet("Archive")
+    second.append(["old archive"])
+    wb.save(edge("order.xlsx"))
+    through_soffice(edge("order.xlsx"), "ods", "ods")
+    through_soffice(edge("order.xlsx"), "xls:MS Excel 97", "xls")
+
+    wb = Workbook()
+    wb.active.title = "Visible"
+    wb.active.append(["shown"])
+    wb.active.append([1])
+    rates = wb.create_sheet("Rates")
+    rates.append(["SECRET"])
+    rates.sheet_state = "hidden"
+    internal = wb.create_sheet("Internal")
+    internal.append(["ALSO SECRET"])
+    internal.sheet_state = "veryHidden"
+    wb.save(edge("hidden.xlsx"))
+
+    write_ods(
+        edge("names.ods"),
+        [
+            ("Q1/Q2: [plan]?", [["one"]]),
+            ("A very long sheet name that goes past thirty one characters", [["two"]]),
+            ("A very long sheet name that goes past thirty one more", [["three"]]),
+            ("Data", [["four"]]),
+            ("DATA", [["five"]]),
+            ("'quoted'", [["six"]]),
+        ],
+    )
+
+    wb = Workbook()
+    wb.active.title = "Readme"
+    wb.create_sheet("Notes")
+    data = wb.create_sheet("Data")
+    data.append(["a", "b"])
+    data.append([1, 2])
+    wb.save(edge("empty-first.xlsx"))
+
+    wb = Workbook()
+    wb.active.title = "Only"
+    wb.active.append(["lonely"])
+    wb.create_sheet("Other").append(["x"])
+    wb.save(edge("all-hidden.xlsx"))
+    hide_every_sheet(edge("all-hidden.xlsx"))
+
+    wb = Workbook()
+    wb.epoch = openpyxl.utils.datetime.CALENDAR_MAC_1904
+    wb.active.append(["when"])
+    wb.active.append([datetime.date(2024, 2, 29)])
+    wb.save(edge("d1904.xlsx"))
+
+    wb = Workbook()
+    ws = wb.active
+    ws.append(["kind", "value"])
+    ws.append(["date", datetime.date(2024, 2, 29)])
+    ws.append(["almost midnight", datetime.datetime(2024, 12, 31, 23, 59, 59, 600000)])
+    ws.append(["millis", datetime.datetime(2024, 3, 1, 1, 2, 3, 456000)])
+    ws.append(["datetime", datetime.datetime(2024, 3, 1, 12, 30, 0)])
+    ws.append(["time", datetime.time(8, 15, 30)])
+    ws.append(["first day", datetime.date(1900, 1, 1)])
+    ws.append(["duration", datetime.timedelta(hours=36, minutes=5, seconds=7)])
+    ws["B8"].number_format = "[h]:mm:ss"
+    wb.save(edge("dates.xlsx"))
+
+    wb = Workbook()
+    ws = wb.active
+    ws.append(["what", "result"])
+    for label, value in [
+        ("div", "#DIV/0!"),
+        ("na", "#N/A"),
+        ("name", "#NAME?"),
+        ("null", "#NULL!"),
+        ("num", "#NUM!"),
+        ("ref", "#REF!"),
+        ("value", "#VALUE!"),
+    ]:
+        ws.append([label, value])
+        ws.cell(ws.max_row, 2).data_type = "e"
+    wb.save(edge("errors.xlsx"))
+
+    wb = Workbook()
+    ws = wb.active
+    ws.append(["qty", "price", "total"])
+    ws.append([2, 3, "=A2*B2"])
+    ws.append([4, 5, "=A3*B3"])
+    wb.save(edge("formulas.xlsx"))
+
+    # The same workbook after a spreadsheet program has saved the results.
+    shutil.copy(edge("formulas.xlsx"), edge("formulas-source.xlsx"))
+    saved = tempfile.mkdtemp()
+    try:
+        run(
+            "soffice",
+            "--headless",
+            "--convert-to",
+            "xlsx:Calc MS Excel 2007 XML",
+            "--outdir",
+            saved,
+            edge("formulas-source.xlsx"),
+        )
+        shutil.copy(
+            os.path.join(saved, "formulas-source.xlsx"), edge("formulas-saved.xlsx")
+        )
+    finally:
+        shutil.rmtree(saved)
+        os.remove(edge("formulas-source.xlsx"))
+
+
 if __name__ == "__main__":
-    images()
-    audio()
-    documents()
-    data()
+    if sys.argv[1:] == ["data-edge"]:
+        data_edge()
+    else:
+        images()
+        audio()
+        documents()
+        data()
+        data_edge()
     print("fixtures written to", HERE)
