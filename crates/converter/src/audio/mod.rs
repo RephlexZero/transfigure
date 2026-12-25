@@ -4,6 +4,8 @@
 
 mod flac;
 mod resample;
+mod tags;
+mod tagwrite;
 
 use std::io::{Read, Seek, SeekFrom};
 
@@ -14,7 +16,7 @@ use symphonia::core::{
     errors::Error as SymphoniaError,
     formats::{FormatOptions, FormatReader},
     io::{MediaSource, MediaSourceStream},
-    meta::{MetadataOptions, MetadataRevision, StandardTagKey},
+    meta::MetadataOptions,
     probe::Hint,
 };
 
@@ -31,25 +33,35 @@ pub fn run(inputs: Vec<Input>, hop: &Hop, job: &Job, out: &mut dyn Sink) -> Resu
     if hop.to == ABOUT {
         return about(input);
     }
-    decode(
-        input.data,
-        &input.id,
-        &mut report,
-        &mut |source, samples| {
-            let writer = match &mut writer {
-                Some(w) => w,
-                None => {
-                    out.begin(&name)?;
-                    writer.insert(Writer::new(&hop.to, source, job.options.quality, out)?)
-                }
-            };
-            done += (samples.len() / source.channels) as u64;
-            if let Some(all) = source.expected {
-                out.step(done.min(all), all);
+    let mut data = input.data;
+    let tags = tags::read(&mut *data);
+    if tags.too_big > 0 {
+        report.note(Note::of(
+            Code::PicturesDropped,
+            tags.too_big,
+            Vec::<String>::new(),
+        ));
+    }
+    decode(data, &input.id, &mut report, &mut |source, samples| {
+        let writer = match &mut writer {
+            Some(w) => w,
+            None => {
+                out.begin(&name)?;
+                writer.insert(Writer::new(
+                    &hop.to,
+                    source,
+                    job.options.quality,
+                    &tags,
+                    out,
+                )?)
             }
-            writer.push(samples, out)
-        },
-    )?;
+        };
+        done += (samples.len() / source.channels) as u64;
+        if let Some(all) = source.expected {
+            out.step(done.min(all), all);
+        }
+        writer.push(samples, out)
+    })?;
     let writer = writer.ok_or_else(no_sound)?;
     writer.notes().into_iter().for_each(|n| report.note(n));
     writer.finish(out)?;
@@ -62,7 +74,7 @@ fn no_sound() -> Fault {
 
 /// The length, as far as the file says.
 fn about(input: Input) -> Result<Report, Fault> {
-    let (format, _, _) = probe(input.data, &input.id)?;
+    let (format, _) = probe(input.data, &input.id)?;
     let params = &format
         .tracks()
         .iter()
@@ -122,10 +134,10 @@ impl MediaSource for Media {
     }
 }
 
-type Probed = (Box<dyn FormatReader>, bool, Vec<u8>);
+type Probed = (Box<dyn FormatReader>, Vec<u8>);
 
-/// Opens the container. Also says whether it carries tags, and returns the
-/// first bytes, which name what the reader can't.
+/// Opens the container, and returns the first bytes, which name what the
+/// reader can't.
 fn probe(mut data: Box<dyn crate::io::Source>, id: &str) -> Result<Probed, Fault> {
     let mut head = Vec::new();
     data.by_ref()
@@ -135,7 +147,7 @@ fn probe(mut data: Box<dyn crate::io::Source>, id: &str) -> Result<Probed, Fault
     data.seek(SeekFrom::Start(0)).map_err(unreadable)?;
     let mut hint = Hint::new();
     hint.with_extension(if id == "pcm" { "wav" } else { id });
-    let mut probed = symphonia::default::get_probe()
+    let probed = symphonia::default::get_probe()
         .format(
             &hint,
             MediaSourceStream::new(Box::new(Media(data)), Default::default()),
@@ -153,12 +165,7 @@ fn probe(mut data: Box<dyn crate::io::Source>, id: &str) -> Result<Probed, Fault
                 Fault::Damaged
             }
         })?;
-    let mut tagged = probed
-        .metadata
-        .get()
-        .is_some_and(|m| m.current().is_some_and(has_tags));
-    tagged |= probed.format.metadata().current().is_some_and(has_tags);
-    Ok((probed.format, tagged, head))
+    Ok((probed.format, head))
 }
 
 /// Hands the whole recording to `take` in blocks of samples in [-1, 1].
@@ -169,10 +176,7 @@ fn decode(
     take: Take,
 ) -> Result<(), Fault> {
     let name = id.to_uppercase();
-    let (mut format, tagged, head) = probe(data, id)?;
-    if tagged {
-        report.note(Note::new(Code::TagsDropped));
-    }
+    let (mut format, head) = probe(data, id)?;
 
     let track = format
         .tracks()
@@ -312,17 +316,6 @@ fn contains(data: &[u8], needle: &[u8]) -> bool {
     data.windows(needle.len()).any(|w| w == needle)
 }
 
-fn has_tags(m: &MetadataRevision) -> bool {
-    use StandardTagKey::{Album, AlbumArtist, Artist, Composer, TrackTitle};
-    !m.visuals().is_empty()
-        || m.tags().iter().any(|t| {
-            matches!(
-                t.std_key,
-                Some(Album | AlbumArtist | Artist | Composer | TrackTitle)
-            )
-        })
-}
-
 fn refusal(name: &str, params: &CodecParameters, head: &[u8], detail: &str) -> Fault {
     let surround = detail.contains("too complex") || detail.contains("program config");
     if params.codec == codecs::CODEC_TYPE_AAC && surround {
@@ -454,6 +447,9 @@ struct Writer {
     folded: bool,
 }
 
+/// What our files say made them.
+const VENDOR: &str = "Transfigure";
+
 const MOST_WAV: u64 = u32::MAX as u64 - 100;
 
 impl Writer {
@@ -461,11 +457,12 @@ impl Writer {
         to: &str,
         source: &Source,
         quality: Option<u8>,
+        tags: &tags::Tags,
         out: &mut dyn Sink,
     ) -> Result<Self, Fault> {
         let kind = match to {
             "wav" => {
-                let head = wav_head(source);
+                let head = wav_head(source, tags);
                 out.write(&head)?;
                 out.body()?;
                 Kind::Wav {
@@ -475,11 +472,12 @@ impl Writer {
             }
             "flac" => {
                 let mut flac = FlacWriter::new(source.channels, source.rate, source.bits)?;
+                flac.add_blocks(&tagwrite::flac_blocks(tags, VENDOR));
                 out.write(&std::mem::take(&mut flac.out))?;
                 out.body()?;
                 Kind::Flac(Box::new(flac))
             }
-            "mp3" => Kind::Mp3(Box::new(Mp3::new(source, quality))),
+            "mp3" => Kind::Mp3(Box::new(Mp3::new(source, quality, tags))),
             _ => return Err(format!("Unsupported audio output: {to}").into()),
         };
         Ok(Self {
@@ -564,7 +562,7 @@ fn quantize(s: f32, bits: u32) -> i32 {
 
 // ── WAV ─────────────────────────────────────────────────
 
-fn wav_head(source: &Source) -> Vec<u8> {
+fn wav_head(source: &Source, tags: &tags::Tags) -> Vec<u8> {
     let (channels, bits) = (source.channels as u32, source.bits);
     let frame = channels * bits / 8;
     let extensible = channels > 2 || bits > 16;
@@ -586,6 +584,7 @@ fn wav_head(source: &Source) -> Vec<u8> {
         out.extend(if named { speakers } else { 0 }.to_le_bytes());
         out.extend(b"\x01\0\0\0\0\0\x10\0\x80\0\0\xaa\0\x38\x9b\x71");
     }
+    out.extend(tagwrite::wav_chunks(tags));
     out.extend(b"data\0\0\0\0");
     out
 }
@@ -630,10 +629,12 @@ struct Mp3 {
     rate: u32,
     /// Nothing has been written yet. The first frame is changed at the end.
     fresh: bool,
+    /// The tag that goes before the first frame.
+    id3: Vec<u8>,
 }
 
 impl Mp3 {
-    fn new(source: &Source, quality: Option<u8>) -> Self {
+    fn new(source: &Source, quality: Option<u8>, tags: &tags::Tags) -> Self {
         let channels = source.channels.min(2);
         let rate = mp3_rate(source.rate);
         Self {
@@ -646,6 +647,7 @@ impl Mp3 {
             channels,
             rate,
             fresh: true,
+            id3: tagwrite::id3(tags).unwrap_or_default(),
         }
     }
 
@@ -673,6 +675,9 @@ impl Mp3 {
 
     fn drain(&mut self, out: &mut dyn Sink) -> Result<(), Fault> {
         while let Ok(packet) = self.encoder.next_packet() {
+            if self.fresh {
+                out.write(&self.id3)?;
+            }
             out.write(&packet)?;
             if std::mem::take(&mut self.fresh) {
                 out.body()?;
@@ -693,7 +698,7 @@ impl Mp3 {
         }
         // The first frame says how long the sound is, known only now.
         match self.encoder.lame_tag_frame() {
-            Some(tag) => out.patch(0, tag),
+            Some(tag) => out.patch(self.id3.len() as u64, tag),
             None => Ok(()),
         }
     }

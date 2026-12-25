@@ -2,6 +2,7 @@
 //! The files come from ffmpeg (see `fixtures/generate.py audio-edge`) or are
 //! made here.
 
+use std::collections::BTreeMap;
 use std::io::Cursor;
 use std::path::Path;
 
@@ -374,18 +375,6 @@ fn adpcm_wavs_convert() {
     assert!((back.tone(1, 500.0) - 0.25).abs() < 0.01);
 }
 
-#[test]
-fn tags_that_are_left_behind_are_mentioned() {
-    let tagged = try_convert(&fixture("tagged.mp3"), "mp3", "flac", 85).unwrap();
-    assert!(
-        tagged.notes.iter().any(|n| n.contains("artist")),
-        "{:?}",
-        tagged.notes
-    );
-    let plain = try_convert(&fixture("gapless.mp3"), "mp3", "flac", 85).unwrap();
-    assert_eq!(plain.notes, Vec::<String>::new());
-}
-
 // ── Damage ──────────────────────────────────────────────
 
 #[test]
@@ -416,4 +405,396 @@ fn a_recording_that_was_cut_short_says_so() {
         "{:?}",
         out.notes
     );
+}
+
+// ── Tags ────────────────────────────────────────────────
+
+/// What a file says, read here by code that doesn't share a line with the
+/// converter. The expected values are what ffprobe and metaflac read from the
+/// sources, which `fixtures/audio/generate_tags.py` makes with ffmpeg.
+#[derive(Debug, Default, PartialEq)]
+struct Found {
+    fields: BTreeMap<&'static str, String>,
+    cover: Option<(String, Vec<u8>)>,
+}
+
+const ALL: [(&str, &str); 10] = [
+    ("title", "Tëst Söng"),
+    ("artist", "Ärtist 歌"),
+    ("album", "Älbum"),
+    ("album artist", "Album Ärtist"),
+    ("track", "3/12"),
+    ("disc", "1/2"),
+    ("date", "2021"),
+    ("genre", "Jazz"),
+    ("composer", "Cömposer"),
+    ("comment", "A comment"),
+];
+
+fn wanted(keys: &[&str], cover: bool) -> Found {
+    Found {
+        fields: ALL
+            .iter()
+            .filter(|(k, _)| keys.contains(k))
+            .map(|(k, v)| (*k, v.to_string()))
+            .collect(),
+        cover: cover.then(|| ("image/jpeg".to_string(), fixture("tags_cover.jpg"))),
+    }
+}
+
+fn be(b: &[u8]) -> usize {
+    b.iter().fold(0, |n, x| n << 8 | *x as usize)
+}
+
+fn le(b: &[u8]) -> usize {
+    b.iter().rev().fold(0, |n, x| n << 8 | *x as usize)
+}
+
+/// An ID3v2.4 tag as we write it: UTF-8 text and a front cover.
+fn id3_found(tag: &[u8]) -> Found {
+    assert_eq!(&tag[..5], b"ID3\x04\0", "an ID3v2.4 tag");
+    let size = tag[6..10].iter().fold(0, |n, b| n << 7 | *b as usize);
+    let mut found = Found::default();
+    let mut at = 10;
+    while at < 10 + size {
+        let id = std::str::from_utf8(&tag[at..at + 4]).unwrap();
+        let n = tag[at + 4..at + 8]
+            .iter()
+            .fold(0, |n, b| n << 7 | *b as usize);
+        let body = &tag[at + 10..at + 10 + n];
+        at += 10 + n;
+        let key = match id {
+            "TIT2" => "title",
+            "TPE1" => "artist",
+            "TALB" => "album",
+            "TPE2" => "album artist",
+            "TRCK" => "track",
+            "TPOS" => "disc",
+            "TDRC" => "date",
+            "TCON" => "genre",
+            "TCOM" => "composer",
+            "COMM" => {
+                assert_eq!(
+                    &body[..5],
+                    b"\x03XXX\0",
+                    "an unknown language, no description"
+                );
+                found
+                    .fields
+                    .insert("comment", String::from_utf8(body[5..].to_vec()).unwrap());
+                continue;
+            }
+            "APIC" => {
+                let mime_end = body[1..].iter().position(|b| *b == 0).unwrap() + 1;
+                assert_eq!(
+                    &body[mime_end + 1..mime_end + 3],
+                    [3, 0],
+                    "front cover, no description"
+                );
+                found.cover = Some((
+                    String::from_utf8(body[1..mime_end].to_vec()).unwrap(),
+                    body[mime_end + 3..].to_vec(),
+                ));
+                continue;
+            }
+            other => panic!("{other} was written, and it is not one of the tags"),
+        };
+        assert_eq!(body[0], 3, "{id} is UTF-8");
+        found
+            .fields
+            .insert(key, String::from_utf8(body[1..].to_vec()).unwrap());
+    }
+    found
+}
+
+/// Width and height from the first baseline frame header of a JPEG, or zeros.
+fn jpeg_size(jpeg: &[u8]) -> (usize, usize) {
+    match jpeg.windows(2).position(|w| w == [0xff, 0xc0]) {
+        Some(at) => (be(&jpeg[at + 7..at + 9]), be(&jpeg[at + 5..at + 7])),
+        None => (0, 0),
+    }
+}
+
+fn mp3_found(mp3: &[u8]) -> Found {
+    id3_found(mp3)
+}
+
+fn flac_found(flac: &[u8]) -> Found {
+    let mut found = Found::default();
+    let mut at = 4;
+    loop {
+        let (last, kind, size) = (
+            flac[at] & 0x80 != 0,
+            flac[at] & 0x7f,
+            be(&flac[at + 1..at + 4]),
+        );
+        let body = &flac[at + 4..at + 4 + size];
+        at += 4 + size;
+        match kind {
+            0 => {}
+            4 => {
+                let vendor = le(&body[..4]);
+                let mut p = 4 + vendor + 4;
+                for _ in 0..le(&body[4 + vendor..p]) {
+                    let n = le(&body[p..p + 4]);
+                    let field = std::str::from_utf8(&body[p + 4..p + 4 + n]).unwrap();
+                    p += 4 + n;
+                    let (key, value) = field.split_once('=').unwrap();
+                    let key = match key {
+                        "TITLE" => "title",
+                        "ARTIST" => "artist",
+                        "ALBUM" => "album",
+                        "ALBUMARTIST" => "album artist",
+                        "TRACKNUMBER" => "track",
+                        "DISCNUMBER" => "disc",
+                        "DATE" => "date",
+                        "GENRE" => "genre",
+                        "COMPOSER" => "composer",
+                        "COMMENT" => "comment",
+                        other => panic!("{other} was written"),
+                    };
+                    found.fields.insert(key, value.to_string());
+                }
+            }
+            6 => {
+                assert_eq!(be(&body[..4]), 3, "a front cover");
+                let mime = be(&body[4..8]);
+                let mut p = 8 + mime;
+                let desc = be(&body[p..p + 4]);
+                p += 4 + desc + 16;
+                let n = be(&body[p..p + 4]);
+                let (w, h) = (
+                    be(&body[8 + mime + 4 + desc..][..4]),
+                    be(&body[8 + mime + 8 + desc..][..4]),
+                );
+                let picture = body[p + 4..p + 4 + n].to_vec();
+                assert_eq!((w, h), jpeg_size(&picture), "the picture's size is stated");
+                found.cover = Some((
+                    String::from_utf8(body[8..8 + mime].to_vec()).unwrap(),
+                    picture,
+                ));
+            }
+            other => panic!("block {other} was written"),
+        }
+        if last {
+            return found;
+        }
+    }
+}
+
+/// `LIST` `INFO` and the `id3 ` chunk of a WAV file, in the order they sit.
+fn wav_found(wav: &[u8]) -> (Found, Option<Found>) {
+    let (mut info, mut id3) = (Found::default(), None);
+    let mut at = 12;
+    while at + 8 <= wav.len() {
+        let (id, size) = (&wav[at..at + 4], le(&wav[at + 4..at + 8]));
+        let body = &wav[at + 8..at + 8 + size];
+        at += 8 + size + size % 2;
+        match id {
+            b"LIST" => {
+                assert_eq!(&body[..4], b"INFO");
+                let mut p = 4;
+                while p < body.len() {
+                    let n = le(&body[p + 4..p + 8]);
+                    let text = &body[p + 8..p + 8 + n];
+                    p += 8 + n + n % 2;
+                    let key = match &body[p - 8 - n - n % 2..][..4] {
+                        b"INAM" => "title",
+                        b"IART" => "artist",
+                        b"IPRD" => "album",
+                        b"ITRK" => "track",
+                        b"ICRD" => "date",
+                        b"IGNR" => "genre",
+                        b"IMUS" => "composer",
+                        b"ICMT" => "comment",
+                        other => panic!("{other:?} was written"),
+                    };
+                    let text = std::str::from_utf8(text).unwrap().trim_end_matches('\0');
+                    info.fields.insert(key, text.to_string());
+                }
+            }
+            b"id3 " => id3 = Some(id3_found(body)),
+            _ => {}
+        }
+    }
+    (info, id3)
+}
+
+#[test]
+fn aud2_tags_and_the_cover_come_across_every_pair() {
+    let everything: Vec<&str> = ALL.iter().map(|(k, _)| *k).collect();
+    let sources: [(&str, &str, Found); 11] = [
+        ("tags_v24.mp3", "mp3", wanted(&everything, true)),
+        ("tags_v23.mp3", "mp3", wanted(&everything, true)),
+        ("tags.m4a", "m4a", wanted(&everything, true)),
+        ("tags_alac.m4a", "m4a", wanted(&everything, true)),
+        ("tags.flac", "flac", wanted(&everything, true)),
+        ("tags.ogg", "ogg", wanted(&everything, true)),
+        ("tags_flac.ogg", "ogg", wanted(&everything, true)),
+        ("tags.aiff", "aiff", wanted(&everything, true)),
+        ("tags.wav", "wav", wanted(&everything, true)),
+        (
+            "tags_info.wav",
+            "wav",
+            wanted(
+                &[
+                    "title", "artist", "album", "track", "date", "genre", "comment",
+                ],
+                false,
+            ),
+        ),
+        (
+            "tags_v1.mp3",
+            "mp3",
+            Found {
+                fields: [
+                    ("title", "Test Song"),
+                    ("artist", "Artist"),
+                    ("album", "Album"),
+                    ("track", "3"),
+                    ("date", "2021"),
+                    ("genre", "Jazz"),
+                    ("comment", "Note"),
+                ]
+                .map(|(k, v)| (k, v.to_string()))
+                .into(),
+                cover: None,
+            },
+        ),
+    ];
+    for (name, from, want) in sources {
+        for to in ["mp3", "flac", "wav"] {
+            let out = convert(&fixture(name), from, to);
+            let what = format!("{name} to {to}");
+            match to {
+                "mp3" => assert_eq!(mp3_found(&out), want, "{what}"),
+                "flac" => assert_eq!(flac_found(&out), want, "{what}"),
+                _ => {
+                    let (info, id3) = wav_found(&out);
+                    let plain = want.fields.iter().all(|(_, v)| v.is_ascii());
+                    // The tag chunk is there for the cover and for letters
+                    // that LIST INFO can't be trusted with.
+                    let (full, _) = (want.cover.is_some(), ());
+                    match id3 {
+                        Some(id3) => assert_eq!(id3, want, "{what}"),
+                        None => assert!(!full && plain, "{what}: no id3 chunk"),
+                    }
+                    for (k, v) in &info.fields {
+                        assert_eq!(want.fields.get(k), Some(v), "{what}: INFO {k}");
+                    }
+                    assert!(info.fields.contains_key("title"), "{what}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn tags_are_carried_and_not_reported_as_lost() {
+    let out = try_convert(&fixture("tagged.mp3"), "mp3", "flac", 85).unwrap();
+    assert_eq!(out.notes, Vec::<String>::new());
+    let found = flac_found(&out.files[0].data);
+    assert_eq!(found.fields["title"], "Song");
+    assert_eq!(found.fields["artist"], "Singer");
+    assert!(found.cover.is_some());
+    let plain = try_convert(&fixture("gapless.mp3"), "mp3", "flac", 85).unwrap();
+    assert_eq!(plain.notes, Vec::<String>::new());
+}
+
+#[test]
+fn what_is_private_stays_in_the_source() {
+    for (name, from) in [("tags_private.mp3", "mp3"), ("tags_private.m4a", "m4a")] {
+        let source = fixture(name);
+        let has = |data: &[u8], needle: &[u8]| data.windows(needle.len()).any(|w| w == needle);
+        for needle in [
+            &b"buyer@example.com"[..],
+            b"Mr Buyer",
+            b"Secret Encoder",
+            b"hidden",
+            b"+51.38",
+        ] {
+            assert!(
+                has(&source, needle) || needle == b"hidden" || name.ends_with("mp3"),
+                "{name}"
+            );
+        }
+        for to in ["mp3", "flac", "wav"] {
+            let out = convert(&source, from, to);
+            for needle in [
+                &b"buyer@example.com"[..],
+                b"Mr Buyer",
+                b"Secret Encoder",
+                b"hidden",
+                b"+51.38",
+                b"PRIV",
+                b"GEOB",
+                b"apID",
+                b"ownr",
+            ] {
+                assert!(
+                    !has(&out, needle),
+                    "{name} to {to} carries {}",
+                    String::from_utf8_lossy(needle)
+                );
+            }
+            if to == "mp3" {
+                assert_eq!(id3_found(&out).fields["title"], "Tëst Söng");
+            }
+        }
+    }
+}
+
+/// A WAV file with an ID3v2.4 tag in an `id3 ` chunk, after the sound.
+fn wav_with_id3(frames: &[(&str, Vec<u8>)]) -> Vec<u8> {
+    let sync = |n: usize| {
+        [
+            (n >> 21 & 127) as u8,
+            (n >> 14 & 127) as u8,
+            (n >> 7 & 127) as u8,
+            (n & 127) as u8,
+        ]
+    };
+    let mut body = Vec::new();
+    for (id, data) in frames {
+        body.extend(id.as_bytes());
+        body.extend(sync(data.len()));
+        body.extend([0, 0]);
+        body.extend(data);
+    }
+    let mut tag = b"ID3\x04\0\0".to_vec();
+    tag.extend(sync(body.len()));
+    tag.extend(body);
+    let mut file = wav(1, 8000, 16, &voice(8000, 1, 1));
+    file.extend(b"id3 ");
+    file.extend((tag.len() as u32).to_le_bytes());
+    file.extend(&tag);
+    if tag.len() % 2 == 1 {
+        file.push(0);
+    }
+    let riff = (file.len() - 8) as u32;
+    file[4..8].copy_from_slice(&riff.to_le_bytes());
+    file
+}
+
+#[test]
+fn a_cover_over_ten_megabytes_is_left_out_with_a_note() {
+    let cover = |size: usize| {
+        let mut body = b"\0image/jpeg\0\x03\0\xff\xd8\xff".to_vec();
+        body.resize(body.len() + size, 7);
+        body
+    };
+    let title = ("TIT2", [&[3u8][..], b"Kept"].concat());
+    for (size, kept) in [(10_000_000 - 3, true), (10_000_000 - 2, false)] {
+        let source = wav_with_id3(&[title.clone(), ("APIC", cover(size))]);
+        let out = try_convert(&source, "wav", "flac", 85).unwrap();
+        let found = flac_found(&out.files[0].data);
+        assert_eq!(found.fields["title"], "Kept");
+        assert_eq!(found.cover.is_some(), kept, "{size}");
+        assert_eq!(
+            out.notes.iter().any(|n| n.contains("left out")),
+            !kept,
+            "{size}: {:?}",
+            out.notes
+        );
+    }
 }
