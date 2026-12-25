@@ -49,6 +49,14 @@ impl FlacWriter {
         })
     }
 
+    /// Metadata blocks that follow STREAMINFO, as `tagwrite` makes them.
+    pub fn add_blocks(&mut self, blocks: &[u8]) {
+        if !blocks.is_empty() {
+            self.out[4] &= 0x7f;
+            self.out.extend_from_slice(blocks);
+        }
+    }
+
     pub fn push(&mut self, samples: impl Iterator<Item = i32>) {
         for s in samples {
             self.waiting.push(s);

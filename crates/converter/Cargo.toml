@@ -41,6 +41,8 @@ resvg = { version = "0.44", default-features = false, optional = true }
 symphonia = { version = "0.5", default-features = false, features = ["mp3", "flac", "vorbis", "ogg", "wav", "pcm", "aac", "alac", "isomp4", "aiff", "caf", "adpcm", "mp2"], optional = true }
 # MP3 encoding (pure Rust). Pinned: this version was read before it was used.
 rusty_mp3 = { version = "=1.8.0", optional = true }
+# Opus decoding (pure Rust). Pinned: this version was read before it was used.
+opus-decoder = { version = "=0.1.1", optional = true }
 # FLAC files carry a checksum of their sound.
 md5 = { package = "md-5", version = "0.10", optional = true }
 
@@ -70,7 +72,7 @@ heic = ["dep:heic"]
 webp = ["dep:zenwebp"]
 avif = ["dep:image", "image?/avif"]
 svg = ["dep:resvg", "dep:flate2"]
-audio = ["dep:symphonia", "dep:rusty_mp3", "dep:md5"]
+audio = ["dep:symphonia", "dep:rusty_mp3", "dep:md5", "dep:opus-decoder"]
 audio-more = ["audio"]
 doc = ["text", "xml", "zip", "dep:comrak", "dep:html5ever", "dep:base64"]
 pdf = ["dep:flate2", "dep:unicode-normalization"]

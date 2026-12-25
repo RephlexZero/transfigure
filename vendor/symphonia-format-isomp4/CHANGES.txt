@@ -1,0 +1,8 @@
+symphonia-format-isomp4 0.5.5 by Philip Deljanov and the Symphonia authors,
+under the Mozilla Public License 2.0 (see LICENSE), changed so that a damaged
+file gets an error instead of a panic or gigabytes of memory:
+
+- src/atoms/{co64,stco,stsc,stsz,stts}.rs: tables are not given room for
+  more than 4096 entries before any have been read.
+- src/atoms/{esds,hdlr,ilst,stsc,stts}.rs: atoms shorter than their fixed
+  part, chunks numbered zero and sums that overflow are handled.

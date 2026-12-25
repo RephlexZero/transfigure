@@ -1,0 +1,5 @@
+symphonia-codec-aac 0.5.5 by Philip Deljanov and the Symphonia authors,
+under the Mozilla Public License 2.0 (see LICENSE), changed so that a damaged
+file gets an error instead of a panic or gigabytes of memory:
+
+- src/aac/ics/mod.rs: more sections than there are bands is an error.

@@ -2,6 +2,7 @@
 //! The files come from ffmpeg (see `fixtures/generate.py audio-edge`) or are
 //! made here.
 
+use std::collections::BTreeMap;
 use std::io::Cursor;
 use std::path::Path;
 
@@ -363,7 +364,7 @@ fn a_kind_of_sound_that_cannot_be_read_is_refused_by_name() {
     let refusal =
         |name: &str, from: &str| try_convert(&fixture(name), from, "mp3", 85).unwrap_err();
     assert!(refusal("surround.m4a", "m4a").contains("surround sound in AAC"));
-    assert!(refusal("opus.ogg", "ogg").contains("Opus"));
+    assert!(refusal("opus_surround.ogg", "ogg").contains("surround sound in Opus"));
     let empty = try_convert(b"", "mp3", "wav", 85).unwrap_err();
     assert!(empty.contains("empty"), "{empty}");
 }
@@ -372,18 +373,6 @@ fn a_kind_of_sound_that_cannot_be_read_is_refused_by_name() {
 fn adpcm_wavs_convert() {
     let back = Sound::read(&convert(&fixture("adpcm.wav"), "wav", "wav"));
     assert!((back.tone(1, 500.0) - 0.25).abs() < 0.01);
-}
-
-#[test]
-fn tags_that_are_left_behind_are_mentioned() {
-    let tagged = try_convert(&fixture("tagged.mp3"), "mp3", "flac", 85).unwrap();
-    assert!(
-        tagged.notes.iter().any(|n| n.contains("artist")),
-        "{:?}",
-        tagged.notes
-    );
-    let plain = try_convert(&fixture("gapless.mp3"), "mp3", "flac", 85).unwrap();
-    assert_eq!(plain.notes, Vec::<String>::new());
 }
 
 // ── Damage ──────────────────────────────────────────────
@@ -415,5 +404,800 @@ fn a_recording_that_was_cut_short_says_so() {
         out.notes.iter().any(|n| n.contains("cut short")),
         "{:?}",
         out.notes
+    );
+}
+
+// ── Tags ────────────────────────────────────────────────
+
+/// What a file says, read here by code that doesn't share a line with the
+/// converter. The expected values are what ffprobe and metaflac read from the
+/// sources, which `fixtures/audio/generate_tags.py` makes with ffmpeg.
+#[derive(Debug, Default, PartialEq)]
+struct Found {
+    fields: BTreeMap<&'static str, String>,
+    cover: Option<(String, Vec<u8>)>,
+}
+
+const ALL: [(&str, &str); 10] = [
+    ("title", "Tëst Söng"),
+    ("artist", "Ärtist 歌"),
+    ("album", "Älbum"),
+    ("album artist", "Album Ärtist"),
+    ("track", "3/12"),
+    ("disc", "1/2"),
+    ("date", "2021"),
+    ("genre", "Jazz"),
+    ("composer", "Cömposer"),
+    ("comment", "A comment"),
+];
+
+fn wanted(keys: &[&str], cover: bool) -> Found {
+    Found {
+        fields: ALL
+            .iter()
+            .filter(|(k, _)| keys.contains(k))
+            .map(|(k, v)| (*k, v.to_string()))
+            .collect(),
+        cover: cover.then(|| ("image/jpeg".to_string(), fixture("tags_cover.jpg"))),
+    }
+}
+
+fn be(b: &[u8]) -> usize {
+    b.iter().fold(0, |n, x| n << 8 | *x as usize)
+}
+
+fn le(b: &[u8]) -> usize {
+    b.iter().rev().fold(0, |n, x| n << 8 | *x as usize)
+}
+
+/// An ID3v2.4 tag as we write it: UTF-8 text and a front cover.
+fn id3_found(tag: &[u8]) -> Found {
+    assert_eq!(&tag[..5], b"ID3\x04\0", "an ID3v2.4 tag");
+    let size = tag[6..10].iter().fold(0, |n, b| n << 7 | *b as usize);
+    let mut found = Found::default();
+    let mut at = 10;
+    while at < 10 + size {
+        let id = std::str::from_utf8(&tag[at..at + 4]).unwrap();
+        let n = tag[at + 4..at + 8]
+            .iter()
+            .fold(0, |n, b| n << 7 | *b as usize);
+        let body = &tag[at + 10..at + 10 + n];
+        at += 10 + n;
+        let key = match id {
+            "TIT2" => "title",
+            "TPE1" => "artist",
+            "TALB" => "album",
+            "TPE2" => "album artist",
+            "TRCK" => "track",
+            "TPOS" => "disc",
+            "TDRC" => "date",
+            "TCON" => "genre",
+            "TCOM" => "composer",
+            "COMM" => {
+                assert_eq!(
+                    &body[..5],
+                    b"\x03XXX\0",
+                    "an unknown language, no description"
+                );
+                found
+                    .fields
+                    .insert("comment", String::from_utf8(body[5..].to_vec()).unwrap());
+                continue;
+            }
+            "APIC" => {
+                let mime_end = body[1..].iter().position(|b| *b == 0).unwrap() + 1;
+                assert_eq!(
+                    &body[mime_end + 1..mime_end + 3],
+                    [3, 0],
+                    "front cover, no description"
+                );
+                found.cover = Some((
+                    String::from_utf8(body[1..mime_end].to_vec()).unwrap(),
+                    body[mime_end + 3..].to_vec(),
+                ));
+                continue;
+            }
+            other => panic!("{other} was written, and it is not one of the tags"),
+        };
+        assert_eq!(body[0], 3, "{id} is UTF-8");
+        found
+            .fields
+            .insert(key, String::from_utf8(body[1..].to_vec()).unwrap());
+    }
+    found
+}
+
+/// Width and height from the first baseline frame header of a JPEG, or zeros.
+fn jpeg_size(jpeg: &[u8]) -> (usize, usize) {
+    match jpeg.windows(2).position(|w| w == [0xff, 0xc0]) {
+        Some(at) => (be(&jpeg[at + 7..at + 9]), be(&jpeg[at + 5..at + 7])),
+        None => (0, 0),
+    }
+}
+
+fn mp3_found(mp3: &[u8]) -> Found {
+    id3_found(mp3)
+}
+
+fn flac_found(flac: &[u8]) -> Found {
+    let mut found = Found::default();
+    let mut at = 4;
+    loop {
+        let (last, kind, size) = (
+            flac[at] & 0x80 != 0,
+            flac[at] & 0x7f,
+            be(&flac[at + 1..at + 4]),
+        );
+        let body = &flac[at + 4..at + 4 + size];
+        at += 4 + size;
+        match kind {
+            0 => {}
+            4 => {
+                let vendor = le(&body[..4]);
+                let mut p = 4 + vendor + 4;
+                for _ in 0..le(&body[4 + vendor..p]) {
+                    let n = le(&body[p..p + 4]);
+                    let field = std::str::from_utf8(&body[p + 4..p + 4 + n]).unwrap();
+                    p += 4 + n;
+                    let (key, value) = field.split_once('=').unwrap();
+                    let key = match key {
+                        "TITLE" => "title",
+                        "ARTIST" => "artist",
+                        "ALBUM" => "album",
+                        "ALBUMARTIST" => "album artist",
+                        "TRACKNUMBER" => "track",
+                        "DISCNUMBER" => "disc",
+                        "DATE" => "date",
+                        "GENRE" => "genre",
+                        "COMPOSER" => "composer",
+                        "COMMENT" => "comment",
+                        other => panic!("{other} was written"),
+                    };
+                    found.fields.insert(key, value.to_string());
+                }
+            }
+            6 => {
+                assert_eq!(be(&body[..4]), 3, "a front cover");
+                let mime = be(&body[4..8]);
+                let mut p = 8 + mime;
+                let desc = be(&body[p..p + 4]);
+                p += 4 + desc + 16;
+                let n = be(&body[p..p + 4]);
+                let (w, h) = (
+                    be(&body[8 + mime + 4 + desc..][..4]),
+                    be(&body[8 + mime + 8 + desc..][..4]),
+                );
+                let picture = body[p + 4..p + 4 + n].to_vec();
+                assert_eq!((w, h), jpeg_size(&picture), "the picture's size is stated");
+                found.cover = Some((
+                    String::from_utf8(body[8..8 + mime].to_vec()).unwrap(),
+                    picture,
+                ));
+            }
+            other => panic!("block {other} was written"),
+        }
+        if last {
+            return found;
+        }
+    }
+}
+
+/// `LIST` `INFO` and the `id3 ` chunk of a WAV file, in the order they sit.
+fn wav_found(wav: &[u8]) -> (Found, Option<Found>) {
+    let (mut info, mut id3) = (Found::default(), None);
+    let mut at = 12;
+    while at + 8 <= wav.len() {
+        let (id, size) = (&wav[at..at + 4], le(&wav[at + 4..at + 8]));
+        let body = &wav[at + 8..at + 8 + size];
+        at += 8 + size + size % 2;
+        match id {
+            b"LIST" => {
+                assert_eq!(&body[..4], b"INFO");
+                let mut p = 4;
+                while p < body.len() {
+                    let n = le(&body[p + 4..p + 8]);
+                    let text = &body[p + 8..p + 8 + n];
+                    p += 8 + n + n % 2;
+                    let key = match &body[p - 8 - n - n % 2..][..4] {
+                        b"INAM" => "title",
+                        b"IART" => "artist",
+                        b"IPRD" => "album",
+                        b"ITRK" => "track",
+                        b"ICRD" => "date",
+                        b"IGNR" => "genre",
+                        b"IMUS" => "composer",
+                        b"ICMT" => "comment",
+                        other => panic!("{other:?} was written"),
+                    };
+                    let text = std::str::from_utf8(text).unwrap().trim_end_matches('\0');
+                    info.fields.insert(key, text.to_string());
+                }
+            }
+            b"id3 " => id3 = Some(id3_found(body)),
+            _ => {}
+        }
+    }
+    (info, id3)
+}
+
+#[test]
+fn aud2_tags_and_the_cover_come_across_every_pair() {
+    let everything: Vec<&str> = ALL.iter().map(|(k, _)| *k).collect();
+    let sources: [(&str, &str, Found); 13] = [
+        ("tags_opus.ogg", "opus", wanted(&everything, true)),
+        ("tags_opus.ogg", "ogg", wanted(&everything, true)),
+        ("tags_v24.mp3", "mp3", wanted(&everything, true)),
+        ("tags_v23.mp3", "mp3", wanted(&everything, true)),
+        ("tags.m4a", "m4a", wanted(&everything, true)),
+        ("tags_alac.m4a", "m4a", wanted(&everything, true)),
+        ("tags.flac", "flac", wanted(&everything, true)),
+        ("tags.ogg", "ogg", wanted(&everything, true)),
+        ("tags_flac.ogg", "ogg", wanted(&everything, true)),
+        ("tags.aiff", "aiff", wanted(&everything, true)),
+        ("tags.wav", "wav", wanted(&everything, true)),
+        (
+            "tags_info.wav",
+            "wav",
+            wanted(
+                &[
+                    "title", "artist", "album", "track", "date", "genre", "comment",
+                ],
+                false,
+            ),
+        ),
+        (
+            "tags_v1.mp3",
+            "mp3",
+            Found {
+                fields: [
+                    ("title", "Test Song"),
+                    ("artist", "Artist"),
+                    ("album", "Album"),
+                    ("track", "3"),
+                    ("date", "2021"),
+                    ("genre", "Jazz"),
+                    ("comment", "Note"),
+                ]
+                .map(|(k, v)| (k, v.to_string()))
+                .into(),
+                cover: None,
+            },
+        ),
+    ];
+    for (name, from, want) in sources {
+        for to in ["mp3", "flac", "wav"] {
+            let out = convert(&fixture(name), from, to);
+            let what = format!("{name} to {to}");
+            match to {
+                "mp3" => assert_eq!(mp3_found(&out), want, "{what}"),
+                "flac" => assert_eq!(flac_found(&out), want, "{what}"),
+                _ => {
+                    let (info, id3) = wav_found(&out);
+                    let plain = want.fields.iter().all(|(_, v)| v.is_ascii());
+                    // The tag chunk is there for the cover and for letters
+                    // that LIST INFO can't be trusted with.
+                    let (full, _) = (want.cover.is_some(), ());
+                    match id3 {
+                        Some(id3) => assert_eq!(id3, want, "{what}"),
+                        None => assert!(!full && plain, "{what}: no id3 chunk"),
+                    }
+                    for (k, v) in &info.fields {
+                        assert_eq!(want.fields.get(k), Some(v), "{what}: INFO {k}");
+                    }
+                    assert!(info.fields.contains_key("title"), "{what}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn tags_are_carried_and_not_reported_as_lost() {
+    let out = try_convert(&fixture("tagged.mp3"), "mp3", "flac", 85).unwrap();
+    assert_eq!(out.notes, Vec::<String>::new());
+    let found = flac_found(&out.files[0].data);
+    assert_eq!(found.fields["title"], "Song");
+    assert_eq!(found.fields["artist"], "Singer");
+    assert!(found.cover.is_some());
+    let plain = try_convert(&fixture("gapless.mp3"), "mp3", "flac", 85).unwrap();
+    assert_eq!(plain.notes, Vec::<String>::new());
+}
+
+#[test]
+fn what_is_private_stays_in_the_source() {
+    for (name, from) in [("tags_private.mp3", "mp3"), ("tags_private.m4a", "m4a")] {
+        let source = fixture(name);
+        let has = |data: &[u8], needle: &[u8]| data.windows(needle.len()).any(|w| w == needle);
+        for needle in [
+            &b"buyer@example.com"[..],
+            b"Mr Buyer",
+            b"Secret Encoder",
+            b"hidden",
+            b"+51.38",
+        ] {
+            assert!(
+                has(&source, needle) || needle == b"hidden" || name.ends_with("mp3"),
+                "{name}"
+            );
+        }
+        for to in ["mp3", "flac", "wav"] {
+            let out = convert(&source, from, to);
+            for needle in [
+                &b"buyer@example.com"[..],
+                b"Mr Buyer",
+                b"Secret Encoder",
+                b"hidden",
+                b"+51.38",
+                b"PRIV",
+                b"GEOB",
+                b"apID",
+                b"ownr",
+            ] {
+                assert!(
+                    !has(&out, needle),
+                    "{name} to {to} carries {}",
+                    String::from_utf8_lossy(needle)
+                );
+            }
+            if to == "mp3" {
+                assert_eq!(id3_found(&out).fields["title"], "Tëst Söng");
+            }
+        }
+    }
+}
+
+/// A WAV file with an ID3v2.4 tag in an `id3 ` chunk, after the sound.
+fn wav_with_id3(frames: &[(&str, Vec<u8>)]) -> Vec<u8> {
+    let sync = |n: usize| {
+        [
+            (n >> 21 & 127) as u8,
+            (n >> 14 & 127) as u8,
+            (n >> 7 & 127) as u8,
+            (n & 127) as u8,
+        ]
+    };
+    let mut body = Vec::new();
+    for (id, data) in frames {
+        body.extend(id.as_bytes());
+        body.extend(sync(data.len()));
+        body.extend([0, 0]);
+        body.extend(data);
+    }
+    let mut tag = b"ID3\x04\0\0".to_vec();
+    tag.extend(sync(body.len()));
+    tag.extend(body);
+    let mut file = wav(1, 8000, 16, &voice(8000, 1, 1));
+    file.extend(b"id3 ");
+    file.extend((tag.len() as u32).to_le_bytes());
+    file.extend(&tag);
+    if tag.len() % 2 == 1 {
+        file.push(0);
+    }
+    let riff = (file.len() - 8) as u32;
+    file[4..8].copy_from_slice(&riff.to_le_bytes());
+    file
+}
+
+#[test]
+fn a_cover_over_ten_megabytes_is_left_out_with_a_note() {
+    let cover = |size: usize| {
+        let mut body = b"\0image/jpeg\0\x03\0\xff\xd8\xff".to_vec();
+        body.resize(body.len() + size, 7);
+        body
+    };
+    let title = ("TIT2", [&[3u8][..], b"Kept"].concat());
+    for (size, kept) in [(10_000_000 - 3, true), (10_000_000 - 2, false)] {
+        let source = wav_with_id3(&[title.clone(), ("APIC", cover(size))]);
+        let out = try_convert(&source, "wav", "flac", 85).unwrap();
+        let found = flac_found(&out.files[0].data);
+        assert_eq!(found.fields["title"], "Kept");
+        assert_eq!(found.cover.is_some(), kept, "{size}");
+        assert_eq!(
+            out.notes.iter().any(|n| n.contains("left out")),
+            !kept,
+            "{size}: {:?}",
+            out.notes
+        );
+    }
+}
+
+// ── Where the sound starts and ends ─────────────────────
+
+/// What ffmpeg decodes from each `gapless` file is stored beside it.
+#[test]
+fn aud12_lossy_sound_starts_and_ends_where_ffmpeg_puts_them() {
+    for (name, from) in [
+        ("gapless.m4a", "m4a"),
+        ("gapless8k.mp3", "mp3"),
+        ("gapless.ogg", "ogg"),
+    ] {
+        let ours = Sound::read(&convert(&fixture(name), from, "wav"));
+        let theirs = Sound::read(&fixture(&format!("{name}.wav")));
+        assert_eq!(ours.frames(), theirs.frames(), "{name}");
+        let worst = ours
+            .samples
+            .iter()
+            .zip(&theirs.samples)
+            .map(|(a, b)| (a - b).abs())
+            .max()
+            .unwrap();
+        // The decoders round differently; a start that was a sample off
+        // would differ by thousands here.
+        assert!(worst <= 2, "{name}: {worst} steps apart");
+    }
+}
+
+/// ffmpeg ignores `iTunSMPB`, and decodes this file with its encoder delay
+/// and padding: 4096 frames. iTunes and this converter trim them.
+#[test]
+fn aud12_an_itunes_delay_without_an_edit_list_is_trimmed() {
+    let trimmed = Sound::read(&convert(&fixture("gapless_smpb.m4a"), "m4a", "wav"));
+    let with_edit_list = Sound::read(&fixture("gapless.m4a.wav"));
+    assert_eq!(trimmed.frames(), 2400);
+    let worst = trimmed
+        .samples
+        .iter()
+        .zip(&with_edit_list.samples)
+        .map(|(a, b)| (a - b).abs())
+        .max()
+        .unwrap();
+    assert!(worst <= 2, "{worst} steps apart");
+}
+
+#[test]
+fn aud12_the_length_an_m4a_reports_leaves_out_the_encoder_delay() {
+    let said = |name| {
+        let out = try_convert(&fixture(name), "m4a", formats::ABOUT, 85).unwrap();
+        out.report.seconds.unwrap()
+    };
+    assert!((said("gapless.m4a") - 0.3).abs() < 1e-9);
+    assert!((said("gapless_smpb.m4a") - 0.3).abs() < 1e-9);
+}
+
+/// The first frame of an MP3 we write says how many frames come first and
+/// last that aren't sound. ffmpeg and players use it to trim.
+#[test]
+fn aud12_the_mp3_we_write_states_its_delay_and_padding() {
+    for (rate, channels, frames) in [
+        (44_100, 2u16, 20_000),
+        (8000, 1, 3_001),
+        (22_050, 1, 5_000),
+        (48_000, 2, 1),
+    ] {
+        let source = voice(rate, channels as usize, 1);
+        let source = &source[..frames * channels as usize];
+        let mp3 = convert(&wav(channels, rate, 16, source), "wav", "mp3");
+        let find = |tag: &[u8]| mp3.windows(tag.len()).position(|w| w == tag);
+        let counted = be(&mp3[find(b"Xing").or(find(b"Info")).unwrap()..][8..12]);
+        let lame = find(b"LAME").unwrap();
+        let (a, b, c) = (
+            mp3[lame + 21] as usize,
+            mp3[lame + 22] as usize,
+            mp3[lame + 23] as usize,
+        );
+        let (delay, padding) = (a << 4 | b >> 4, (b & 15) << 8 | c);
+        let per_frame = if rate >= 32_000 { 1152 } else { 576 };
+        assert_eq!(
+            counted * per_frame - delay - padding,
+            frames,
+            "{rate} Hz, {channels} channels"
+        );
+    }
+}
+
+// ── Kinds of input ──────────────────────────────────────
+
+/// The largest difference between two sounds, in steps of 16 bits.
+fn apart(a: &Sound, b: &Sound) -> i32 {
+    assert_eq!((a.channels, a.rate, a.bits), (b.channels, b.rate, b.bits));
+    assert_eq!(a.frames(), b.frames(), "the same length");
+    a.samples
+        .iter()
+        .zip(&b.samples)
+        .map(|(x, y)| (x - y).abs())
+        .max()
+        .unwrap_or(0)
+}
+
+/// What libopus decodes from each file is stored beside it as FLAC, with the
+/// pre-skip and the end trimmed by the Ogg pages. Every packet kind is here:
+/// SILK, hybrid and CELT, one and two channels, 2.5 to 60 ms.
+#[test]
+fn aud17_opus_decodes_in_every_mode_as_libopus_does() {
+    for name in [
+        "opus_celt_stereo.ogg",
+        "opus_celt_mono.ogg",
+        "opus_celt_2_5ms.ogg",
+        "opus_silk_mono.ogg",
+        "opus_silk_stereo.ogg",
+        "opus_silk_60ms.ogg",
+        "opus_hybrid_mono.ogg",
+        "opus_hybrid_stereo.ogg",
+    ] {
+        let want = Sound::read(&convert(&fixture(&format!("{name}.flac")), "flac", "wav"));
+        for from in ["ogg", "opus"] {
+            let got = Sound::read(&convert(&fixture(name), from, "wav"));
+            assert_eq!(got.rate, 48_000, "{name}");
+            assert!(apart(&got, &want) <= 2, "{name} read as {from}");
+        }
+        assert_eq!(
+            want.frames(),
+            12_000,
+            "{name}: 0.25 s, pre-skip and padding gone"
+        );
+    }
+}
+
+#[test]
+fn aud17_an_opus_file_converts_to_every_output() {
+    for to in ["mp3", "flac", "wav"] {
+        let out = try_convert(&fixture("opus.ogg"), "opus", to, 85).unwrap();
+        assert_eq!(out.notes, Vec::<String>::new(), "{to}");
+        let back = Sound::read(&convert(&out.files[0].data, to, "wav"));
+        assert_eq!(
+            (back.rate, back.channels, back.frames()),
+            (48_000, 2, 24_000),
+            "{to}"
+        );
+    }
+}
+
+#[test]
+fn aud17_opus_loudness_follows_the_output_gain_of_its_header() {
+    let mut ogg = fixture("opus_celt_mono.ogg");
+    let level = |ogg: &[u8]| {
+        let wav = Sound::read(&convert(ogg, "ogg", "wav"));
+        wav.tone(0, 220.0)
+    };
+    let before = level(&ogg);
+    // Q7.8 dB at byte 16 of OpusHead: +6.02 dB (1541/256) doubles the level.
+    // The Ogg page's checksum covers the header, so it is made again.
+    let at = ogg.windows(8).position(|w| w == b"OpusHead").unwrap();
+    ogg[at + 16..at + 18].copy_from_slice(&1541i16.to_le_bytes());
+    let page = ogg[..at].len() - 28;
+    let size = 27
+        + ogg[page + 26] as usize
+        + ogg[page + 27..page + 27 + ogg[page + 26] as usize]
+            .iter()
+            .map(|b| *b as usize)
+            .sum::<usize>();
+    ogg[page + 22..page + 26].fill(0);
+    let sum = ogg_crc(&ogg[page..page + size]);
+    ogg[page + 22..page + 26].copy_from_slice(&sum.to_le_bytes());
+    let after = level(&ogg);
+    assert!(
+        (after / before - 2.0).abs() < 0.02,
+        "{before} became {after}"
+    );
+}
+
+/// The checksum of an Ogg page: CRC-32 with the polynomial 0x04c11db7, not
+/// reflected, from zero.
+fn ogg_crc(page: &[u8]) -> u32 {
+    let mut crc = 0u32;
+    for byte in page {
+        crc ^= (*byte as u32) << 24;
+        for _ in 0..8 {
+            crc = if crc & 0x8000_0000 != 0 {
+                crc << 1 ^ 0x04c1_1db7
+            } else {
+                crc << 1
+            };
+        }
+    }
+    crc
+}
+
+#[test]
+fn aud17_alac_in_a_caf_file_is_read_exactly() {
+    let got = Sound::read(&convert(&fixture("alac.caf"), "caf", "wav"));
+    assert_eq!(apart(&got, &Sound::read(&fixture("alac.caf.wav"))), 0);
+}
+
+/// The ADPCM files are ffmpeg's. Its decoders and symphonia's agree to
+/// within 0.2% of the peak.
+#[test]
+fn aud17_adpcm_and_mp2_are_read() {
+    for (name, from, most) in [
+        ("adpcm_ima.wav", "wav", 20),
+        ("adpcm_ms.wav", "wav", 2),
+        ("mp2.mp3", "mp3", 2),
+    ] {
+        let want = Sound::read(&fixture(&format!("{name}.wav")));
+        let got = Sound::read(&convert(&fixture(name), from, "wav"));
+        assert!(apart(&got, &want) <= most, "{name}");
+    }
+}
+
+#[test]
+fn aud18_a_32_bit_flac_is_refused_by_what_it_is() {
+    let said = try_convert(&fixture("s32.flac"), "flac", "wav", 85).unwrap_err();
+    assert!(said.contains("32-bit FLAC"), "{said}");
+}
+
+#[test]
+fn aud17_the_sound_of_an_mp4_m4v_or_mov_is_read() {
+    let want = Sound::read(&fixture("video.mp4.wav"));
+    for (name, from) in [
+        ("video.mp4", "mp4"),
+        ("video.mp4", "m4v"),
+        ("video.mov", "mov"),
+    ] {
+        let out = try_convert(&fixture(name), from, "wav", 85).unwrap();
+        assert_eq!(out.notes, Vec::<String>::new(), "{name} as {from}");
+        assert!(
+            apart(&Sound::read(&out.files[0].data), &want) <= 2,
+            "{name} as {from}"
+        );
+    }
+}
+
+#[test]
+fn aud17_a_second_sound_track_is_mentioned() {
+    let out = try_convert(&fixture("two_tracks.mp4"), "mp4", "wav", 85).unwrap();
+    assert!(
+        out.notes.iter().any(|n| n.contains("first track")),
+        "{:?}",
+        out.notes
+    );
+    let first = Sound::read(&out.files[0].data);
+    assert!(first.tone(0, 440.0) > 0.1 && first.tone(0, 880.0) < 0.01);
+}
+
+// ── Bitrate and loudness ────────────────────────────────
+
+/// The bitrate in the header of the first frame of an MP3.
+fn mp3_kbps(mp3: &[u8]) -> u32 {
+    let start = if mp3.starts_with(b"ID3") {
+        10 + mp3[6..10].iter().fold(0, |n, b| n << 7 | *b as usize)
+    } else {
+        0
+    };
+    let (version, index) = ((mp3[start + 1] >> 3) & 3, (mp3[start + 2] >> 4) as usize);
+    assert_eq!(mp3[start], 0xff);
+    const V1: [u32; 15] = [
+        0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320,
+    ];
+    const V2: [u32; 15] = [0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160];
+    if version == 3 { V1[index] } else { V2[index] }
+}
+
+fn ten_seconds() -> Vec<u8> {
+    wav(2, 44_100, 16, &voice(44_100, 2, 10))
+}
+
+#[test]
+fn aud20_a_default_mp3_asks_for_no_more_than_a_lossy_source_had() {
+    let source = ten_seconds();
+    for (quality, had) in [(10u8, 96u32), (35, 128), (60, 160)] {
+        let mp3 = convert_with(&source, "wav", "mp3", Some(quality));
+        assert_eq!(mp3_kbps(&mp3), had, "quality {quality}");
+        // The same file again, with no quality chosen.
+        let again = convert_with(&mp3, "mp3", "mp3", None);
+        assert_eq!(mp3_kbps(&again), had, "from {had} kbps");
+        assert!(
+            again.len() < mp3.len() * 21 / 20,
+            "{} from {}",
+            again.len(),
+            mp3.len()
+        );
+        let back = Sound::read(&convert(&again, "mp3", "wav"));
+        assert_eq!(back.frames(), 441_000);
+        // A quality that is asked for is given.
+        let more = convert_with(&mp3, "mp3", "mp3", Some(100));
+        assert_eq!(mp3_kbps(&more), 320, "asked for 320 from {had}");
+    }
+    // A source that took more than the usual default doesn't raise it.
+    let rich = convert_with(&source, "wav", "mp3", Some(100));
+    assert_eq!(mp3_kbps(&rich), 320);
+    assert_eq!(mp3_kbps(&convert_with(&rich, "mp3", "mp3", None)), 192);
+    // Lossless sources have no such limit.
+    assert_eq!(mp3_kbps(&convert_with(&source, "wav", "mp3", None)), 192);
+}
+
+#[test]
+fn aud20_other_lossy_sources_set_the_default_too() {
+    // Four seconds of 64 kbps AAC.
+    let aac = fixture("aac64.m4a");
+    assert_eq!(mp3_kbps(&convert_with(&aac, "m4a", "mp3", None)), 64);
+    assert_eq!(mp3_kbps(&convert_with(&aac, "m4a", "mp3", Some(100))), 320);
+    // Mono has half the default of two channels, and a source of its own.
+    let mono = wav(1, 44_100, 16, &voice(44_100, 1, 10));
+    assert_eq!(mp3_kbps(&convert_with(&mono, "wav", "mp3", None)), 96);
+}
+
+fn convert_with(data: &[u8], from: &str, to: &str, quality: Option<u8>) -> Vec<u8> {
+    let mut config = serde_json::json!({ "from": from, "to": to });
+    if let Some(q) = quality {
+        config["quality"] = q.into();
+    }
+    check::convert_file(data, &config.to_string())
+        .unwrap()
+        .files
+        .remove(0)
+        .data
+}
+
+/// Float WAV from numbers, with channels.
+fn float_wav(channels: u16, rate: u32, samples: &[f32]) -> Vec<u8> {
+    let mut out = Cursor::new(Vec::new());
+    let mut w = hound::WavWriter::new(
+        &mut out,
+        hound::WavSpec {
+            channels,
+            sample_rate: rate,
+            bits_per_sample: 32,
+            sample_format: hound::SampleFormat::Float,
+        },
+    )
+    .unwrap();
+    samples.iter().for_each(|s| w.write_sample(*s).unwrap());
+    w.finalize().unwrap();
+    out.into_inner()
+}
+
+fn tone(rate: u32, count: usize, peak: f32) -> Vec<f32> {
+    (0..count)
+        .map(|i| peak * (std::f32::consts::TAU * 440.0 * i as f32 / rate as f32).sin())
+        .collect()
+}
+
+#[test]
+fn aud21_float_sound_above_full_scale_keeps_its_peaks_in_a_wav() {
+    for channels in [1u16, 2, 6] {
+        let one = tone(48_000, 4_000, 1.5);
+        let samples: Vec<f32> = one
+            .iter()
+            .flat_map(|s| vec![*s; channels as usize])
+            .collect();
+        let out = try_convert(&float_wav(channels, 48_000, &samples), "wav", "wav", 85).unwrap();
+        assert_eq!(out.notes, Vec::<String>::new(), "{channels} channels");
+        let mut reader = hound::WavReader::new(Cursor::new(&out.files[0].data)).unwrap();
+        assert_eq!(reader.spec().sample_format, hound::SampleFormat::Float);
+        assert_eq!(reader.spec().bits_per_sample, 32);
+        let back: Vec<f32> = reader.samples::<f32>().map(Result::unwrap).collect();
+        assert!(
+            back == samples,
+            "{channels} channels: peaks of 1.5 survive exactly"
+        );
+    }
+}
+
+#[test]
+fn aud21_float_sound_within_full_scale_still_becomes_24_bit() {
+    let out = try_convert(
+        &float_wav(1, 48_000, &tone(48_000, 4_000, 0.5)),
+        "wav",
+        "wav",
+        85,
+    )
+    .unwrap();
+    assert_eq!(Sound::read(&out.files[0].data).bits, 24);
+}
+
+#[test]
+fn aud21_what_has_to_be_cut_to_fit_is_said() {
+    let loud = float_wav(1, 48_000, &tone(48_000, 4_000, 1.5));
+    let flac = try_convert(&loud, "wav", "flac", 85).unwrap();
+    assert!(
+        flac.notes.iter().any(|n| n.contains("louder")),
+        "{:?}",
+        flac.notes
+    );
+    let back = Sound::read(&convert(&flac.files[0].data, "flac", "wav"));
+    let top = (1 << 23) - 1;
+    assert_eq!(back.samples.iter().max(), Some(&top));
+    // A moment that is not too loud has nothing to report.
+    let quiet = try_convert(
+        &float_wav(1, 48_000, &tone(48_000, 4_000, 0.9)),
+        "wav",
+        "flac",
+        85,
+    )
+    .unwrap();
+    assert!(
+        !quiet.notes.iter().any(|n| n.contains("louder")),
+        "{:?}",
+        quiet.notes
     );
 }

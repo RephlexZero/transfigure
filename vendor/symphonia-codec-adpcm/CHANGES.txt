@@ -1,0 +1,6 @@
+symphonia-codec-adpcm 0.5.5 by Philip Deljanov and the Symphonia authors,
+under the Mozilla Public License 2.0 (see LICENSE), changed so that a damaged
+file gets an error instead of a panic or gigabytes of memory:
+
+- src/codec_ms.rs: steps that grow past 32 bits stop there.
+- src/lib.rs: more than two channels is an error.

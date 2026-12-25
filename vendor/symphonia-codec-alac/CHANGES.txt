@@ -1,0 +1,5 @@
+symphonia-codec-alac 0.5.5 by Philip Deljanov and the Symphonia authors,
+under the Mozilla Public License 2.0 (see LICENSE), changed so that a damaged
+file gets an error instead of a panic or gigabytes of memory:
+
+- src/lib.rs: a frame longer than the configuration allows is an error.

@@ -1,0 +1,7 @@
+symphonia-format-riff 0.5.5 by Philip Deljanov and the Symphonia authors,
+under the Mozilla Public License 2.0 (see LICENSE), changed so that a damaged
+file gets an error instead of a panic or gigabytes of memory:
+
+- src/wave/chunks.rs: INFO texts are read with read_boxed_slice_exact, which
+  does not believe a length beyond the data.
+- src/common.rs: a channel mask for more than 32 channels no longer overflows.
