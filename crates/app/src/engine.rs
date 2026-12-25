@@ -134,7 +134,15 @@ pub async fn convert(id: usize, files: &[Source], to: &str, mut job: Job) -> Res
     let (mut turned, mut partial) = (false, false);
     loop {
         let (fault, at) = match run(id, files, &route, &job).await {
-            Ok(done) => return Ok(done),
+            Ok(mut done) => {
+                for made in &mut done.files {
+                    let name = std::mem::take(&mut made.name);
+                    made.name = files
+                        .iter()
+                        .fold(name, |n, f| formats::names::beside(n, &f.name));
+                }
+                return Ok(done);
+            }
             Err((Failure::Fault(fault), at)) => (fault, at),
             Err((other, _)) => return Err(other),
         };

@@ -21,6 +21,18 @@ pub fn output(name: &str, to: &str) -> String {
     format!("{}.{to}", stem(name))
 }
 
+/// A picture made smaller in its own format is `photo-small.jpg`, so that it
+/// can lie beside the original.
+pub fn beside(made: String, original: &str) -> String {
+    if !made.eq_ignore_ascii_case(original) {
+        return made;
+    }
+    match made.rsplit_once('.') {
+        Some((stem, ext)) => format!("{stem}-small.{ext}"),
+        None => made,
+    }
+}
+
 /// One of several files made from the same source: `Budget - Costs.csv`.
 pub fn part(name: &str, label: &str, to: &str) -> String {
     if label.is_empty() {

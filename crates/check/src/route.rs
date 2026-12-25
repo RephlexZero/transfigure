@@ -4,7 +4,9 @@
 use std::path::Path;
 
 use converter::io::{Files, Input};
-use formats::{Code, Engine, Engines, Fault, Hop, Id, Job, Report, detour, route, sniff};
+use formats::{
+    Code, Engine, Engines, Fault, Hop, Id, Job, Report, detour, names::beside, route, sniff,
+};
 
 #[derive(Debug)]
 pub struct Got {
@@ -65,6 +67,7 @@ pub fn run(files: Vec<(String, Id, Vec<u8>)>, to: &str, job: &Job) -> Result<Got
             from.join(", ")
         ))
     })?;
+    let originals: Vec<String> = files.iter().map(|(name, ..)| name.clone()).collect();
     let mut report = Report::default();
     let mut results: Vec<(String, String, Vec<u8>)> = Vec::new();
     for (at, (name, id, data)) in files.into_iter().enumerate() {
@@ -102,7 +105,10 @@ pub fn run(files: Vec<(String, Id, Vec<u8>)>, to: &str, job: &Job) -> Result<Got
         results = made;
     }
     Ok(Got {
-        files: results.into_iter().map(|(n, _, data)| (n, data)).collect(),
+        files: results
+            .into_iter()
+            .map(|(name, _, data)| (originals.iter().fold(name, |n, o| beside(n, o)), data))
+            .collect(),
         report,
     })
 }
