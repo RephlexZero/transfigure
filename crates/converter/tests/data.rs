@@ -1664,3 +1664,204 @@ fn the_namespaces_of_an_atom_feed_and_an_svg_survive_a_trip_through_json() {
         assert!(back.notes.is_empty(), "{:?}", back.notes);
     }
 }
+
+// ── Archives ────────────────────────────────────────────
+
+fn archive_of(files: &[(&str, Vec<u8>)], to: &str) -> (Vec<u8>, Vec<String>) {
+    let inputs = files
+        .iter()
+        .map(|(name, data)| converter::io::Input::new(*name, "txt", data.clone()))
+        .collect();
+    let hop = formats::Hop {
+        engine: formats::Engine::Archive,
+        from: "txt".into(),
+        to: to.into(),
+    };
+    let mut out = converter::io::Files::default();
+    let report = converter::run(inputs, &hop, &formats::Job::default(), &mut out).unwrap();
+    assert_eq!(out.files.len(), 1);
+    assert_eq!(out.files[0].0, format!("Transfigure.{to}"));
+    let notes = report.notes.iter().map(formats::Note::words).collect();
+    (out.files.remove(0).1, notes)
+}
+
+fn zip_names(zip: &[u8]) -> Vec<String> {
+    let archive = zip::ZipArchive::new(Cursor::new(zip)).expect("a zip");
+    archive
+        .file_names()
+        .flatten()
+        .map(|n| n.to_string())
+        .collect()
+}
+
+fn tar_names(tar: &[u8]) -> Vec<String> {
+    tar::Archive::new(tar)
+        .entries()
+        .unwrap()
+        .map(|e| e.unwrap().path().unwrap().to_string_lossy().into_owned())
+        .collect()
+}
+
+fn gunzip(data: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    std::io::Read::read_to_end(&mut flate2::read::GzDecoder::new(data), &mut out).unwrap();
+    out
+}
+
+fn unxz(data: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    std::io::Read::read_to_end(&mut lzma_rust2::XzReader::new(data, false), &mut out).unwrap();
+    out
+}
+
+const AWKWARD: [&str; 10] = [
+    "tree/a/b/IMG.png",
+    "..\\..\\evil.csv",
+    "C:\\Users\\Public\\x.csv",
+    "back:slash*name?.txt",
+    "trailing.",
+    "spaced ",
+    "CON.txt",
+    "Photo.JPG",
+    "photo.jpg",
+    "tree/a/b/IMG.png",
+];
+
+fn assert_safe_and_unique(names: &[String]) {
+    assert_eq!(names.len(), AWKWARD.len(), "{names:?}");
+    for name in names {
+        assert!(!name.contains(['\\', ':', '*', '?']), "{name}");
+        assert!(
+            !name.starts_with('/') && !name.split('/').any(|p| p == ".." || p == "."),
+            "{name}"
+        );
+        assert!(!name.split('/').any(|p| p.ends_with(['.', ' '])), "{name}");
+        assert!(!name.split('/').any(|p| p.starts_with("CON")), "{name}");
+    }
+    let mut lowered: Vec<String> = names.iter().map(|n| n.to_lowercase()).collect();
+    lowered.sort();
+    lowered.dedup();
+    assert_eq!(lowered.len(), names.len(), "{names:?}");
+}
+
+#[test]
+fn archives_keep_folders_and_clean_and_number_their_names() {
+    let files: Vec<(&str, Vec<u8>)> = AWKWARD
+        .iter()
+        .map(|n| (*n, n.as_bytes().to_vec()))
+        .collect();
+    for to in ["zip", "tar.gz", "tar.xz"] {
+        let (data, notes) = archive_of(&files, to);
+        let names = match to {
+            "zip" => zip_names(&data),
+            "tar.gz" => tar_names(&gunzip(&data)),
+            _ => tar_names(&unxz(&data)),
+        };
+        assert_safe_and_unique(&names);
+        assert_eq!(names[0], "tree/a/b/IMG.png", "{to}");
+        assert_eq!(names[9], "tree/a/b/IMG (2).png", "{to}");
+        assert!(
+            names.contains(&"photo (2).jpg".to_string())
+                || names.contains(&"Photo (2).JPG".to_string()),
+            "{names:?}"
+        );
+        assert!(names.contains(&"evil.csv".to_string()), "{names:?}");
+        assert_eq!(notes.len(), 1, "{to}: {notes:?}");
+        assert!(
+            notes[0].starts_with("Some files were renamed inside the archive"),
+            "{notes:?}"
+        );
+    }
+    let (sevenz, notes) = archive_of(&files, "7z");
+    assert_eq!(&sevenz[..6], b"7z\xbc\xaf\x27\x1c");
+    assert_eq!(notes.len(), 1);
+}
+
+#[test]
+fn zip_stores_what_is_packed_already_and_deflates_the_rest() {
+    let packed: Vec<u8> = (0..20_000u32)
+        .map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8)
+        .collect();
+    let text = "the same line, again and again\n".repeat(2000).into_bytes();
+    let files = [
+        ("photo.JPG", packed.clone()),
+        ("scan.pdf", packed.clone()),
+        ("book.xlsx", packed.clone()),
+        ("notes.txt", text.clone()),
+        ("data.csv", text.clone()),
+    ];
+    let (data, _) = archive_of(&files, "zip");
+    let mut archive = zip::ZipArchive::new(Cursor::new(&data)).unwrap();
+    for (i, (name, original)) in files.iter().enumerate() {
+        let mut entry = archive.by_index(i).unwrap();
+        let method = entry.compression();
+        let mut body = Vec::new();
+        std::io::Read::read_to_end(&mut entry, &mut body).unwrap();
+        assert_eq!(&body, original, "{name}");
+        let expected = if i < 3 {
+            zip::CompressionMethod::Stored
+        } else {
+            zip::CompressionMethod::Deflated
+        };
+        assert_eq!(method, expected, "{name}");
+        if i >= 3 {
+            assert!(
+                entry.compressed_size() * 10 < entry.size(),
+                "{name} was not deflated"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_tar_xz_of_text_is_much_smaller_and_reads_back() {
+    let text: Vec<u8> = (0..40_000)
+        .flat_map(|i| format!("row {} of {}, value {}\n", i, i % 7, i % 13).into_bytes())
+        .collect();
+    let (xz, _) = archive_of(
+        &[("log.txt", text.clone()), ("again.txt", text.clone())],
+        "tar.xz",
+    );
+    assert!(
+        xz.len() * 100 < text.len() * 40 * 2,
+        "{} bytes for {}",
+        xz.len(),
+        text.len() * 2
+    );
+    let tarball = unxz(&xz);
+    let mut tar = tar::Archive::new(tarball.as_slice());
+    let mut bodies = Vec::new();
+    for entry in tar.entries().unwrap() {
+        let mut body = Vec::new();
+        std::io::Read::read_to_end(&mut entry.unwrap(), &mut body).unwrap();
+        bodies.push(body);
+    }
+    assert_eq!(bodies, [text.clone(), text]);
+    let (gz, _) = archive_of(&[("a.txt", b"hello".to_vec())], "tar.gz");
+    let tarball = gunzip(&gz);
+    let mut tar = tar::Archive::new(tarball.as_slice());
+    let mut body = String::new();
+    std::io::Read::read_to_string(
+        &mut tar.entries().unwrap().next().unwrap().unwrap(),
+        &mut body,
+    )
+    .unwrap();
+    assert_eq!(body, "hello");
+}
+
+#[test]
+fn a_zip_of_more_than_65535_files_is_a_zip64_that_reads_back() {
+    let files: Vec<(String, Vec<u8>)> = (0..66_000)
+        .map(|i| (format!("d{}/f{i}.jpg", i % 50), vec![b'x'; 3]))
+        .collect();
+    let borrowed: Vec<(&str, Vec<u8>)> =
+        files.iter().map(|(n, d)| (n.as_str(), d.clone())).collect();
+    let (data, notes) = archive_of(&borrowed, "zip");
+    assert!(notes.is_empty(), "{notes:?}");
+    let archive = zip::ZipArchive::new(Cursor::new(&data)).unwrap();
+    assert_eq!(archive.len(), 66_000);
+    assert!(
+        data.windows(4).any(|w| w == b"PK\x06\x06"),
+        "no ZIP64 end of central directory"
+    );
+}
