@@ -4,6 +4,7 @@
 // when a file first needs it, and compiled once for all of them.
 import { draw_svg, quick_to_show } from "./pixels.js";
 import { raw } from "./port.js";
+import { can_listen, heard } from "./sound.js";
 
 const manifest = JSON.parse(document.getElementById("manifest").textContent);
 const HEAVY = new Set(["paper", "pages", "media"]);
@@ -22,7 +23,7 @@ let inline = false;
 
 /** Names of the engines this build has, the browser's own among them. */
 export function have() {
-  return [...Object.keys(manifest.engines), "browser", "canvas"];
+  return [...Object.keys(manifest.engines), "browser", "canvas", ...(can_listen() ? ["listen"] : [])];
 }
 
 export function lanes() {
@@ -146,6 +147,11 @@ async function on_page(message, hear) {
 
 /** The first step of some files can only be taken on a page. */
 async function drawn(file, about, hops, job) {
+  if (hops[0]?.engine === "listen") {
+    const sound = await heard(file);
+    if (!sound) throw JSON.stringify({ fault: "Elsewhere", why: "Downmixed" });
+    return { file: sound, about: { ...about, id: hops[0].to }, hops: hops.slice(1), notes: [] };
+  }
   if (hops[0]?.engine !== "canvas") return { file, about, hops, notes: [] };
   const picture = await draw_svg(new Uint8Array(await file.arrayBuffer()), job.options.max_edge ?? 0);
   if (!picture) throw JSON.stringify({ fault: "Elsewhere", why: "DrawnByFallback" });

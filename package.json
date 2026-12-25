@@ -2,8 +2,10 @@
   "private": true,
   "license": "AGPL-3.0-only",
   "scripts": {
+    "e2e:documents": "node e2e/documents.mjs",
     "e2e:engines": "node e2e/engines.mjs",
     "e2e:pictures": "node e2e/pictures.mjs",
+    "e2e:sound": "node e2e/sound.mjs",
     "e2e:upgrade": "node e2e/upgrade.mjs"
   },
   "devDependencies": {

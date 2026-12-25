@@ -359,6 +359,47 @@ fn a_surround_wav_names_its_speakers() {
     }
 }
 
+/// What the browser's half of a conversion hands over: a WAV file of its
+/// samples, with the original in a chunk before them.
+fn heard(original: &[u8], to: &str) -> (String, Vec<u8>) {
+    let samples: Vec<u8> = (0..44_100)
+        .flat_map(|i| ((i as f32 * 0.05).sin() * 0.5).to_le_bytes())
+        .collect();
+    let mut wav = b"RIFF\0\0\0\0WAVEfmt \x10\0\0\0\x03\0\x01\0".to_vec();
+    for word in [44_100u32, 176_400] {
+        wav.extend(word.to_le_bytes());
+    }
+    wav.extend([4, 0, 32, 0]);
+    for (name, data) in [(b"orig", original), (b"data", &samples)] {
+        wav.extend(name);
+        wav.extend((data.len() as u32).to_le_bytes());
+        wav.extend(data);
+        wav.extend(vec![0; data.len() % 2]);
+    }
+    let size = wav.len() as u32 - 8;
+    wav[4..8].copy_from_slice(&size.to_le_bytes());
+    let file = ("song.m4a".to_string(), "pcm", wav);
+    let got = check::direct(formats::Engine::Audio, file, to, &formats::Job::default());
+    got.unwrap().files.remove(0)
+}
+
+#[test]
+fn sound_that_the_browser_decoded_keeps_the_tags_of_its_original() {
+    let original = fixture("tags.m4a");
+    let (name, mp3) = heard(&original, "mp3");
+    assert_eq!(name, "song.mp3");
+    let title = |data: &[u8]| {
+        let at = data.windows(4).position(|w| w == b"TIT2").expect("a title");
+        data[at..at + 24].to_vec()
+    };
+    assert_eq!(title(&mp3), title(&convert(&original, "m4a", "mp3")));
+
+    let back = Sound::read(&heard(&fixture("surround.m4a"), "wav").1);
+    assert_eq!((back.channels, back.rate, back.bits), (1, 44_100, 16));
+    assert_eq!(back.frames(), 44_100);
+    assert!(back.tone(0, 0.05 * 44_100.0 / std::f64::consts::TAU) > 0.49);
+}
+
 #[test]
 fn a_kind_of_sound_that_cannot_be_read_is_refused_by_name() {
     let refusal =

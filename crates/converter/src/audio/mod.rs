@@ -4,6 +4,7 @@
 
 mod flac;
 mod gapless;
+mod heard;
 mod opus;
 mod resample;
 mod tags;
@@ -23,7 +24,7 @@ use symphonia::core::{
     probe::Hint,
 };
 
-use crate::io::{Input, Sink, only, unreadable};
+use crate::io::{Input, Sink, Source as _, only, unreadable};
 use flac::FlacWriter;
 use resample::Resampler;
 
@@ -37,11 +38,19 @@ pub fn run(inputs: Vec<Input>, hop: &Hop, job: &Job, out: &mut dyn Sink) -> Resu
     let data: Shared = Arc::new(Mutex::new(input.data));
     let (trim, tags, sound) = {
         let mut file = lock(&data);
-        (
-            gapless::read(&mut **file),
-            tags::read(&mut **file),
-            gapless::sound_bytes(&mut **file),
-        )
+        match heard::original(&input.id, &mut **file) {
+            // The browser has left out what the trim would.
+            Some(mut original) => (
+                None,
+                tags::read(&mut original),
+                gapless::sound_bytes(&mut original).or(Some(original.len())),
+            ),
+            None => (
+                gapless::read(&mut **file),
+                tags::read(&mut **file),
+                gapless::sound_bytes(&mut **file),
+            ),
+        }
     };
     if hop.to == ABOUT {
         return about(&data, &input.id, trim);
@@ -56,7 +65,7 @@ pub fn run(inputs: Vec<Input>, hop: &Hop, job: &Job, out: &mut dyn Sink) -> Resu
     // Float sound louder than full scale is only known once it has all been
     // heard, and a WAV file says at the start what it holds.
     let loudest = match hop.to.as_str() {
-        "wav" if is_float(&data, &input.id) => loudest(&data, &input.id, trim),
+        "wav" if input.id != "pcm" && is_float(&data, &input.id) => loudest(&data, &input.id, trim),
         _ => 0.0,
     };
     // Apart from the tags and the cover, and in MP4 the index of the sound.
@@ -368,6 +377,9 @@ fn decode(
             Some(s) => s,
             None => {
                 let mut s = describe(&params, spec);
+                if id == "pcm" {
+                    s = heard::lossy(s);
+                }
                 cut.resolve(s.rate);
                 if let Some((skip, keep)) = cut.span() {
                     s.frames = Some(skip.saturating_add(keep));

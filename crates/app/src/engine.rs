@@ -2,7 +2,7 @@
 
 use std::cell::OnceCell;
 
-use formats::{Engine, Engines, Failure, Fault, HEAD, Id, Job, Report, Route, Sniffed, TAIL};
+use formats::{Code, Engine, Engines, Failure, Fault, HEAD, Id, Job, Report, Route, Sniffed, TAIL};
 use send_wrapper::SendWrapper;
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::JsFuture;
@@ -142,6 +142,12 @@ pub async fn convert(id: usize, files: &[Source], to: &str, mut job: Job) -> Res
     loop {
         let (fault, at) = match run(id, files, &route, &job).await {
             Ok(mut done) => {
+                if let [_] = files
+                    && done.report.has(Code::HighsLost)
+                    && let Some(full) = in_full(id, files, &route, &job).await
+                {
+                    done = full;
+                }
                 for made in &mut done.files {
                     let name = std::mem::take(&mut made.name);
                     made.name = files
@@ -168,6 +174,16 @@ pub async fn convert(id: usize, files: &[Source], to: &str, mut job: Job) -> Res
             _ => return Err(fault.into()),
         }
     }
+}
+
+/// HE-AAC again, with the pitches that our own decoder leaves out, where the
+/// browser can read them.
+async fn in_full(id: usize, files: &[Source], route: &Route, job: &Job) -> Option<Done> {
+    let fault = Fault::Elsewhere {
+        why: Code::HighsLost,
+    };
+    let route = formats::detour(route, 0, &fault, &have())?;
+    run(id, files, &route, job).await.ok()
 }
 
 fn object<T: serde::Serialize>(value: &T) -> JsValue {
