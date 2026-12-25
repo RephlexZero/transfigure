@@ -172,7 +172,7 @@ pub fn Privacy() -> impl IntoView {
 const QUESTIONS: [(&str, &str); 7] = [
     (
         "Is there a file size limit?",
-        "There’s no fixed limit. Files are held in memory while they convert, so the ceiling is your device’s memory.",
+        "Transfigure sets none, but browsers stop at about 2 GB a file, and phones sooner, because files are held in memory while they convert.",
     ),
     (
         "What is kept when I close the tab?",
