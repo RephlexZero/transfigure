@@ -12,7 +12,29 @@ struct StyleDef {
     bold: Option<bool>,
     italic: Option<bool>,
     mono: bool,
+    position: Option<Position>,
     list_style: Option<String>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Position {
+    Normal,
+    Raised,
+    Lowered,
+}
+
+/// `super 58%`, `sub`, or a signed percentage of the font height.
+fn text_position(value: &str) -> Position {
+    let first = value.split_whitespace().next().unwrap_or("");
+    match first {
+        "super" => Position::Raised,
+        "sub" => Position::Lowered,
+        _ => match first.trim_end_matches('%').parse::<f32>() {
+            Ok(n) if n > 0.0 => Position::Raised,
+            Ok(n) if n < 0.0 => Position::Lowered,
+            _ => Position::Normal,
+        },
+    }
 }
 
 #[derive(Default)]
@@ -103,6 +125,9 @@ fn collect_styles(root: &Element, ctx: &mut Ctx) {
                                 .and_then(|p| p.attr("fo:font-style"))
                                 .map(|v| v == "italic" || v == "oblique"),
                             mono: font.contains("mono") || font.contains("courier"),
+                            position: props
+                                .and_then(|p| p.attr("style:text-position"))
+                                .map(text_position),
                             list_style: s.attr("style:list-style-name").map(str::to_string),
                         },
                     );
@@ -172,6 +197,13 @@ fn span_style(ctx: &Ctx, name: &str, mut st: Style) -> Style {
         .find_map(|n| ctx.styles.get(*n).and_then(|s| s.italic))
     {
         st.italic = i;
+    }
+    if let Some(position) = ch
+        .iter()
+        .find_map(|n| ctx.styles.get(*n).and_then(|s| s.position))
+    {
+        st.sup = position == Position::Raised;
+        st.sub = position == Position::Lowered;
     }
     if ch
         .iter()

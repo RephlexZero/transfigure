@@ -488,6 +488,8 @@ struct Frag {
     size: f32,
     x: f32,
     width: f32,
+    /// How far the baseline is lifted (raised text) or dropped (lowered).
+    rise: f32,
     style: Style,
     link: Option<String>,
 }
@@ -516,6 +518,8 @@ fn wrap(inl: &[Span], width: f32, size: f32, base: Style) -> Vec<Line> {
             italic: span.style.italic || base.italic,
             code: span.style.code || base.code,
             strike: span.style.strike,
+            sup: span.style.sup,
+            sub: span.style.sub,
         };
         let mut word = String::new();
         for c in span.text.chars() {
@@ -534,7 +538,19 @@ fn wrap(inl: &[Span], width: f32, size: f32, base: Style) -> Vec<Line> {
         }
     }
 
-    let size_for = |st: Style| if st.code { size * 0.92 } else { size };
+    let size_for = |st: Style| {
+        let natural = if st.code { size * 0.92 } else { size };
+        if st.sup || st.sub {
+            natural * 0.7
+        } else {
+            natural
+        }
+    };
+    let rise_for = |st: Style| match (st.sup, st.sub) {
+        (true, _) => size * 0.35,
+        (_, true) => -size * 0.12,
+        _ => 0.0,
+    };
     let mut lines = vec![Line::default()];
     let mut pending_space: Option<(Style, Option<String>)> = None;
 
@@ -556,6 +572,7 @@ fn wrap(inl: &[Span], width: f32, size: f32, base: Style) -> Vec<Line> {
                 size: sz,
                 x: line.width,
                 width: w,
+                rise: rise_for(st),
                 style: st,
                 link,
             });
@@ -671,6 +688,7 @@ impl Layout {
         let page = self.pages.last_mut().expect("page");
         for f in &line.frags {
             let fx = x + f.x;
+            let baseline = baseline + f.rise;
             if f.style.code && f.bytes.iter().any(|b| *b != b' ') {
                 page.ops.push_str(&format!(
                     "{CODE_BG} rg {:.2} {:.2} {:.2} {:.2} re f\n",

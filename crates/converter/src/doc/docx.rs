@@ -444,6 +444,10 @@ fn run_style(el: &Element, ctx: &Ctx, base: Style) -> Style {
         st.italic = on(rpr.child("w:i"));
     }
     st.strike |= on(rpr.child("w:strike")) || on(rpr.child("w:dstrike"));
+    if let Some(align) = rpr.child("w:vertAlign").and_then(|v| v.attr("w:val")) {
+        st.sup = align == "superscript";
+        st.sub = align == "subscript";
+    }
     if let Some(font) = rpr.child("w:rFonts").and_then(|f| f.attr("w:ascii")) {
         let f = font.to_lowercase();
         st.code |= MONO_FONTS.iter().any(|m| f.contains(m));
@@ -1052,6 +1056,8 @@ fn r_xml(span: &Span, style: &str) -> String {
         (st.strike, "<w:strike/>"),
         (st.code, r#"<w:sz w:val="20"/>"#),
         (st.code, GREY),
+        (st.sup, r#"<w:vertAlign w:val="superscript"/>"#),
+        (st.sub, r#"<w:vertAlign w:val="subscript"/>"#),
     ] {
         if on {
             props.push_str(tag);

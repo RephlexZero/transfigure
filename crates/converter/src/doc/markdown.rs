@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use comrak::nodes::{AstNode, ListType, NodeValue};
 use comrak::{Arena, Options};
 
-use super::{Block, Doc, Inlines, NoteList, Omitted, Span, Style, html, push_text};
+use super::{Block, Doc, Inlines, NoteList, Omitted, Span, Style, html, push_text, script_text};
 
 fn options() -> Options<'static> {
     let mut o = Options::default();
@@ -128,6 +128,7 @@ fn collect<'a>(
     out: &mut Inlines,
     ctx: &mut Ctx,
 ) {
+    let mut style = style;
     for child in node.children() {
         let value = child.data.borrow().value.clone();
         match value {
@@ -183,7 +184,7 @@ fn collect<'a>(
                 let marker = footnote_marker(&r.name, ctx);
                 push_text(out, &marker, style, link)
             }
-            NodeValue::HtmlInline(h) => html_inline(&h, style, link, out, ctx),
+            NodeValue::HtmlInline(h) => html_inline(&h, &mut style, link, out, ctx),
             _ => collect(child, style, link, out, ctx),
         }
     }
@@ -209,11 +210,21 @@ fn picture(
     }
 }
 
-fn html_inline(tag: &str, style: Style, link: Option<&str>, out: &mut Inlines, ctx: &mut Ctx) {
+/// `<sup>` and `<sub>` open and close styles over the siblings between them.
+fn html_inline(tag: &str, style: &mut Style, link: Option<&str>, out: &mut Inlines, ctx: &mut Ctx) {
     let lower = tag.to_ascii_lowercase();
     if lower.starts_with("<br") {
         out.push(Span::line_break());
+    } else if let Some(raised) = ["sup", "sub"]
+        .iter()
+        .find(|name| lower.trim_matches(['<', '/', '>']) == **name)
+        .map(|name| *name == "sup")
+    {
+        let opening = !lower.starts_with("</");
+        style.sup = raised && opening;
+        style.sub = !raised && opening;
     } else if lower.starts_with("<img") {
+        let style = *style;
         let alt = attribute(tag, "alt").unwrap_or_default();
         let source = attribute(tag, "src").unwrap_or_default();
         let alt = if alt.is_empty() {
@@ -422,7 +433,11 @@ fn render_span(span: &Span) -> String {
         };
         return format!("{ticks}{pad}{}{pad}{ticks}", span.text);
     }
-    let text = escape(&span.text);
+    let text = if st.sup || st.sub {
+        script_markup(&span.text, st)
+    } else {
+        escape(&span.text)
+    };
     let mut marks = String::new();
     if st.bold {
         marks.push_str("**");
@@ -445,6 +460,18 @@ fn render_span(span: &Span) -> String {
     let trail = &text[text.trim_end().len()..];
     let close: String = marks.chars().rev().collect();
     format!("{lead}{marks}{core}{close}{trail}")
+}
+
+/// Raised and lowered text as Markdown can carry it: the Unicode characters,
+/// or a caret or underscore in front of what the escaping leaves alone.
+fn script_markup(text: &str, st: Style) -> String {
+    let script = script_text(text, st.sup);
+    if script.starts_with(['^', '_']) && script != text {
+        let (mark, rest) = script.split_at(1);
+        format!("{mark}{}", escape(rest))
+    } else {
+        escape(&script)
+    }
 }
 
 fn escape(text: &str) -> String {

@@ -210,6 +210,8 @@ struct State {
     bold: bool,
     italic: bool,
     strike: bool,
+    sup: bool,
+    sub: bool,
     hidden: bool,
     size: u16,
     font: i32,
@@ -230,6 +232,8 @@ impl State {
             bold: false,
             italic: false,
             strike: false,
+            sup: false,
+            sub: false,
             hidden: false,
             size: DEFAULT_SIZE,
             font: 0,
@@ -246,6 +250,8 @@ impl State {
         self.bold = false;
         self.italic = false;
         self.strike = false;
+        self.sup = false;
+        self.sub = false;
         self.hidden = false;
         self.size = DEFAULT_SIZE;
     }
@@ -545,6 +551,18 @@ impl Reader {
             "b" => self.state().bold = on,
             "i" => self.state().italic = on,
             "strike" | "striked" => self.state().strike = on,
+            "super" => {
+                self.state().sup = on;
+                self.state().sub = false;
+            }
+            "sub" => {
+                self.state().sub = on;
+                self.state().sup = false;
+            }
+            "nosupersub" => {
+                self.state().sup = false;
+                self.state().sub = false;
+            }
             "v" => self.state().hidden = on,
             "fs" => self.state().size = param.unwrap_or(0).clamp(1, 1000) as u16,
             "f" => self.state().font = param.unwrap_or(0),
@@ -676,6 +694,8 @@ impl Reader {
             bold: state.bold,
             italic: state.italic,
             strike: state.strike,
+            sup: state.sup,
+            sub: state.sub,
             ..Style::default()
         };
         let size = state.size;

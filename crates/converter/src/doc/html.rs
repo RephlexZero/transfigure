@@ -1,7 +1,22 @@
-use super::{Block, Doc, Omitted, Span, markdown};
+use htmd::Element;
+use htmd::element_handler::{HandlerResult, Handlers};
+
+use super::{Block, Doc, Omitted, Span, markdown, script_text};
+
+/// How raised and lowered text leaves htmd: as the tags, for our own
+/// Markdown reader to take back in, or as the text Markdown can carry.
+#[derive(Clone, Copy)]
+enum Scripts {
+    Tags,
+    Text,
+}
 
 /// HTML → Markdown via htmd, which copes with arbitrary real-world markup.
 pub fn to_markdown(html: &str) -> String {
+    markdown_with(html, Scripts::Text)
+}
+
+fn markdown_with(html: &str, scripts: Scripts) -> String {
     let converter = htmd::HtmlToMarkdown::builder()
         .options(htmd::options::Options {
             bullet_list_marker: htmd::options::BulletListMarker::Dash,
@@ -13,6 +28,12 @@ pub fn to_markdown(html: &str) -> String {
         .skip_tags(vec![
             "script", "style", "noscript", "template", "head", "iframe", "svg", "canvas",
         ])
+        .add_handler(
+            vec!["sup", "sub"],
+            move |handlers: &dyn Handlers, element: Element| {
+                raised_or_lowered(handlers, element, scripts)
+            },
+        )
         .build();
     converter
         .convert(html)
@@ -21,8 +42,25 @@ pub fn to_markdown(html: &str) -> String {
         .to_string()
 }
 
+fn raised_or_lowered(
+    handlers: &dyn Handlers,
+    element: Element,
+    scripts: Scripts,
+) -> Option<HandlerResult> {
+    let inner = handlers.walk_children(element.node).content;
+    let text = inner.trim();
+    if text.is_empty() {
+        return Some(HandlerResult::from(inner));
+    }
+    let tag = element.tag;
+    Some(HandlerResult::from(match scripts {
+        Scripts::Tags => format!("<{tag}>{text}</{tag}>"),
+        Scripts::Text => script_text(text, tag == "sup"),
+    }))
+}
+
 pub fn read(html: &str, omitted: &mut Omitted) -> Doc {
-    markdown::read_counting(&to_markdown(html), omitted)
+    markdown::read_counting(&markdown_with(html, Scripts::Tags), omitted)
 }
 
 // ── Writer ──────────────────────────────────────────────
@@ -154,6 +192,12 @@ fn render_span(span: &Span) -> String {
     }
     if st.strike {
         t = format!("<s>{t}</s>");
+    }
+    if st.sup {
+        t = format!("<sup>{t}</sup>");
+    }
+    if st.sub {
+        t = format!("<sub>{t}</sub>");
     }
     if st.italic {
         t = format!("<em>{t}</em>");

@@ -437,3 +437,83 @@ fn html_pictures_keep_their_alt_text_and_are_counted() {
     let back = txt_of(&out.files[0].data, "docx");
     assert!(back.contains("Company logo"), "{back}");
 }
+
+// ── Raised and lowered text ─────────────────────────────
+
+const SCRIPTS_HTML: &str = "<p>10<sup>6</sup> and x<sup>n+1</sup> and H<sub>2</sub>O and a<sup>hello world</sup> and b<sub>xyz</sub> and c<sup>q</sup>.</p>";
+const SCRIPTS_TEXT: &str = "10⁶ and xⁿ⁺¹ and H₂O and a^(hello world) and b_xyz and c^q.";
+
+#[test]
+fn html_superscripts_and_subscripts_reach_text_and_markdown() {
+    assert_eq!(txt_of(SCRIPTS_HTML.as_bytes(), "html").trim(), SCRIPTS_TEXT);
+    assert_eq!(md_of(SCRIPTS_HTML.as_bytes(), "html").trim(), SCRIPTS_TEXT);
+}
+
+#[test]
+fn docx_vertical_alignment_is_read() {
+    let txt = txt_of(&fixture("word.docx"), "docx");
+    assert!(txt.contains("H₂O E=mc² caps normal."), "{txt}");
+}
+
+#[test]
+fn odt_text_position_is_read() {
+    let txt = txt_of(&fixture("lo.odt"), "odt");
+    assert!(txt.contains("H₂O, E=mc²."), "{txt}");
+}
+
+#[test]
+fn rtf_super_and_sub_are_read() {
+    let rtf = br"{\rtf1\ansi H{\sub 2}O E=mc{\super 2} x{\super 2\nosupersub  y}\par}";
+    assert_eq!(txt_of(rtf, "rtf").trim(), "H₂O E=mc² x² y");
+}
+
+#[test]
+fn markdown_inline_html_superscripts_are_read() {
+    let txt = txt_of(b"E=mc<sup>2</sup> and H<sub>2</sub>O\n", "md");
+    assert_eq!(txt.trim(), "E=mc² and H₂O");
+}
+
+#[test]
+fn html_output_has_sup_and_sub() {
+    let out = convert(SCRIPTS_HTML.as_bytes(), "html", "docx");
+    let html = text_of(&convert(&out.files[0].data, "docx", "html"));
+    assert!(html.contains("10<sup>6</sup>"), "{html}");
+    assert!(html.contains("H<sub>2</sub>O"), "{html}");
+}
+
+fn zip_text(data: &[u8], name: &str) -> String {
+    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(data)).unwrap();
+    let mut text = String::new();
+    std::io::Read::read_to_string(&mut zip.by_name(name).unwrap(), &mut text).unwrap();
+    text
+}
+
+#[test]
+fn docx_output_has_vertical_alignment() {
+    let out = convert(SCRIPTS_HTML.as_bytes(), "html", "docx");
+    let xml = zip_text(&out.files[0].data, "word/document.xml");
+    assert!(
+        xml.contains(r#"<w:vertAlign w:val="superscript"/>"#),
+        "{xml}"
+    );
+    assert!(xml.contains(r#"<w:vertAlign w:val="subscript"/>"#), "{xml}");
+}
+
+#[test]
+fn pdf_sets_raised_text_smaller() {
+    let out = convert(b"<p>E=mc<sup>2</sup></p>", "html", "pdf");
+    let pdf = lopdf::Document::load_mem(&out.files[0].data).unwrap();
+    let content = String::from_utf8_lossy(
+        &pdf.get_page_content(*pdf.get_pages().get(&1).unwrap())
+            .unwrap(),
+    )
+    .to_string();
+    assert!(content.contains("/F1 10.50 Tf"), "{content}");
+    assert!(content.contains("/F1 7.35 Tf"), "{content}");
+}
+
+#[test]
+fn markdown_writer_uses_unicode_or_carets_for_raised_text() {
+    let docx = convert(SCRIPTS_HTML.as_bytes(), "html", "docx");
+    assert_eq!(md_of(&docx.files[0].data, "docx").trim(), SCRIPTS_TEXT);
+}

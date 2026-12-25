@@ -22,6 +22,8 @@ pub struct Style {
     pub italic: bool,
     pub code: bool,
     pub strike: bool,
+    pub sup: bool,
+    pub sub: bool,
 }
 
 /// A run of text with one style. A `"\n"` span is a hard line break.
@@ -51,6 +53,38 @@ impl Span {
 }
 
 pub type Inlines = Vec<Span>;
+
+const SUPERSCRIPTS: &str = "0⁰1¹2²3³4⁴5⁵6⁶7⁷8⁸9⁹+⁺-⁻−⁻=⁼(⁽)⁾aᵃbᵇcᶜdᵈeᵉfᶠgᵍhʰiⁱjʲkᵏlˡmᵐnⁿoᵒpᵖrʳsˢtᵗuᵘvᵛwʷxˣyʸzᶻAᴬBᴮDᴰEᴱGᴳHᴴIᴵJᴶKᴷLᴸMᴹNᴺOᴼPᴾRᴿTᵀUᵁVⱽWᵂ";
+const SUBSCRIPTS: &str = "0₀1₁2₂3₃4₄5₅6₆7₇8₈9₉+₊-₋−₋=₌(₍)₎aₐeₑhₕiᵢjⱼkₖlₗmₘnₙoₒpₚrᵣsₛtₜuᵤvᵥxₓ";
+
+/// Raised or lowered text for a medium with no such thing: Unicode
+/// superscripts or subscripts when every character has one (10⁶), otherwise
+/// a caret or underscore (10^6 becomes `a^(b c)` when it is not a word).
+pub fn script_text(text: &str, raised: bool) -> String {
+    let table: Vec<char> = if raised { SUPERSCRIPTS } else { SUBSCRIPTS }
+        .chars()
+        .collect();
+    let mapped: Option<String> = text
+        .chars()
+        .map(|c| {
+            table
+                .chunks(2)
+                .find(|pair| pair[0] == c)
+                .map(|pair| pair[1])
+        })
+        .collect();
+    if let Some(mapped) = mapped.filter(|m| !m.is_empty()) {
+        return mapped;
+    }
+    let mark = if raised { '^' } else { '_' };
+    if !text.is_empty() && text.chars().all(char::is_alphanumeric) {
+        format!("{mark}{text}")
+    } else if text.trim().is_empty() {
+        text.to_string()
+    } else {
+        format!("{mark}({text})")
+    }
+}
 
 /// What a reader had to leave out of a document, counted so that one plain
 /// sentence per kind can say so.

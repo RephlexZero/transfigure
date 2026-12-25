@@ -1,4 +1,4 @@
-use super::{Block, Doc, Inlines, Span};
+use super::{Block, Doc, Inlines, Span, script_text};
 
 /// Plain text: blank lines separate paragraphs, single newlines are kept as
 /// line breaks.
@@ -139,6 +139,18 @@ fn render_table(rows: &[Vec<Inlines>]) -> String {
     s
 }
 
+/// The text of a span, with raised or lowered text written the way plain
+/// text can.
+fn plain(span: &Span) -> String {
+    if span.style.sup {
+        script_text(&span.text, true)
+    } else if span.style.sub {
+        script_text(&span.text, false)
+    } else {
+        span.text.clone()
+    }
+}
+
 pub fn render_inlines(inl: &[Span]) -> String {
     let mut s = String::new();
     let mut i = 0;
@@ -148,7 +160,7 @@ pub fn render_inlines(inl: &[Span]) -> String {
             while j < inl.len() && inl[j].link.as_ref() == Some(url) {
                 j += 1;
             }
-            let label: String = inl[i..j].iter().map(|s| s.text.as_str()).collect();
+            let label: String = inl[i..j].iter().map(plain).collect();
             if label.trim() == url.as_str() || label.trim().is_empty() {
                 s.push_str(url);
             } else {
@@ -156,7 +168,7 @@ pub fn render_inlines(inl: &[Span]) -> String {
             }
             i = j;
         } else {
-            s.push_str(&inl[i].text);
+            s.push_str(&plain(&inl[i]));
             i += 1;
         }
     }
