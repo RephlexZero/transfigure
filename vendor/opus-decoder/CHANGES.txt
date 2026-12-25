@@ -1,0 +1,8 @@
+opus-decoder 0.1.1 by Tadeusz Wolf Gang (https://github.com/TadeuszWolfGang/Rusopus),
+under the MIT or Apache-2.0 licence (see its README), with these changes:
+
+- Cargo.toml: the test and benchmark entries are gone, with the files they name.
+- src/celt/vq.rs, extract_collapse_mask: `1 << i` into a byte overflowed for
+  the ninth block and later. Debug builds panicked; release builds wrapped the
+  shift and set the wrong bit. libopus keeps the mask in a byte and drops the
+  blocks past the eighth, and so does this now.

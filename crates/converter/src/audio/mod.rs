@@ -4,6 +4,7 @@
 
 mod flac;
 mod gapless;
+mod opus;
 mod resample;
 mod tags;
 mod tagwrite;
@@ -13,7 +14,7 @@ use std::io::{Read, Seek, SeekFrom};
 use formats::{ABOUT, Code, Fault, Hop, Job, Note, Report, names};
 use symphonia::core::{
     audio::{Channels, SampleBuffer, SignalSpec},
-    codecs::{self, CODEC_TYPE_NULL, CodecParameters, DecoderOptions},
+    codecs::{self, CODEC_TYPE_NULL, CodecParameters, CodecRegistry, DecoderOptions},
     errors::Error as SymphoniaError,
     formats::{FormatOptions, FormatReader},
     io::{MediaSource, MediaSourceStream},
@@ -162,6 +163,7 @@ type Probed = (Box<dyn FormatReader>, Vec<u8>);
 /// reader can't.
 fn probe(mut data: Box<dyn crate::io::Source>, id: &str) -> Result<Probed, Fault> {
     let mut head = Vec::new();
+    data.seek(SeekFrom::Start(0)).map_err(unreadable)?;
     data.by_ref()
         .take(4096)
         .read_to_end(&mut head)
@@ -214,8 +216,27 @@ fn decode(
             }
         })?
         .clone();
-    let params = track.codec_params;
-    let mut decoder = symphonia::default::get_codecs()
+    let others = format
+        .tracks()
+        .iter()
+        .filter(|t| t.codec_params.codec != CODEC_TYPE_NULL && t.id != track.id)
+        .count();
+    if others > 0 {
+        report.note(Note::of(Code::TrackLost, others, Vec::<String>::new()));
+    }
+    let mut params = track.codec_params;
+    if params.codec == codecs::CODEC_TYPE_FLAC && depth(&params).is_some_and(|bits| bits > 24) {
+        return Err(Fault::refused("a 32-bit FLAC"));
+    }
+    if params.codec == codecs::CODEC_TYPE_ALAC
+        && let Some(cookie) = params.extra_data.as_deref().and_then(new_cookie)
+    {
+        params.extra_data = Some(cookie.into());
+    }
+    let mut codecs = CodecRegistry::new();
+    symphonia::default::register_enabled_codecs(&mut codecs);
+    codecs.register_all::<opus::OpusAdapter>();
+    let mut decoder = codecs
         .make(&params, &DecoderOptions::default())
         .map_err(|e| refusal(&name, &params, &head, &e.to_string()))?;
     if is_he_aac(id, &params) {
@@ -335,6 +356,29 @@ fn decode(
     Ok(())
 }
 
+/// An ALAC cookie in the old QuickTime style, which ffmpeg writes into CAF
+/// files, wraps the settings in `frma` and `alac` atoms. Symphonia wants the
+/// settings alone, with the channel layout after them if there is one.
+fn new_cookie(old: &[u8]) -> Option<Vec<u8>> {
+    if old.get(4..8) != Some(b"frma") {
+        return None;
+    }
+    let (mut settings, mut layout) = (None, None);
+    let mut at = 0;
+    while let Some(head) = old.get(at..at + 8) {
+        let size = u32::from_be_bytes([head[0], head[1], head[2], head[3]]) as usize;
+        let atom = old.get(at..at.checked_add(size)?)?;
+        match &head[4..8] {
+            // After its own version and flags come the 24 bytes of settings.
+            b"alac" => settings = atom.get(12..36),
+            b"chan" => layout = Some(atom),
+            _ => {}
+        }
+        at += size.max(8);
+    }
+    Some([settings?, layout.unwrap_or_default()].concat())
+}
+
 /// What an MP4 file says to drop from the start of the sound and to keep
 /// after that, in frames once the rate is known.
 struct Cut {
@@ -410,8 +454,10 @@ fn refusal(name: &str, params: &CodecParameters, head: &[u8], detail: &str) -> F
     let surround = detail.contains("too complex") || detail.contains("program config");
     if params.codec == codecs::CODEC_TYPE_AAC && surround {
         Code::Downmixed.into()
+    } else if params.codec == codecs::CODEC_TYPE_OPUS && detail.contains("more than two") {
+        Fault::refused("surround sound in Opus")
     } else if params.codec == codecs::CODEC_TYPE_OPUS || contains(head, b"OpusHead") {
-        Fault::refused("Opus sound")
+        Fault::refused("Opus sound that is damaged")
     } else {
         Fault::refused(format!("{name} with a kind of sound inside ({detail})"))
     }

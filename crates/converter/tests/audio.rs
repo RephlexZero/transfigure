@@ -364,7 +364,7 @@ fn a_kind_of_sound_that_cannot_be_read_is_refused_by_name() {
     let refusal =
         |name: &str, from: &str| try_convert(&fixture(name), from, "mp3", 85).unwrap_err();
     assert!(refusal("surround.m4a", "m4a").contains("surround sound in AAC"));
-    assert!(refusal("opus.ogg", "ogg").contains("Opus"));
+    assert!(refusal("opus_surround.ogg", "ogg").contains("surround sound in Opus"));
     let empty = try_convert(b"", "mp3", "wav", 85).unwrap_err();
     assert!(empty.contains("empty"), "{empty}");
 }
@@ -623,7 +623,9 @@ fn wav_found(wav: &[u8]) -> (Found, Option<Found>) {
 #[test]
 fn aud2_tags_and_the_cover_come_across_every_pair() {
     let everything: Vec<&str> = ALL.iter().map(|(k, _)| *k).collect();
-    let sources: [(&str, &str, Found); 11] = [
+    let sources: [(&str, &str, Found); 13] = [
+        ("tags_opus.ogg", "opus", wanted(&everything, true)),
+        ("tags_opus.ogg", "ogg", wanted(&everything, true)),
         ("tags_v24.mp3", "mp3", wanted(&everything, true)),
         ("tags_v23.mp3", "mp3", wanted(&everything, true)),
         ("tags.m4a", "m4a", wanted(&everything, true)),
@@ -881,4 +883,163 @@ fn aud12_the_mp3_we_write_states_its_delay_and_padding() {
             "{rate} Hz, {channels} channels"
         );
     }
+}
+
+// ── Kinds of input ──────────────────────────────────────
+
+/// The largest difference between two sounds, in steps of 16 bits.
+fn apart(a: &Sound, b: &Sound) -> i32 {
+    assert_eq!((a.channels, a.rate, a.bits), (b.channels, b.rate, b.bits));
+    assert_eq!(a.frames(), b.frames(), "the same length");
+    a.samples
+        .iter()
+        .zip(&b.samples)
+        .map(|(x, y)| (x - y).abs())
+        .max()
+        .unwrap_or(0)
+}
+
+/// What libopus decodes from each file is stored beside it as FLAC, with the
+/// pre-skip and the end trimmed by the Ogg pages. Every packet kind is here:
+/// SILK, hybrid and CELT, one and two channels, 2.5 to 60 ms.
+#[test]
+fn aud17_opus_decodes_in_every_mode_as_libopus_does() {
+    for name in [
+        "opus_celt_stereo.ogg",
+        "opus_celt_mono.ogg",
+        "opus_celt_2_5ms.ogg",
+        "opus_silk_mono.ogg",
+        "opus_silk_stereo.ogg",
+        "opus_silk_60ms.ogg",
+        "opus_hybrid_mono.ogg",
+        "opus_hybrid_stereo.ogg",
+    ] {
+        let want = Sound::read(&convert(&fixture(&format!("{name}.flac")), "flac", "wav"));
+        for from in ["ogg", "opus"] {
+            let got = Sound::read(&convert(&fixture(name), from, "wav"));
+            assert_eq!(got.rate, 48_000, "{name}");
+            assert!(apart(&got, &want) <= 2, "{name} read as {from}");
+        }
+        assert_eq!(
+            want.frames(),
+            12_000,
+            "{name}: 0.25 s, pre-skip and padding gone"
+        );
+    }
+}
+
+#[test]
+fn aud17_an_opus_file_converts_to_every_output() {
+    for to in ["mp3", "flac", "wav"] {
+        let out = try_convert(&fixture("opus.ogg"), "opus", to, 85).unwrap();
+        assert_eq!(out.notes, Vec::<String>::new(), "{to}");
+        let back = Sound::read(&convert(&out.files[0].data, to, "wav"));
+        assert_eq!(
+            (back.rate, back.channels, back.frames()),
+            (48_000, 2, 24_000),
+            "{to}"
+        );
+    }
+}
+
+#[test]
+fn aud17_opus_loudness_follows_the_output_gain_of_its_header() {
+    let mut ogg = fixture("opus_celt_mono.ogg");
+    let level = |ogg: &[u8]| {
+        let wav = Sound::read(&convert(ogg, "ogg", "wav"));
+        wav.tone(0, 220.0)
+    };
+    let before = level(&ogg);
+    // Q7.8 dB at byte 16 of OpusHead: +6.02 dB (1541/256) doubles the level.
+    // The Ogg page's checksum covers the header, so it is made again.
+    let at = ogg.windows(8).position(|w| w == b"OpusHead").unwrap();
+    ogg[at + 16..at + 18].copy_from_slice(&1541i16.to_le_bytes());
+    let page = ogg[..at].len() - 28;
+    let size = 27
+        + ogg[page + 26] as usize
+        + ogg[page + 27..page + 27 + ogg[page + 26] as usize]
+            .iter()
+            .map(|b| *b as usize)
+            .sum::<usize>();
+    ogg[page + 22..page + 26].fill(0);
+    let sum = ogg_crc(&ogg[page..page + size]);
+    ogg[page + 22..page + 26].copy_from_slice(&sum.to_le_bytes());
+    let after = level(&ogg);
+    assert!(
+        (after / before - 2.0).abs() < 0.02,
+        "{before} became {after}"
+    );
+}
+
+/// The checksum of an Ogg page: CRC-32 with the polynomial 0x04c11db7, not
+/// reflected, from zero.
+fn ogg_crc(page: &[u8]) -> u32 {
+    let mut crc = 0u32;
+    for byte in page {
+        crc ^= (*byte as u32) << 24;
+        for _ in 0..8 {
+            crc = if crc & 0x8000_0000 != 0 {
+                crc << 1 ^ 0x04c1_1db7
+            } else {
+                crc << 1
+            };
+        }
+    }
+    crc
+}
+
+#[test]
+fn aud17_alac_in_a_caf_file_is_read_exactly() {
+    let got = Sound::read(&convert(&fixture("alac.caf"), "caf", "wav"));
+    assert_eq!(apart(&got, &Sound::read(&fixture("alac.caf.wav"))), 0);
+}
+
+/// The ADPCM files are ffmpeg's. Its decoders and symphonia's agree to
+/// within 0.2% of the peak.
+#[test]
+fn aud17_adpcm_and_mp2_are_read() {
+    for (name, from, most) in [
+        ("adpcm_ima.wav", "wav", 20),
+        ("adpcm_ms.wav", "wav", 2),
+        ("mp2.mp3", "mp3", 2),
+    ] {
+        let want = Sound::read(&fixture(&format!("{name}.wav")));
+        let got = Sound::read(&convert(&fixture(name), from, "wav"));
+        assert!(apart(&got, &want) <= most, "{name}");
+    }
+}
+
+#[test]
+fn aud18_a_32_bit_flac_is_refused_by_what_it_is() {
+    let said = try_convert(&fixture("s32.flac"), "flac", "wav", 85).unwrap_err();
+    assert!(said.contains("32-bit FLAC"), "{said}");
+}
+
+#[test]
+fn aud17_the_sound_of_an_mp4_m4v_or_mov_is_read() {
+    let want = Sound::read(&fixture("video.mp4.wav"));
+    for (name, from) in [
+        ("video.mp4", "mp4"),
+        ("video.mp4", "m4v"),
+        ("video.mov", "mov"),
+    ] {
+        let out = try_convert(&fixture(name), from, "wav", 85).unwrap();
+        assert_eq!(out.notes, Vec::<String>::new(), "{name} as {from}");
+        assert!(
+            apart(&Sound::read(&out.files[0].data), &want) <= 2,
+            "{name} as {from}"
+        );
+    }
+}
+
+#[test]
+fn aud17_a_second_sound_track_is_mentioned() {
+    let out = try_convert(&fixture("two_tracks.mp4"), "mp4", "wav", 85).unwrap();
+    assert!(
+        out.notes.iter().any(|n| n.contains("first track")),
+        "{:?}",
+        out.notes
+    );
+    let first = Sound::read(&out.files[0].data);
+    assert!(first.tone(0, 440.0) > 0.1 && first.tone(0, 880.0) < 0.01);
 }

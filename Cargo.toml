@@ -21,6 +21,9 @@ license-file = "LICENSE"
 # small fixes (see vendor/symphonia-codec-vorbis/CHANGES.txt).
 [patch.crates-io]
 symphonia-codec-vorbis = { path = "vendor/symphonia-codec-vorbis" }
+# A shift that overflows in debug builds and mis-sets a bit in release builds
+# (see vendor/opus-decoder/CHANGES.txt).
+opus-decoder = { path = "vendor/opus-decoder" }
 
 [profile.release]
 opt-level = "z"
