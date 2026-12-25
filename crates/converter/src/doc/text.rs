@@ -11,6 +11,10 @@ pub fn read(text: &str) -> Doc {
         if lines.iter().all(|l| l.trim().is_empty()) {
             continue;
         }
+        if is_preformatted(&lines) {
+            blocks.push(Block::Code(lines.join("\n")));
+            continue;
+        }
         let mut inl: Inlines = Vec::new();
         for (i, line) in lines.iter().enumerate() {
             if i > 0 {
@@ -21,6 +25,26 @@ pub fn read(text: &str) -> Doc {
         blocks.push(Block::Para(inl));
     }
     Doc { blocks }
+}
+
+/// Indented lines, or lines whose words are set in columns with runs of
+/// spaces, only mean what they say if the spaces are kept.
+fn is_preformatted(lines: &[&str]) -> bool {
+    lines.iter().any(|l| l.starts_with([' ', '\t']))
+        || lines.iter().filter(|l| has_column_gap(l)).count() >= 2
+}
+
+/// Two or more spaces (or a tab) between words, other than the double space
+/// some typists put after a full stop.
+fn has_column_gap(line: &str) -> bool {
+    let line = line.trim_start();
+    let gap_after = |i: usize| {
+        let before = line[..i].chars().next_back();
+        !matches!(before, Some('.' | '?' | '!' | ':' | ';')) && !line[i..].trim_start().is_empty()
+    };
+    line.match_indices("  ")
+        .chain(line.match_indices('\t'))
+        .any(|(i, _)| gap_after(i))
 }
 
 pub fn write(doc: &Doc) -> String {

@@ -383,19 +383,23 @@ struct Page {
     ops: String,
     links: Vec<([f32; 4], String)>,
     images: Vec<usize>,
+    width: f32,
+    height: f32,
 }
 
 impl Page {
-    fn new() -> Self {
+    fn new(width: f32, height: f32) -> Self {
         Page {
             ops: String::new(),
             links: Vec::new(),
             images: Vec::new(),
+            width,
+            height,
         }
     }
 }
 
-fn assemble(pages: Vec<Page>, width: f32, height: f32, title: Option<&str>) -> Vec<u8> {
+fn assemble(pages: Vec<Page>, title: Option<&str>) -> Vec<u8> {
     let mut b = Builder::new();
     let catalog = b.reserve();
     let pages_id = b.reserve();
@@ -415,6 +419,7 @@ fn assemble(pages: Vec<Page>, width: f32, height: f32, title: Option<&str>) -> V
 
     let mut kids = Vec::new();
     for page in pages {
+        let (width, height) = (page.width, page.height);
         let content = b.stream("", page.ops.as_bytes(), true);
         let annots: String = page
             .links
@@ -473,6 +478,8 @@ const MARGIN_TOP: f32 = 72.0;
 const MARGIN_BOTTOM: f32 = 72.0;
 const CONTENT_W: f32 = PAGE_W - 2.0 * MARGIN_X;
 
+const CODE_SIZE: f32 = 9.0;
+const CODE_FLOOR: f32 = 6.0;
 const BODY_SIZE: f32 = 10.5;
 const BODY_LEADING: f32 = 15.0;
 const INK: &str = "0.110 0.098 0.090";
@@ -644,14 +651,17 @@ struct Layout {
     y: f32,
     /// Vertical space requested before the next block, collapsed at page tops.
     gap: f32,
+    /// A table took the page sideways; the next thing goes on an upright one.
+    upright_next: bool,
 }
 
 impl Layout {
     fn new() -> Self {
         Layout {
-            pages: vec![Page::new()],
+            pages: vec![Page::new(PAGE_W, PAGE_H)],
             y: PAGE_H - MARGIN_TOP,
             gap: 0.0,
+            upright_next: false,
         }
     }
 
@@ -659,18 +669,46 @@ impl Layout {
         self.pages.last_mut().expect("at least one page")
     }
 
+    fn page_height(&self) -> f32 {
+        self.pages.last().expect("at least one page").height
+    }
+
+    fn top(&self) -> f32 {
+        self.page_height() - MARGIN_TOP
+    }
+
+    /// Start a page like the one before it, or a sideways or upright one.
+    fn new_page_of(&mut self, width: f32, height: f32) {
+        let page = self.page();
+        if page.ops.is_empty() && page.images.is_empty() {
+            page.width = width;
+            page.height = height;
+        } else {
+            self.pages.push(Page::new(width, height));
+        }
+        self.y = self.top();
+        self.gap = 0.0;
+    }
+
     fn new_page(&mut self) {
-        self.pages.push(Page::new());
-        self.y = PAGE_H - MARGIN_TOP;
+        let (width, height) = {
+            let page = self.pages.last().expect("at least one page");
+            (page.width, page.height)
+        };
+        self.pages.push(Page::new(width, height));
+        self.y = self.top();
         self.gap = 0.0;
     }
 
     fn at_top(&self) -> bool {
-        self.y >= PAGE_H - MARGIN_TOP - 0.01
+        self.y >= self.top() - 0.01
     }
 
     /// Make room for `h` points (plus any pending gap), breaking the page if needed.
     fn reserve(&mut self, h: f32) {
+        if std::mem::take(&mut self.upright_next) {
+            self.new_page_of(PAGE_W, PAGE_H);
+        }
         let gap = if self.at_top() { 0.0 } else { self.gap };
         if self.y - gap - h < MARGIN_BOTTOM && !self.at_top() {
             self.new_page();
@@ -853,12 +891,16 @@ impl Layout {
                 self.space(8.0);
             }
             Block::Code(code) => {
-                let size = 9.0;
-                let leading = 12.6;
                 let pad = 8.0;
+                let code = code.replace('\t', "    ");
+                // Set smaller, down to a floor, so the longest line fits.
+                let longest = code.lines().map(|l| l.chars().count()).max().unwrap_or(1);
+                let fit = (width - 2.0 * pad) / (longest.max(1) as f32 * 0.6);
+                let size = fit.clamp(CODE_FLOOR, CODE_SIZE);
+                let leading = size * 1.4;
                 let cols = ((width - 2.0 * pad) / (size * 0.6)).floor().max(10.0) as usize;
                 let mut lines = Vec::new();
-                for raw in code.replace('\t', "    ").lines() {
+                for raw in code.lines() {
                     let chars: Vec<char> = raw.chars().collect();
                     if chars.is_empty() {
                         lines.push(String::new());
@@ -908,117 +950,91 @@ impl Layout {
         if cols == 0 {
             return;
         }
-        let size = 9.5;
-        let leading = 13.0;
-        let pad = 5.0;
+        let measured = measure_columns(rows, cols);
+        let grid = Grid::choose(&measured, x, width);
 
-        // Natural (unwrapped) and minimum (longest word) widths per column.
-        let mut natural = vec![0.0f32; cols];
-        let mut minimum = vec![0.0f32; cols];
-        for (r, row) in rows.iter().enumerate() {
-            let base = Style {
-                bold: r == 0,
-                ..Style::default()
-            };
-            for (c, cell) in row.iter().enumerate() {
-                let line = wrap(cell, f32::MAX, size, base);
-                let nat = line.iter().map(|l| l.width).fold(0.0, f32::max);
-                natural[c] = natural[c].max(nat);
-                for span in cell {
-                    let font = Font::for_style(Style {
-                        bold: span.style.bold || base.bold,
-                        ..span.style
-                    });
-                    for w in span.text.split_whitespace() {
-                        minimum[c] =
-                            minimum[c].max(font.measure(&winansi(w), size).min(width / 3.0));
-                    }
-                }
-            }
-        }
-        let avail = width - 2.0 * pad * cols as f32;
-        let total_nat: f32 = natural.iter().sum();
-        let widths: Vec<f32> = if total_nat <= avail {
-            natural.clone()
-        } else {
-            let total_min: f32 = minimum.iter().sum();
-            let extra = (avail - total_min).max(0.0);
-            let flex: f32 = natural
-                .iter()
-                .zip(&minimum)
-                .map(|(n, m)| (n - m).max(0.0))
-                .sum::<f32>()
-                .max(1.0);
-            natural
-                .iter()
-                .zip(&minimum)
-                .map(|(n, m)| m + extra * (n - m).max(0.0) / flex)
-                .collect()
-        };
-        let table_w: f32 = widths.iter().sum::<f32>() + 2.0 * pad * cols as f32;
-
-        let layout_row = |r: usize, row: &Vec<Vec<Span>>| -> (Vec<Vec<Line>>, f32) {
-            let base = Style {
-                bold: r == 0,
-                ..Style::default()
-            };
-            let cells: Vec<Vec<Line>> = (0..cols)
-                .map(|c| {
-                    let empty = Vec::new();
-                    wrap(row.get(c).unwrap_or(&empty), widths[c], size, base)
-                })
-                .collect();
-            let n = cells.iter().map(Vec::len).max().unwrap_or(1).max(1);
-            (cells, n as f32 * leading + 2.0 * pad)
-        };
-
+        let header = grid.layout_row(0, &rows[0]);
+        let first_data_lines = rows
+            .get(1)
+            .map_or(0, |r| grid.layout_row(1, r).lines().min(2));
         self.space(4.0);
-        let header = layout_row(0, &rows[0]);
+        if grid.sideways {
+            self.new_page_of(PAGE_H, PAGE_W);
+        }
+        // A header with nothing under it is no use at the foot of a page.
+        self.reserve(header.height(&grid) + first_data_lines as f32 * grid.leading);
         for (r, row) in rows.iter().enumerate() {
-            let (cells, h) = if r == 0 {
+            let cells = if r == 0 {
                 header.clone()
             } else {
-                layout_row(r, row)
+                grid.layout_row(r, row)
             };
-            let top_before = self.at_top();
-            self.reserve(h);
-            // Repeat the header row at the top of a continuation page.
-            if r > 0 && self.at_top() && !top_before {
-                self.draw_row(&header.0, header.1, x, &widths, pad, leading, table_w, true);
-            }
-            self.draw_row(&cells, h, x, &widths, pad, leading, table_w, r == 0);
+            self.draw_row_over_pages(&cells, &header, &grid, r == 0);
         }
         self.space(10.0);
+        self.upright_next = grid.sideways;
     }
 
-    #[allow(clippy::too_many_arguments)]
+    /// Draw a row, carrying on at the top of the next page (under the header
+    /// again) if it is too tall for what is left of this one.
+    fn draw_row_over_pages(
+        &mut self,
+        cells: &RowLines,
+        header: &RowLines,
+        grid: &Grid,
+        is_header: bool,
+    ) {
+        let mut from = 0;
+        loop {
+            let left = cells.lines() - from;
+            let room = self.y - MARGIN_BOTTOM - 2.0 * grid.pad;
+            let fit = (room / grid.leading).floor().max(0.0) as usize;
+            if fit >= left {
+                self.draw_row(cells, from..cells.lines(), grid, is_header);
+                return;
+            }
+            // Not even two lines (or one, if that is all there is) fit.
+            if fit < left.min(2) && !self.at_top() {
+                self.new_page();
+                self.draw_row(header, 0..header.lines(), grid, true);
+                continue;
+            }
+            let take = fit.max(1);
+            self.draw_row(cells, from..from + take, grid, is_header);
+            from += take;
+            self.new_page();
+            self.draw_row(header, 0..header.lines(), grid, true);
+        }
+    }
+
     fn draw_row(
         &mut self,
-        cells: &[Vec<Line>],
-        h: f32,
-        x: f32,
-        widths: &[f32],
-        pad: f32,
-        leading: f32,
-        table_w: f32,
+        cells: &RowLines,
+        lines: std::ops::Range<usize>,
+        grid: &Grid,
         header: bool,
     ) {
+        let (x, pad, leading) = (grid.x, grid.pad, grid.leading);
+        let h = lines.len() as f32 * leading + 2.0 * pad;
+        self.reserve(h);
         let y = self.y;
         if header {
             self.page().ops.push_str(&format!(
-                "{CODE_BG} rg {x:.2} {:.2} {table_w:.2} {h:.2} re f\n",
-                y - h
+                "{CODE_BG} rg {x:.2} {:.2} {:.2} {h:.2} re f\n",
+                y - h,
+                grid.width()
             ));
         }
         let mut cx = x;
-        for (c, lines) in cells.iter().enumerate() {
-            for (i, line) in lines.iter().enumerate() {
+        for (c, cell) in cells.0.iter().enumerate() {
+            for (i, line) in cell.iter().skip(lines.start).take(lines.len()).enumerate() {
                 let baseline = y - pad - leading * i as f32 - leading * 0.78;
                 self.draw_line(line, cx + pad, baseline, INK);
             }
-            cx += widths[c] + 2.0 * pad;
+            cx += grid.widths[c] + 2.0 * pad;
         }
         let by = y - h;
+        let table_w = grid.width();
         self.page().ops.push_str(&format!(
             "{RULE} RG 0.5 w {x:.2} {by:.2} m {:.2} {by:.2} l S\n",
             x + table_w
@@ -1031,6 +1047,180 @@ impl Layout {
         }
         self.y -= h;
     }
+}
+
+// ── Tables ──────────────────────────────────────────────
+
+const TABLE_SIZE: f32 = 9.5;
+const TABLE_FLOOR: f32 = 6.0;
+const TABLE_LEADING: f32 = 13.0;
+const TABLE_PAD: f32 = 5.0;
+
+/// The widths of a table's columns at the usual size: as wide as their
+/// longest line (natural) and as narrow as their longest word (minimum).
+struct Measured {
+    natural: Vec<f32>,
+    minimum: Vec<f32>,
+}
+
+fn measure_columns(rows: &[Vec<Vec<Span>>], cols: usize) -> Measured {
+    let mut natural = vec![0.0f32; cols];
+    let mut minimum = vec![0.0f32; cols];
+    for (r, row) in rows.iter().enumerate() {
+        let base = Style {
+            bold: r == 0,
+            ..Style::default()
+        };
+        for (c, cell) in row.iter().enumerate() {
+            let line = wrap(cell, f32::MAX, TABLE_SIZE, base);
+            let nat = line.iter().map(|l| l.width).fold(0.0, f32::max);
+            natural[c] = natural[c].max(nat);
+            for span in cell {
+                let font = Font::for_style(Style {
+                    bold: span.style.bold || base.bold,
+                    ..span.style
+                });
+                for w in span.text.split_whitespace() {
+                    minimum[c] = minimum[c].max(font.measure(&winansi(w), TABLE_SIZE));
+                }
+            }
+        }
+    }
+    Measured { natural, minimum }
+}
+
+/// Where a table goes: its type size, column widths and whether it needs the
+/// page turned sideways.
+struct Grid {
+    x: f32,
+    size: f32,
+    pad: f32,
+    leading: f32,
+    widths: Vec<f32>,
+    sideways: bool,
+}
+
+/// One row laid out: for each column, its lines.
+#[derive(Clone)]
+struct RowLines(Vec<Vec<Line>>);
+
+impl RowLines {
+    fn lines(&self) -> usize {
+        self.0.iter().map(Vec::len).max().unwrap_or(1).max(1)
+    }
+
+    fn height(&self, grid: &Grid) -> f32 {
+        self.lines() as f32 * grid.leading + 2.0 * grid.pad
+    }
+}
+
+impl Grid {
+    fn width(&self) -> f32 {
+        self.widths.iter().sum::<f32>() + 2.0 * self.pad * self.widths.len() as f32
+    }
+
+    fn layout_row(&self, r: usize, row: &[Vec<Span>]) -> RowLines {
+        let base = Style {
+            bold: r == 0,
+            ..Style::default()
+        };
+        let empty = Vec::new();
+        RowLines(
+            (0..self.widths.len())
+                .map(|c| {
+                    wrap(
+                        row.get(c).unwrap_or(&empty),
+                        self.widths[c],
+                        self.size,
+                        base,
+                    )
+                })
+                .collect(),
+        )
+    }
+
+    /// The largest size from the usual one down to a floor at which the
+    /// words fit their columns, trying the page upright, then sideways. A
+    /// table that fits neither way is set at the floor with its longest
+    /// words broken, and shrunk further only so that every column is as
+    /// wide as a letter.
+    fn choose(measured: &Measured, x: f32, width: f32) -> Grid {
+        let cols = measured.natural.len();
+        let sideways_extra = PAGE_H - PAGE_W;
+        let grid_at = |size: f32, sideways: bool, widths: Vec<f32>| Grid {
+            x,
+            size,
+            pad: TABLE_PAD * size / TABLE_SIZE,
+            leading: TABLE_LEADING * size / TABLE_SIZE,
+            widths,
+            sideways,
+        };
+        for sideways in [false, true] {
+            let room = width + if sideways { sideways_extra } else { 0.0 };
+            let mut size = TABLE_SIZE;
+            while size >= TABLE_FLOOR - 0.01 {
+                let k = size / TABLE_SIZE;
+                let pad = TABLE_PAD * k;
+                let avail = room - 2.0 * pad * cols as f32;
+                let minimum: Vec<f32> = measured.minimum.iter().map(|m| m * k).collect();
+                if minimum.iter().sum::<f32>() <= avail {
+                    let natural: Vec<f32> = measured.natural.iter().map(|n| n * k).collect();
+                    let widths = share_out(&natural, &minimum, avail);
+                    return grid_at(size, sideways, widths);
+                }
+                size -= 0.5;
+            }
+        }
+        // Sideways, at the floor, breaking what is longer than its share.
+        let mut size = TABLE_FLOOR;
+        let room = width + sideways_extra;
+        loop {
+            let k = size / TABLE_SIZE;
+            let pad = TABLE_PAD * k;
+            let avail = room - 2.0 * pad * cols as f32;
+            if avail / cols as f32 >= size || size < 2.0 {
+                let minimum: Vec<f32> = measured.minimum.iter().map(|m| m * k).collect();
+                let widths = water_fill(&minimum, avail.max(0.0));
+                return grid_at(size, true, widths);
+            }
+            size *= 0.9;
+        }
+    }
+}
+
+/// Column widths for a table that fits: the natural ones if they all fit,
+/// otherwise each column's minimum and a share of what is left over.
+fn share_out(natural: &[f32], minimum: &[f32], avail: f32) -> Vec<f32> {
+    if natural.iter().sum::<f32>() <= avail {
+        return natural.to_vec();
+    }
+    let extra = (avail - minimum.iter().sum::<f32>()).max(0.0);
+    let flex: f32 = natural
+        .iter()
+        .zip(minimum)
+        .map(|(n, m)| (n - m).max(0.0))
+        .sum::<f32>()
+        .max(1.0);
+    natural
+        .iter()
+        .zip(minimum)
+        .map(|(n, m)| m + extra * (n - m).max(0.0) / flex)
+        .collect()
+}
+
+/// Widths that sum to `avail`, giving narrow columns what they ask for and
+/// splitting the rest evenly between the wide ones.
+fn water_fill(wanted: &[f32], avail: f32) -> Vec<f32> {
+    let mut order: Vec<usize> = (0..wanted.len()).collect();
+    order.sort_by(|a, b| wanted[*a].total_cmp(&wanted[*b]));
+    let mut widths = vec![0.0; wanted.len()];
+    let mut left = avail;
+    for (done, &i) in order.iter().enumerate() {
+        let share = left / (wanted.len() - done) as f32;
+        widths[i] = wanted[i].min(share);
+        left -= widths[i];
+    }
+    widths
 }
 
 pub fn render_doc(doc: &Doc, notes: &mut Vec<String>) -> Result<Vec<u8>, String> {
@@ -1049,18 +1239,13 @@ pub fn render_doc(doc: &Doc, notes: &mut Vec<String>) -> Result<Vec<u8>, String>
             let w = Font::Regular.measure(&label, 8.0);
             page.ops.push_str(&format!(
                 "BT /F1 8 Tf {MUTED} rg {:.2} {:.2} Td {} Tj ET\n",
-                (PAGE_W - w) / 2.0,
+                (page.width - w) / 2.0,
                 MARGIN_BOTTOM / 2.0,
                 hex(&label)
             ));
         }
     }
-    Ok(assemble(
-        layout.pages,
-        PAGE_W,
-        PAGE_H,
-        doc.title().as_deref(),
-    ))
+    Ok(assemble(layout.pages, doc.title().as_deref()))
 }
 
 // ── Image pages ─────────────────────────────────────────

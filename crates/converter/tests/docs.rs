@@ -622,3 +622,180 @@ fn odt_strikethrough_is_read() {
     let md = md_of(&fixture("lo.odt"), "odt");
     assert!(md.contains("~~struck~~"), "{md}");
 }
+
+// ── Tables and plain text on a PDF page ─────────────────
+
+struct Drawn {
+    page: usize,
+    page_width: f32,
+    page_height: f32,
+    x: f32,
+    y: f32,
+    size: f32,
+    text: Vec<u8>,
+}
+
+fn media_box(pdf: &lopdf::Document, page: lopdf::ObjectId) -> (f32, f32) {
+    let dict = pdf.get_dictionary(page).unwrap();
+    let numbers: Vec<f32> = dict
+        .get(b"MediaBox")
+        .unwrap()
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|n| n.as_float().unwrap())
+        .collect();
+    (numbers[2], numbers[3])
+}
+
+/// Every piece of text a PDF draws, where it starts and how big it is.
+fn drawn_text(data: &[u8]) -> Vec<Drawn> {
+    let pdf = lopdf::Document::load_mem(data).unwrap();
+    let mut drawn = Vec::new();
+    for (number, id) in pdf.get_pages() {
+        let (page_width, page_height) = media_box(&pdf, id);
+        let content = lopdf::content::Content::decode(&pdf.get_page_content(id).unwrap()).unwrap();
+        let (mut size, mut at) = (0.0, (0.0, 0.0));
+        for op in content.operations {
+            match (op.operator.as_str(), op.operands.as_slice()) {
+                ("Tf", [_, s]) => size = s.as_float().unwrap(),
+                ("Td", [x, y]) => at = (x.as_float().unwrap(), y.as_float().unwrap()),
+                ("Tj", [lopdf::Object::String(bytes, _)]) => drawn.push(Drawn {
+                    page: number as usize,
+                    page_width,
+                    page_height,
+                    x: at.0,
+                    y: at.1,
+                    size,
+                    text: bytes.clone(),
+                }),
+                _ => {}
+            }
+        }
+    }
+    drawn
+}
+
+/// Text inside the page box, judged by where it starts and, at the least
+/// width a letter can have, where it ends.
+fn assert_inside_the_page(drawn: &[Drawn]) {
+    for d in drawn {
+        let narrowest = d.text.len() as f32 * d.size * 0.2;
+        assert!(
+            d.x >= 0.0 && d.y >= 0.0 && d.y <= d.page_height && d.x + narrowest <= d.page_width,
+            "page {} text at ({}, {}) size {} outside {}x{}: {:?}",
+            d.page,
+            d.x,
+            d.y,
+            d.size,
+            d.page_width,
+            d.page_height,
+            String::from_utf8_lossy(&d.text)
+        );
+    }
+}
+
+fn wide_table_markdown() -> String {
+    let heading: String = (0..14).map(|i| format!(" Column heading {i} |")).collect();
+    let rule = "---|".repeat(14);
+    let rows: String = (0..60)
+        .map(|r| {
+            let cells: String = (0..14).map(|c| format!(" value-{r}-{c} |")).collect();
+            format!("|{cells}\n")
+        })
+        .collect();
+    format!("# Wide\n\n|{heading}\n|{rule}\n{rows}")
+}
+
+fn pdf_words(data: &[u8]) -> String {
+    let pdf = lopdf::Document::load_mem(data).unwrap();
+    let pages: Vec<u32> = pdf.get_pages().keys().copied().collect();
+    pdf.extract_text(&pages).unwrap()
+}
+
+#[test]
+fn pdf_wide_table_stays_on_the_page_with_every_word() {
+    let out = md_to_pdf(&wide_table_markdown()).unwrap();
+    let data = &out.files[0].data;
+    assert_inside_the_page(&drawn_text(data));
+    let text = pdf_words(data);
+    for word in ["value-0-0", "value-59-13", "Column", "heading", "13"] {
+        assert!(text.contains(word), "{word} missing");
+    }
+    assert_eq!(text.matches("value-").count(), 60 * 14, "a cell was lost");
+}
+
+#[test]
+fn pdf_one_enormous_cell_continues_over_pages() {
+    let md = format!(
+        "# Tall\n\n| A | B |\n|---|---|\n| short | {} |\n| next | row |\n\nAfter.\n",
+        "long words here ".repeat(900)
+    );
+    let out = md_to_pdf(&md).unwrap();
+    let data = &out.files[0].data;
+    let drawn = drawn_text(data);
+    assert_inside_the_page(&drawn);
+    let text = pdf_words(data);
+    assert_eq!(text.matches("long").count(), 900);
+    assert_eq!(text.matches("here").count(), 900);
+    assert!(text.contains("next") && text.contains("After."));
+    let on_first_page: String = drawn
+        .iter()
+        .filter(|d| d.page == 1)
+        .map(|d| String::from_utf8_lossy(&d.text).to_string())
+        .collect();
+    assert!(
+        on_first_page.contains("long"),
+        "the header row was left alone on page 1"
+    );
+}
+
+#[test]
+fn pdf_table_with_very_long_words_breaks_them_rather_than_run_off() {
+    let word = "x".repeat(400);
+    let md = format!("| A | B |\n|---|---|\n| {word} | {word} |\n");
+    let out = md_to_pdf(&md).unwrap();
+    assert_inside_the_page(&drawn_text(&out.files[0].data));
+    let text = pdf_words(&out.files[0].data);
+    assert_eq!(text.matches('x').count(), 800);
+}
+
+#[test]
+fn pdf_text_files_keep_their_indentation_and_columns() {
+    let txt = "Title line\n\ndef f(x):\n    if x:\n        return   x\n\nName      Qty   Price\napple       3    1.20\npear       12   10.00\n";
+    let out = convert(txt.as_bytes(), "txt", "pdf");
+    let text = pdf_words(&out.files[0].data);
+    for line in [
+        "    if x:",
+        "        return   x",
+        "Name      Qty   Price",
+        "apple       3    1.20",
+    ] {
+        assert!(text.contains(line), "{line:?} missing from {text:?}");
+    }
+    let drawn = drawn_text(&out.files[0].data);
+    let in_the_code_face = drawn
+        .iter()
+        .any(|d| String::from_utf8_lossy(&d.text) == "Name      Qty   Price");
+    assert!(in_the_code_face);
+}
+
+#[test]
+fn pdf_text_with_long_lines_in_columns_is_set_smaller_to_fit() {
+    let line = format!("{}   end", "column ".repeat(12));
+    let txt = format!("{line}\n{line}\n");
+    let out = convert(txt.as_bytes(), "txt", "pdf");
+    let drawn = drawn_text(&out.files[0].data);
+    let lines: Vec<_> = drawn
+        .iter()
+        .filter(|d| String::from_utf8_lossy(&d.text).trim_end() == line)
+        .collect();
+    assert_eq!(lines.len(), 2, "a line was wrapped");
+    assert!(lines.iter().all(|d| (6.0..9.0).contains(&d.size)));
+}
+
+#[test]
+fn prose_with_double_spaces_after_full_stops_stays_prose() {
+    let doc = convert(b"It ended.  Then it began.  Again.\n", "txt", "md");
+    assert_eq!(text_of(&doc).trim(), "It ended.  Then it began.  Again.");
+}
