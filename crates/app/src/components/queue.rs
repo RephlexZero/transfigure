@@ -151,7 +151,7 @@ fn Options() -> impl IntoView {
                     min="10"
                     max="100"
                     step="5"
-                    aria-label="Quality for JPG, AVIF and MP3"
+                    aria-label="Quality for JPG, WebP, AVIF and MP3"
                     prop:value=move || dragged.get().to_string()
                     prop:disabled=move || batch.converting.get()
                     on:input=move |ev| if let Some(v) = parse(&ev) { dragged.set(v) }

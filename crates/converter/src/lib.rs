@@ -23,7 +23,8 @@ pub const ALL_INPUT_FORMATS: &[&str] = &[
     // images
     "png", "jpg", "jpeg", "jfif", "webp", "gif", "bmp", "tiff", "tif", "ico", "qoi", "tga", "hdr",
     "dds", "exr", "svg", "heic", "heif", // audio
-    "mp3", "wav", "flac", "ogg", "oga", "m4a", "aac", "aiff", "aif", "caf", // documents
+    "mp3", "wav", "flac", "ogg", "oga", "m4a", "m4b", "m4r", "aac", "aiff", "aif",
+    "caf", // documents
     "md", "markdown", "html", "htm", "txt", "docx", "odt", "rtf", "pdf", // tables
     "csv", "tsv", "xlsx", "xls", "ods", // structured data
     "json", "yaml", "yml", "toml", "xml", // encoding
@@ -52,6 +53,7 @@ pub fn canonical(ext: &str) -> &str {
         "heif" => "heic",
         "oga" => "ogg",
         "aif" => "aiff",
+        "m4b" | "m4r" => "m4a",
         "htm" => "html",
         "markdown" => "md",
         "text" => "txt",
@@ -107,6 +109,11 @@ pub fn convert_file(input: &[u8], config_json: &str) -> Result<Output, String> {
     let to_lower = config.to.to_lowercase();
     let from = canonical(&from_lower);
     let to = canonical(&to_lower);
+
+    // Nothing in it is a fair text file, but no other kind of file.
+    if input.is_empty() && !matches!(from, "txt" | "md" | "html") {
+        return Err("This file is empty".into());
+    }
 
     // Encoding works on any bytes.
     if to == "base64" && from != "base64" {
@@ -1044,10 +1051,7 @@ mod tests {
         let result = convert(b"this is not a pdf", r#"{"from":"pdf","to":"txt"}"#);
         assert!(result.is_err());
         let err = result.unwrap_err();
-        assert!(
-            err.contains("Failed to load PDF"),
-            "unexpected error: {err}"
-        );
+        assert!(err.contains("a readable PDF"), "unexpected error: {err}");
     }
 
     #[test]

@@ -885,3 +885,55 @@ fn rtf_footnotes_written_as_extension_destinations_are_kept() {
         "{txt}"
     );
 }
+
+// ── Files that can't be read ────────────────────────────
+
+fn locked_pdf(password: &str) -> Vec<u8> {
+    use lopdf::encryption::{EncryptionState, EncryptionVersion, Permissions};
+    let pdf = convert(b"# Secret plan\n\nbody", "md", "pdf").files[0]
+        .data
+        .clone();
+    let mut doc = lopdf::Document::load_mem(&pdf).expect("our own PDF");
+    let id = lopdf::Object::string_literal("0123456789abcdef");
+    doc.trailer.set("ID", vec![id.clone(), id]);
+    let state = EncryptionState::try_from(EncryptionVersion::V2 {
+        document: &doc,
+        owner_password: "owner",
+        user_password: password,
+        key_length: 128,
+        permissions: Permissions::all(),
+    })
+    .expect("encryption state");
+    doc.encrypt(&state).expect("encrypt");
+    let mut out = Vec::new();
+    doc.save_to(&mut out).expect("save");
+    out
+}
+
+#[test]
+fn locked_pdfs_say_so_and_ones_that_only_restrict_printing_open() {
+    let err = convert_file(&locked_pdf("letmein"), "pdf", "txt").unwrap_err();
+    assert!(err.contains("locked"), "{err}");
+    assert!(txt_of(&locked_pdf(""), "pdf").contains("Secret plan"));
+}
+
+#[test]
+fn empty_and_mislabelled_files_get_a_plain_reason() {
+    for from in ["docx", "pdf", "csv", "json", "png", "mp3", "svg"] {
+        let to = match from {
+            "csv" => "xlsx",
+            "json" => "yaml",
+            "png" | "svg" => "jpg",
+            "mp3" => "wav",
+            _ => "html",
+        };
+        assert_eq!(
+            convert_file(b"", from, to).unwrap_err(),
+            "This file is empty"
+        );
+    }
+    for from in ["docx", "odt", "pdf"] {
+        let err = convert_file(b"just some words", from, "txt").unwrap_err();
+        assert!(err.starts_with("This"), "{from}: {err}");
+    }
+}

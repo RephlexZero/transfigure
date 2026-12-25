@@ -73,9 +73,8 @@ pub fn category_of(ext: &str) -> Category {
         | "qoi" | "tga" | "hdr" | "dds" | "exr" | "svg" | "avif" | "heic" | "heif" => {
             Category::Image
         }
-        "mp3" | "flac" | "ogg" | "oga" | "wav" | "m4a" | "aac" | "aiff" | "aif" | "caf" => {
-            Category::Audio
-        }
+        "mp3" | "flac" | "ogg" | "oga" | "wav" | "m4a" | "m4b" | "m4r" | "aac" | "aiff" | "aif"
+        | "caf" => Category::Audio,
         "md" | "markdown" | "html" | "htm" | "txt" | "text" | "docx" | "odt" | "rtf" | "pdf" => {
             Category::Document
         }

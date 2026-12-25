@@ -5,7 +5,12 @@
 use super::{Block, Doc, Span};
 
 pub fn read(input: &[u8]) -> Result<Doc, String> {
-    let doc = lopdf::Document::load_mem(input).map_err(|e| format!("Failed to load PDF: {e}"))?;
+    let doc = lopdf::Document::load_mem(input)
+        .map_err(|_| "This isn\u{2019}t a readable PDF. It may be damaged")?;
+    // Still there after loading only when the file could not be decrypted.
+    if doc.trailer.has(b"Encrypt") {
+        return Err("This PDF is locked. Save an unlocked copy, then convert that".into());
+    }
     let mut pages: Vec<u32> = doc.get_pages().keys().copied().collect();
     pages.sort_unstable();
 

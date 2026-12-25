@@ -356,7 +356,7 @@ pub fn escape_attribute(s: &str) -> String {
 /// Read one file out of a ZIP container (DOCX, ODT, XLSX…) as text.
 pub fn zip_entry(input: &[u8], path: &str) -> Result<Option<String>, String> {
     let mut zip = zip::ZipArchive::new(std::io::Cursor::new(input))
-        .map_err(|e| format!("Not a valid ZIP-based document: {e}"))?;
+        .map_err(|_| "This file is damaged, or isn\u{2019}t what its name says it is")?;
     let Ok(mut file) = zip.by_name(path) else {
         return Ok(None);
     };

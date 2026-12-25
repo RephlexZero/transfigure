@@ -21,10 +21,13 @@ pub const ARCHIVE_FORMATS: [(&str, &str); 4] = [
     ("7z", ".7z"),
 ];
 
-/// Output formats that take a lossy quality setting (for MP3 it sets the
-/// bitrate).
-fn is_lossy_target(fmt: &str) -> bool {
-    matches!(fmt, "jpg" | "jpeg" | "avif" | "mp3")
+/// Conversions that take a quality setting (for MP3 it sets the bitrate).
+/// WebP is lossless unless the picture was already a lossy photo.
+fn uses_quality(ext: &str, target: &str) -> bool {
+    match target {
+        "webp" => matches!(converter::canonical(ext), "jpg" | "heic"),
+        _ => matches!(target, "jpg" | "jpeg" | "avif" | "mp3"),
+    }
 }
 
 /// Longest side offered when resizing images: (pixels, label). 0 keeps size.
@@ -128,7 +131,7 @@ impl Batch {
                 for f in v {
                     s.total_size += f.size;
                     if let Some(t) = f.target.as_deref() {
-                        s.lossy |= is_lossy_target(t);
+                        s.lossy |= uses_quality(&f.ext, t);
                         s.resizable |= is_resizable(&f.ext, t);
                     }
                     match &f.phase {
@@ -260,7 +263,7 @@ impl Batch {
     pub fn set_quality(&self, quality: u8) {
         self.settings.update(|s| s.quality = quality);
         save_pref("quality", &quality.to_string());
-        self.requeue(|_, to| is_lossy_target(to));
+        self.requeue(uses_quality);
     }
 
     /// Change the size limit; finished images go back in the queue.
@@ -582,5 +585,25 @@ impl Batch {
                 _ => Some(f.bytes.clone()),
             }
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::uses_quality;
+
+    #[test]
+    fn quality_is_offered_only_where_it_changes_the_result() {
+        for (from, to) in [
+            ("png", "jpg"),
+            ("wav", "mp3"),
+            ("jpeg", "webp"),
+            ("heif", "webp"),
+        ] {
+            assert!(uses_quality(from, to), "{from} to {to}");
+        }
+        for (from, to) in [("png", "webp"), ("jpg", "png"), ("mp3", "flac")] {
+            assert!(!uses_quality(from, to), "{from} to {to}");
+        }
     }
 }
