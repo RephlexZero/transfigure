@@ -24,8 +24,7 @@ import zipfile
 import docx
 from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.oxml import OxmlElement
-from docx.oxml.ns import qn
-from docx.shared import Cm, Pt
+from docx.shared import Cm
 from PIL import Image
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -60,7 +59,9 @@ def jpeg_bytes():
 
 def emf_bytes():
     """The 88 bytes that start every EMF, which no document carries across."""
-    header = struct.pack("<II", 1, 88) + b"\0" * 32 + b" EMF" + b"\0\0\x01\0" + b"\0" * 44
+    header = (
+        struct.pack("<II", 1, 88) + b"\0" * 32 + b" EMF" + b"\0\0\x01\0" + b"\0" * 44
+    )
     return header
 
 
@@ -207,7 +208,11 @@ def features(tmp):
     source = os.path.join(tmp, "features.fodt")
     with open(source, "w", encoding="utf-8") as f:
         f.write(FEATURES_FODT)
-    for fmt, ext in [("odt", "odt"), ("docx:MS Word 2007 XML", "docx"), ("rtf:Rich Text Format", "rtf")]:
+    for fmt, ext in [
+        ("odt", "odt"),
+        ("docx:MS Word 2007 XML", "docx"),
+        ("rtf:Rich Text Format", "rtf"),
+    ]:
         soffice(fmt, source, tmp)
         shutil.copy(os.path.join(tmp, "features." + ext), path("features." + ext))
 
@@ -227,7 +232,14 @@ SPECS = {
         ("h1", "Annual report Zq06"),
         ("h2", "Results Zq07"),
         ("p", "Sales rose Zq08 percent over the year."),
-        ("table", [["Region Zq09", "Sales Zq10"], ["North Zq11", "120"], ["South Zq12", "95"]]),
+        (
+            "table",
+            [
+                ["Region Zq09", "Sales Zq10"],
+                ["North Zq11", "120"],
+                ["South Zq12", "95"],
+            ],
+        ),
         ("quote", "We did well Zq13, said the chair."),
         ("ol", ["Hire Zq14", "Train Zq15", "Review Zq16"]),
     ],
@@ -284,7 +296,9 @@ def make_docx(name, spec):
 
 
 def make_html(name, spec):
-    out = ['<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>%s</title></head><body>' % name]
+    out = [
+        f'<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>{name}</title></head><body>'
+    ]
     for block in spec:
         kind = block[0]
         if kind in ("h1", "h2"):
@@ -292,14 +306,17 @@ def make_html(name, spec):
         elif kind == "p":
             out.append(f"<p>{block[1]}</p>")
         elif kind in ("ul", "ol"):
-            out.append(f"<{kind}>" + "".join(f"<li>{i}</li>" for i in block[1]) + f"</{kind}>")
+            out.append(
+                f"<{kind}>" + "".join(f"<li>{i}</li>" for i in block[1]) + f"</{kind}>"
+            )
         elif kind == "quote":
             out.append(f"<blockquote><p>{block[1]}</p></blockquote>")
         elif kind == "pre":
             out.append(f"<pre>{block[1]}</pre>")
         elif kind == "table":
             rows = "".join(
-                "<tr>" + "".join(f"<td>{c}</td>" for c in row) + "</tr>" for row in block[1]
+                "<tr>" + "".join(f"<td>{c}</td>" for c in row) + "</tr>"
+                for row in block[1]
             )
             out.append(f"<table>{rows}</table>")
     out.append("</body></html>")
@@ -327,7 +344,10 @@ def make_md(name, spec):
             out.append("```\n" + block[1] + "\n```")
         elif kind == "table":
             rows = block[1]
-            lines = ["| " + " | ".join(rows[0]) + " |", "| " + " | ".join("---" for _ in rows[0]) + " |"]
+            lines = [
+                "| " + " | ".join(rows[0]) + " |",
+                "| " + " | ".join("---" for _ in rows[0]) + " |",
+            ]
             lines += ["| " + " | ".join(r) + " |" for r in rows[1:]]
             out.append("\n".join(lines))
     with open(path(f"corpus/{name}.md"), "w", encoding="utf-8") as f:
@@ -354,11 +374,15 @@ def corpus(tmp):
         wanted = tokens(spec)
         for fmt, ext in [("odt", "odt"), ("rtf:Rich Text Format", "rtf")]:
             soffice(fmt, path(f"corpus/{name}.docx"), tmp)
-            shutil.copy(os.path.join(tmp, f"{name}.{ext}"), path(f"corpus/{name}.{ext}"))
+            shutil.copy(
+                os.path.join(tmp, f"{name}.{ext}"), path(f"corpus/{name}.{ext}")
+            )
         for ext in ["docx", "odt", "rtf", "html"]:
             seen = lo_tokens(path(f"corpus/{name}.{ext}"), tmp)
             if seen != wanted:
-                sys.exit(f"LibreOffice reads {name}.{ext} differently: {seen} against {wanted}")
+                sys.exit(
+                    f"LibreOffice reads {name}.{ext} differently: {seen} against {wanted}"
+                )
         expected[name] = wanted
     with open(path("corpus/tokens.json"), "w") as f:
         json.dump(expected, f, indent=1)
@@ -397,7 +421,11 @@ def book():
         z.writestr("mimetype", "application/epub+zip", zipfile.ZIP_STORED)
         z.writestr("META-INF/container.xml", CONTAINER, zipfile.ZIP_DEFLATED)
         z.writestr("OEBPS/content.opf", OPF, zipfile.ZIP_DEFLATED)
-        z.writestr("OEBPS/nav.xhtml", xhtml("<nav><ol><li>Contents Zq98</li></ol></nav>"), zipfile.ZIP_DEFLATED)
+        z.writestr(
+            "OEBPS/nav.xhtml",
+            xhtml("<nav><ol><li>Contents Zq98</li></ol></nav>"),
+            zipfile.ZIP_DEFLATED,
+        )
         z.writestr(
             "OEBPS/text/cover.xhtml",
             xhtml(
@@ -416,10 +444,16 @@ def book():
         )
         z.writestr(
             "OEBPS/text/ch2.xhtml",
-            xhtml("<h1>Chapter Zq44</h1><p>Second chapter Zq45.</p><ul><li>Item Zq46</li></ul>"),
+            xhtml(
+                "<h1>Chapter Zq44</h1><p>Second chapter Zq45.</p><ul><li>Item Zq46</li></ul>"
+            ),
             zipfile.ZIP_DEFLATED,
         )
-        z.writestr("OEBPS/text/aside.xhtml", xhtml("<p>Not in the reading order Zq99.</p>"), zipfile.ZIP_DEFLATED)
+        z.writestr(
+            "OEBPS/text/aside.xhtml",
+            xhtml("<p>Not in the reading order Zq99.</p>"),
+            zipfile.ZIP_DEFLATED,
+        )
         z.write(path("pic.png"), "OEBPS/images/pic one.png", zipfile.ZIP_STORED)
 
 

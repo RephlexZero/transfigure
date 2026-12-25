@@ -237,6 +237,7 @@ struct State {
     link: Option<String>,
     /// Word writes each picture twice; the second copy is not counted.
     repeated_picture: bool,
+    running: bool,
     style_being_defined: Option<i32>,
     paragraph: ParagraphProps,
 }
@@ -261,6 +262,7 @@ impl State {
             chars_to_skip: 0,
             link: None,
             repeated_picture: false,
+            running: false,
             style_being_defined: None,
             paragraph: ParagraphProps::default(),
         }
@@ -460,7 +462,11 @@ impl Reader {
                 }
                 return;
             }
-            Token::Text(_) | Token::Byte(_) if self.dest() == Dest::Skip => return,
+            Token::Text(bytes) if self.dest() == Dest::Skip => {
+                self.parts.running |= self.state().running && !bytes.trim_ascii().is_empty();
+                return;
+            }
+            Token::Byte(_) if self.dest() == Dest::Skip => return,
             Token::Text(bytes) => {
                 for b in bytes {
                     self.add_byte(*b);
@@ -811,10 +817,14 @@ impl Reader {
                 self.state().repeated_picture = true;
                 self.state().dest = Dest::Skip;
             }
-            "info" | "header" | "headerl" | "headerr" | "headerf" | "footer" | "footerl"
-            | "footerr" | "footerf" | "object" | "listtable" | "listoverridetable" | "revtbl"
-            | "rsidtbl" | "generator" | "themedata" | "colorschememapping" | "latentstyles"
-            | "datastore" | "xmlnstbl" | "background" | "shpinst" => self.state().dest = Dest::Skip,
+            "header" | "headerl" | "headerr" | "headerf" | "footer" | "footerl" | "footerr"
+            | "footerf" => {
+                self.state().dest = Dest::Skip;
+                self.state().running = true;
+            }
+            "info" | "object" | "listtable" | "listoverridetable" | "revtbl" | "rsidtbl"
+            | "generator" | "themedata" | "colorschememapping" | "latentstyles" | "datastore"
+            | "xmlnstbl" | "background" | "shpinst" => self.state().dest = Dest::Skip,
             "footnote" => self.start_note(),
             _ => {}
         }

@@ -190,7 +190,9 @@ pub fn read(input: &[u8], report: &mut Report) -> Result<Doc, Fault> {
     if let Some(styles) = package.text("styles.xml")? {
         let root = xml::parse(&styles)?;
         collect_styles(&root, &mut ctx, &mut language);
-        ctx.parts.borrow_mut().page = page_box(&root);
+        let mut parts = ctx.parts.borrow_mut();
+        parts.page = page_box(&root);
+        parts.running = has_running(&root);
     }
     let root = xml::parse(&content)?;
     collect_styles(&root, &mut ctx, &mut language);
@@ -225,6 +227,17 @@ pub fn read(input: &[u8], report: &mut Report) -> Result<Doc, Fault> {
     });
     parts.report(report);
     Ok(parts.finish(blocks))
+}
+
+/// Whether a page has a header or a footer with words in it.
+fn has_running(styles: &Element) -> bool {
+    let masters = styles.child("office:master-styles");
+    masters
+        .into_iter()
+        .flat_map(Element::elements)
+        .flat_map(Element::elements)
+        .filter(|e| e.name.starts_with("style:header") || e.name.starts_with("style:footer"))
+        .any(|e| e.attr("style:display") != Some("false") && !e.text().trim().is_empty())
 }
 
 fn page_box(styles: &Element) -> Option<PageBox> {

@@ -939,6 +939,19 @@ fn notes_of(data: &[u8], from: &str, to: &str) -> Vec<String> {
     convert(data, from, to).notes
 }
 
+#[test]
+fn headers_and_footers_that_are_left_out_are_named() {
+    let note = "Not kept: headers and footers.";
+    let docx = notes_of(&fixture("word.docx"), "docx", "txt");
+    assert!(docx.iter().any(|n| n == note), "{docx:?}");
+    let rtf = |header: &str| {
+        let text = format!("{{\\rtf1{{\\header \\pard {header}\\par}}Body\\par}}");
+        notes_of(text.as_bytes(), "rtf", "txt")
+    };
+    assert_eq!(rtf("{\\b Draft}"), [note]);
+    assert_eq!(rtf(""), Vec::<String>::new());
+}
+
 // ── Pictures (DOC4) ─────────────────────────────────────
 
 #[test]

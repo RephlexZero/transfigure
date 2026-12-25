@@ -9,14 +9,15 @@ trimmed as the Ogg pages say.
 
 import os
 import subprocess
+from pathlib import Path
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SOUND = [
     "-f", "lavfi", "-i",
-    "aevalsrc='0.3*sin(2*PI*220*t)+0.2*sin(2*PI*1330*t)*(0.6+0.4*sin(2*PI*5*t))"
+    ("aevalsrc='0.3*sin(2*PI*220*t)+0.2*sin(2*PI*1330*t)*(0.6+0.4*sin(2*PI*5*t))"
     "+0.1*sin(2*PI*5200*t)*lt(t,0.1)+0.03*(random(0)-0.5)|"
     "0.25*sin(2*PI*330*t)+0.2*sin(2*PI*2100*t)*(0.6+0.4*sin(2*PI*4*t))+0.03*(random(1)-0.5)'"
-    ":s=48000:d=0.25",
+    ":s=48000:d=0.25"),
 ]  # fmt: skip
 MONO = ["-af", "pan=mono|c0=c0"]
 
@@ -40,7 +41,7 @@ def ffmpeg(*args):
 
 def modes(path):
     """The TOC configuration of each audio packet."""
-    data = open(path, "rb").read()
+    data = Path(path).read_bytes()
     out, at, packet = [], 0, b""
     page = 0
     while at < len(data):

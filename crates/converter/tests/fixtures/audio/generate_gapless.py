@@ -10,6 +10,7 @@ that a shifted start shows in every sample. Each `gapless*` file has a
 import os
 import struct
 import subprocess
+from pathlib import Path
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SOUND = [
@@ -50,8 +51,13 @@ def main():
         + atom(b"name", b"\0\0\0\0iTunSMPB")
         + atom(b"data", struct.pack(">II", 1, 0) + smpb.encode()),
     )
-    meta = atom(b"meta", b"\0\0\0\0" + atom(b"hdlr", b"\0" * 8 + b"mdir" + b"\0" * 13) + atom(b"ilst", item))
-    data = bytearray(open(out("gapless_smpb.m4a"), "rb").read())
+    meta = atom(
+        b"meta",
+        b"\0\0\0\0"
+        + atom(b"hdlr", b"\0" * 8 + b"mdir" + b"\0" * 13)
+        + atom(b"ilst", item),
+    )
+    data = bytearray(Path(out("gapless_smpb.m4a")).read_bytes())
     at = bytes(data).index(b"moov") - 4
     size = struct.unpack(">I", data[at : at + 4])[0]
     assert at + size == len(data), "moov is last"
@@ -62,7 +68,7 @@ def main():
     del data[old:]
     udta = atom(b"udta", meta)
     data[at : at + 4] = struct.pack(">I", size - old_size + len(udta))
-    open(out("gapless_smpb.m4a"), "wb").write(bytes(data) + udta)
+    Path(out("gapless_smpb.m4a")).write_bytes(bytes(data) + udta)
 
     for name in ["gapless.m4a", "gapless8k.mp3", "gapless.ogg"]:
         ffmpeg("-i", out(name), "-c:a", "pcm_s16le", out(name + ".wav"))

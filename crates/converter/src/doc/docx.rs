@@ -179,6 +179,12 @@ pub fn read(input: &[u8], report: &mut Report) -> Result<super::model::Doc, Faul
         .filter(|e| e.name == "w:sectPr")
         .last()
         .and_then(page_box);
+    for path in package.names() {
+        if path.starts_with("word/header") || path.starts_with("word/footer") {
+            let part = package.text(&path)?.map(|x| xml::parse(&x)).transpose()?;
+            parts.running |= part.is_some_and(|p| !p.text().trim().is_empty());
+        }
+    }
     let ctx = Ctx {
         rels: RefCell::new(Rc::new(read_rels(
             &package,

@@ -23,6 +23,8 @@ pub struct Parts {
     /// Things left out, by kind: `embedded object` and its count.
     pub objects: BTreeMap<&'static str, usize>,
     pub hidden_text: bool,
+    /// Whether a header or a footer had something to say.
+    pub running: bool,
     pub scripts: bool,
     pub title: Option<String>,
     pub language: Option<String>,
@@ -87,6 +89,9 @@ impl Parts {
         }
         if self.hidden_text {
             report.note(Note::new(Code::HiddenTextSkipped));
+        }
+        if self.running {
+            report.note(Note::about(Code::FormatsDropped, "headers and footers"));
         }
         if self.scripts {
             report.note(Note::new(Code::ScriptsRemoved));

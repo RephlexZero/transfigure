@@ -8,7 +8,6 @@ track as well as the sound, and `two_tracks.mp4` has a second sound track.
 """
 
 import os
-import shutil
 import subprocess
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -36,7 +35,16 @@ def main():
     ffmpeg(*sound(8000), "-c:a", "adpcm_ima_wav", out("adpcm_ima.wav"))
     ffmpeg(*sound(8000), "-c:a", "adpcm_ms", out("adpcm_ms.wav"))
     ffmpeg(*sound(24000), "-c:a", "mp2", "-b:a", "48k", "-f", "mp2", out("mp2.mp3"))
-    ffmpeg(*sound(8000), "-c:a", "flac", "-sample_fmt", "s32", "-strict", "-2", out("s32.flac"))
+    ffmpeg(
+        *sound(8000),
+        "-c:a",
+        "flac",
+        "-sample_fmt",
+        "s32",
+        "-strict",
+        "-2",
+        out("s32.flac"),
+    )
     for name in ["adpcm_ima.wav", "adpcm_ms.wav", "mp2.mp3"]:
         ffmpeg("-i", out(name), "-c:a", "pcm_s16le", out(name + ".wav"))
     # ALAC is lossless, so the sound it came from is what it must give back.
@@ -52,7 +60,9 @@ def main():
     ffmpeg("-f", "lavfi", "-i", "aevalsrc=0.4*sin(2*PI*300*t)+0.2*sin(2*PI*1900*t)*sin(2*PI*3*t)"
            "+0.05*(random(0)-0.5)|0.4*sin(2*PI*420*t)+0.05*(random(1)-0.5):s=44100:d=4",
            "-c:a", "aac", "-b:a", "64k", out("aac64.m4a"))  # fmt: skip
-    ffmpeg("-i", out("video.mp4"), "-map", "0:a", "-c:a", "pcm_s16le", out("video.mp4.wav"))
+    ffmpeg(
+        "-i", out("video.mp4"), "-map", "0:a", "-c:a", "pcm_s16le", out("video.mp4.wav")
+    )
 
 
 if __name__ == "__main__":

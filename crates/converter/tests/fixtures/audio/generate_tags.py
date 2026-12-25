@@ -13,6 +13,7 @@ import shutil
 import struct
 import subprocess
 import tempfile
+from pathlib import Path
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 TAGS = {
@@ -59,12 +60,15 @@ def main():
         ffmpeg(*pic, *codec, *meta(), out(name))
 
     # Ogg keeps its cover in a comment, as a base64 FLAC picture block.
-    jpeg = open(cover, "rb").read()
+    jpeg = Path(cover).read_bytes()
     block = struct.pack(">I", 3)
     for part in (b"image/jpeg", b""):
         block += struct.pack(">I", len(part)) + part
     block += struct.pack(">IIII", 48, 48, 24, 0) + struct.pack(">I", len(jpeg)) + jpeg
-    picture = ["-metadata", "METADATA_BLOCK_PICTURE=" + base64.b64encode(block).decode()]
+    picture = [
+        "-metadata",
+        "METADATA_BLOCK_PICTURE=" + base64.b64encode(block).decode(),
+    ]
     for name, codec in {
         "tags.ogg": ["-c:a", "libvorbis", "-q:a", "0"],
         "tags_opus.ogg": ["-c:a", "libopus", "-b:a", "16k"],
@@ -75,24 +79,36 @@ def main():
     # WAV: LIST INFO from ffmpeg, then the ID3v2.4 tag of the MP3 above in an
     # id3 chunk, which is where WAV files keep a cover.
     ffmpeg(*sine, "-c:a", "pcm_s16le", *meta(), out("tags_info.wav"))
-    wav = open(out("tags_info.wav"), "rb").read()
-    mp3 = open(out("tags_v24.mp3"), "rb").read()
+    wav = Path(out("tags_info.wav")).read_bytes()
+    mp3 = Path(out("tags_v24.mp3")).read_bytes()
     size = 0
     for b in mp3[6:10]:
         size = size << 7 | b
     tag = mp3[: 10 + size]
-    chunk = b"id3 " + struct.pack("<I", len(tag)) + tag + (b"\0" if len(tag) % 2 else b"")
-    open(out("tags.wav"), "wb").write(
+    chunk = (
+        b"id3 " + struct.pack("<I", len(tag)) + tag + (b"\0" if len(tag) % 2 else b"")
+    )
+    Path(out("tags.wav")).write_bytes(
         wav[:4] + struct.pack("<I", len(wav) - 8 + len(chunk)) + wav[8:] + chunk
     )
 
     # ID3v1 alone: 30-character fields, the track in the comment's last byte.
     sound = mp3[10 + size :]
-    v1 = b"TAG" + b"".join(
-        text.encode("latin-1")[:n].ljust(n, b"\0")
-        for text, n in [("Test Song", 30), ("Artist", 30), ("Album", 30), ("2021", 4), ("Note", 28)]
-    ) + b"\0\x03\x08"
-    open(out("tags_v1.mp3"), "wb").write(sound + v1)
+    v1 = (
+        b"TAG"
+        + b"".join(
+            text.encode("latin-1")[:n].ljust(n, b"\0")
+            for text, n in [
+                ("Test Song", 30),
+                ("Artist", 30),
+                ("Album", 30),
+                ("2021", 4),
+                ("Note", 28),
+            ]
+        )
+        + b"\0\x03\x08"
+    )
+    Path(out("tags_v1.mp3")).write_bytes(sound + v1)
 
     # What must stay behind: private frames and atoms around the same tags.
     def synchsafe(n):
@@ -104,7 +120,7 @@ def main():
     private = frame(b"PRIV", b"buyer@example.com\0secret!!")
     geob = frame(b"GEOB", b"\0application/x-x\0\0\0hidden")
     body = mp3[10 : 10 + size] + private + geob
-    open(out("tags_private.mp3"), "wb").write(
+    Path(out("tags_private.mp3")).write_bytes(
         b"ID3\4\0\0" + synchsafe(len(body)) + body + mp3[10 + size :]
     )
 
@@ -115,7 +131,7 @@ def main():
         data = atom(b"data", struct.pack(">II", 1, 0) + value.encode())
         return atom(kind, data)
 
-    m4a = open(out("tags.m4a"), "rb").read()
+    m4a = Path(out("tags.m4a")).read_bytes()
     at = m4a.index(b"ilst") - 4
     ilst_size = struct.unpack(">I", m4a[at : at + 4])[0]
     extra = (
@@ -125,13 +141,19 @@ def main():
         + text(b"\xa9too", "Secret Encoder 9")
     )
     grow = len(extra)
-    head = bytearray(m4a[:at] + struct.pack(">I", ilst_size + grow) + m4a[at + 4 : at + ilst_size] + extra + m4a[at + ilst_size :])
+    head = bytearray(
+        m4a[:at]
+        + struct.pack(">I", ilst_size + grow)
+        + m4a[at + 4 : at + ilst_size]
+        + extra
+        + m4a[at + ilst_size :]
+    )
     # moov, udta and meta each contain ilst and grow with it.
     for kind in (b"moov", b"udta", b"meta"):
         i = bytes(head).index(kind) - 4
         n = struct.unpack(">I", head[i : i + 4])[0]
         head[i : i + 4] = struct.pack(">I", n + grow)
-    open(out("tags_private.m4a"), "wb").write(bytes(head))
+    Path(out("tags_private.m4a")).write_bytes(bytes(head))
     shutil.copy(cover, out("tags_cover.jpg"))
 
 
