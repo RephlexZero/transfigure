@@ -606,6 +606,7 @@ struct Lost {
     merged: bool,
     numbering: bool,
     page_breaks: bool,
+    boxes: bool,
 }
 
 struct Writer<'a> {
@@ -666,6 +667,7 @@ impl Writer<'_> {
             (self.lost.merged, "merged table cells"),
             (self.lost.numbering, "lettered and roman numbering"),
             (self.lost.page_breaks, "page breaks"),
+            (self.lost.boxes, "check boxes before anything but text"),
         ];
         let named: Vec<&str> = kinds.iter().filter(|k| k.0).map(|k| k.1).collect();
         if !named.is_empty() {
@@ -673,7 +675,9 @@ impl Writer<'_> {
         }
     }
 
-    fn blocks(&mut self, blocks: &[Block], first_in_file: bool) -> String {
+    /// `opening` is whether these blocks come first in the file or in a list
+    /// item, where `---` is not a rule.
+    fn blocks(&mut self, blocks: &[Block], opening: bool) -> String {
         let mut s = String::new();
         for (i, b) in blocks.iter().enumerate() {
             match b {
@@ -744,7 +748,7 @@ impl Writer<'_> {
                     s.push_str(&self.table(table));
                     s.push('\n');
                 }
-                Block::Rule => s.push_str(if first_in_file && i == 0 {
+                Block::Rule => s.push_str(if opening && i == 0 {
                     "***\n\n"
                 } else {
                     "---\n\n"
@@ -765,20 +769,33 @@ impl Writer<'_> {
                 Marks::Bullet => "- ".to_string(),
                 _ => format!("{}. ", list.start as usize + i),
             };
+            // A box only means one in front of a paragraph.
             match list.checks.get(i).copied().flatten() {
-                Some(true) => marker.push_str("[x] "),
-                Some(false) => marker.push_str("[ ] "),
+                Some(ticked) if matches!(item.first(), Some(Block::Para(_))) => {
+                    marker.push_str(if ticked { "[x] " } else { "[ ] " })
+                }
+                Some(_) => self.lost.boxes = true,
                 None => {}
             }
             // A nested list follows its paragraph directly, keeping the
             // list tight.
             let mut body = String::new();
             for (k, child) in item.iter().enumerate() {
-                let part = self.blocks(std::slice::from_ref(child), false);
+                let part = self.blocks(std::slice::from_ref(child), k == 0);
                 body.push_str(part.trim_end());
+                // Two lists in a row would run together as one.
+                if let (Block::List(this), Some(Block::List(next))) = (child, item.get(k + 1))
+                    && (this.marks == Marks::Bullet) == (next.marks == Marks::Bullet)
+                {
+                    body.push_str("\n\n<!-- -->");
+                }
                 if let Some(next) = item.get(k + 1) {
                     body.push_str(
-                        if matches!(next, Block::List(_)) && matches!(child, Block::Para(_)) {
+                        // Only a list that may start a paragraph's next line
+                        // can follow it without a blank one.
+                        if matches!(next, Block::List(l) if l.marks == Marks::Bullet || l.start == 1)
+                            && matches!(child, Block::Para(_))
+                        {
                             "\n"
                         } else {
                             "\n\n"
@@ -868,7 +885,7 @@ impl Writer<'_> {
                 Block::Heading { para, .. } | Block::Para(para) => {
                     parts.push(self.inlines(&para.inlines))
                 }
-                Block::Code { text, .. } => parts.push(code_span(text)),
+                Block::Code { text, .. } => parts.push(code_span(text, self.in_table)),
                 Block::Quote(inner) => parts.push(self.cell_text(inner)),
                 Block::List(list) => {
                     for (i, item) in list.items.iter().enumerate() {
@@ -961,7 +978,7 @@ impl Writer<'_> {
                     || text.starts_with(' ')
                     || text.ends_with(' ')
                 {
-                    code_span(text)
+                    code_span(text, self.in_table)
                 } else {
                     format!("${text}$")
                 }
@@ -1023,7 +1040,7 @@ impl Writer<'_> {
             return wrap_flags(body, style, false, inlines, at);
         }
         let body = if style.code {
-            code_span(text)
+            code_span(text, self.in_table)
         } else {
             escape_text(text)
         };
@@ -1106,7 +1123,12 @@ fn wrap_flags(
     )
 }
 
-fn code_span(text: &str) -> String {
+fn code_span(text: &str, in_table: bool) -> String {
+    let text = &if in_table {
+        text.replace('|', "\\|")
+    } else {
+        text.to_string()
+    };
     let longest = text.split(|c| c != '`').map(str::len).max().unwrap_or(0);
     let ticks = "`".repeat(longest + 1);
     let pad = if text.starts_with(['`', ' ']) || text.ends_with(['`', ' ']) {
@@ -1161,6 +1183,8 @@ fn escape_text(text: &str) -> String {
                 s.push(c);
             }
             '&' if entity_follows(&text[i + 1..]) => s.push_str("\\&"),
+            // Whatever comes next might be a link, which `!` would make a picture.
+            '!' if n + 1 == chars.len() => s.push_str("\\!"),
             '=' if chars.get(n + 1).is_some_and(|(_, d)| *d == '=') => {
                 // `==` would mean a highlight; a comment between keeps the two apart.
                 s.push_str("=<!---->");
@@ -1347,5 +1371,383 @@ mod tests {
             ..Doc::default()
         };
         assert_eq!(write(&doc, &mut Report::default()), "");
+    }
+
+    // ── Reading what was written ──
+
+    struct Rng(u64);
+
+    impl Rng {
+        fn next(&mut self) -> u64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            self.0
+        }
+
+        fn below(&mut self, n: usize) -> usize {
+            (self.next() % n as u64) as usize
+        }
+
+        fn chance(&mut self, one_in: usize) -> bool {
+            self.below(one_in) == 0
+        }
+    }
+
+    /// Pieces of text, with a good share of what Markdown reads as markup.
+    /// None of them makes an address, which would be turned into a link.
+    const PIECES: &[&str] = &[
+        "alpha", "beta", "gamma", "x", "7", "*", "**", "_", "__", "`", "``", "[", "]", "(", ")",
+        "<", ">", "<b>", "</i>", "<!--", "&", "&copy;", "&#35;", "~", "~~", "^", "$", "$5", "|",
+        "\\", "\\*", "#", "##", "-", "--", "---", "+", "1.", "2)", "=", "==", "===", "!", "!", ":",
+        "\"", "'", "é", "日本", "😀", "a b", "  ", "{", "}", "...", "%", "/",
+    ];
+
+    fn words(rng: &mut Rng, most: usize) -> String {
+        let mut text = String::new();
+        for _ in 0..1 + rng.below(most) {
+            if !text.is_empty() && rng.chance(2) {
+                text.push(' ');
+            }
+            text.push_str(PIECES[rng.below(PIECES.len())]);
+        }
+        text
+    }
+
+    fn solid(text: &str) -> bool {
+        !text.trim().is_empty()
+    }
+
+    fn inlines(rng: &mut Rng, breaks: bool, notes: &mut usize) -> Vec<Inline> {
+        let mut out: Vec<Inline> = Vec::new();
+        for _ in 0..1 + rng.below(4) {
+            let mut text = words(rng, 4);
+            let mut style = Style::default();
+            let styled = rng.chance(2);
+            if styled {
+                // Emphasis hugs its words; spaces around it are not in it.
+                text = text.trim().to_string();
+                match rng.below(7) {
+                    0 => style.bold = true,
+                    1 => style.italic = true,
+                    2 => style.strike = true,
+                    3 => style.underline = true,
+                    4 => style.mark = true,
+                    5 => style.code = true,
+                    _ => {
+                        style.bold = true;
+                        style.italic = true;
+                    }
+                }
+            }
+            if !solid(&text) {
+                continue;
+            }
+            let link = rng.chance(5).then(|| {
+                [
+                    "https://example.com/a_(b)c",
+                    "https://x.y/p?q=1&r=2",
+                    "#frag",
+                    "other.md",
+                ][rng.below(4)]
+                .to_string()
+            });
+            if breaks
+                && !out.is_empty()
+                && !matches!(out.last(), Some(Inline::Break))
+                && rng.chance(6)
+            {
+                out.push(Inline::Break);
+            }
+            if let Some(Inline::Text {
+                text: last,
+                style: last_style,
+                link: last_link,
+            }) = out.last_mut()
+                && *last_style == style
+                && *last_link == link
+            {
+                last.push_str(&text);
+                continue;
+            }
+            out.push(Inline::Text { text, style, link });
+        }
+        if rng.chance(8) {
+            out.push(Inline::Maths(
+                ["x^2", "a+b", "\\frac{1}{2}"][rng.below(3)].to_string(),
+            ));
+        }
+        if *notes < 2 && rng.chance(6) {
+            out.push(Inline::Note(*notes));
+            *notes += 1;
+        }
+        if rng.chance(10) {
+            out.push(Inline::Picture(0));
+        }
+        // What starts or ends a paragraph is trimmed by whoever reads it.
+        if let Some(Inline::Text { text, style, .. }) = out.first_mut()
+            && !style.code
+        {
+            *text = text.trim_start().to_string();
+        }
+        if let Some(Inline::Text { text, style, .. }) = out.last_mut()
+            && !style.code
+        {
+            *text = text.trim_end().to_string();
+        }
+        out.retain(|i| !matches!(i, Inline::Text { text, .. } if text.is_empty()));
+        while matches!(out.last(), Some(Inline::Break)) {
+            out.pop();
+        }
+        while matches!(out.first(), Some(Inline::Break)) {
+            out.remove(0);
+        }
+        // A line break takes the spaces on either side of it with it.
+        for at in 0..out.len() {
+            if !matches!(out[at], Inline::Break) {
+                continue;
+            }
+            if let Some(Inline::Text { text, style, .. }) = out.get_mut(at.wrapping_sub(1))
+                && !style.code
+            {
+                *text = text.trim_end().to_string();
+            }
+            if let Some(Inline::Text { text, style, .. }) = out.get_mut(at + 1)
+                && !style.code
+            {
+                *text = text.trim_start().to_string();
+            }
+        }
+        out.retain(|i| !matches!(i, Inline::Text { text, .. } if text.is_empty()));
+        // Two pieces next to each other that came out the same are one.
+        let mut merged: Vec<Inline> = Vec::new();
+        for i in out {
+            match (merged.last_mut(), &i) {
+                (
+                    Some(Inline::Text { text, style, link }),
+                    Inline::Text {
+                        text: more,
+                        style: s2,
+                        link: l2,
+                    },
+                ) if style == s2 && link == l2 => text.push_str(more),
+                _ => merged.push(i),
+            }
+        }
+        merged
+    }
+
+    fn para_of(rng: &mut Rng, breaks: bool, notes: &mut usize) -> Option<Para> {
+        let inlines = inlines(rng, breaks, notes);
+        (!inlines.is_empty()).then(|| Para {
+            inlines,
+            ..Para::default()
+        })
+    }
+
+    fn blocks(rng: &mut Rng, depth: usize, notes: &mut usize) -> Vec<Block> {
+        let mut out = Vec::new();
+        for _ in 0..1 + rng.below(3) {
+            let block = match rng.below(if depth > 1 { 3 } else { 8 }) {
+                0 | 1 => para_of(rng, true, notes).map(Block::Para),
+                2 => para_of(rng, false, notes).map(|para| Block::Heading {
+                    level: 1 + rng.below(6) as u8,
+                    para,
+                }),
+                3 => {
+                    let ordered = rng.chance(2);
+                    let marks = if ordered {
+                        Marks::Decimal
+                    } else {
+                        Marks::Bullet
+                    };
+                    let items: Vec<Vec<Block>> = (0..1 + rng.below(3))
+                        .map(|_| blocks(rng, depth + 1, notes))
+                        .collect();
+                    let checks = if rng.chance(4) {
+                        items
+                            .iter()
+                            .map(|item| {
+                                matches!(item.first(), Some(Block::Para(_))).then(|| rng.chance(2))
+                            })
+                            .collect()
+                    } else {
+                        Vec::new()
+                    };
+                    let checks: Vec<Option<bool>> = if checks.iter().any(Option::is_some) {
+                        checks
+                    } else {
+                        Vec::new()
+                    };
+                    Some(Block::List(List {
+                        marks,
+                        start: if ordered { rng.below(13) as u32 } else { 1 },
+                        items,
+                        checks,
+                    }))
+                }
+                4 => Some(Block::Quote(blocks(rng, depth + 1, notes))),
+                5 => {
+                    let lines: Vec<String> = (0..1 + rng.below(3)).map(|_| words(rng, 3)).collect();
+                    let text = lines.join("\n");
+                    let text = text.trim_end().to_string();
+                    let text = if text.trim().is_empty() {
+                        "code".to_string()
+                    } else {
+                        text
+                    };
+                    let text = text.trim_start_matches('\n').to_string();
+                    Some(Block::Code {
+                        language: rng.chance(3).then(|| "rust".to_string()),
+                        text,
+                    })
+                }
+                6 => {
+                    let columns = 1 + rng.below(3);
+                    let aligns: Vec<Align> = (0..columns)
+                        .map(|_| [Align::Start, Align::Centre, Align::End][rng.below(3)])
+                        .collect();
+                    let rows: Vec<Vec<Cell>> = (0..1 + rng.below(3))
+                        .map(|_| {
+                            (0..columns)
+                                .map(|c| {
+                                    let mut para =
+                                        para_of(rng, false, notes).unwrap_or_else(|| Para {
+                                            inlines: vec![Inline::Text {
+                                                text: "x".into(),
+                                                style: Style::default(),
+                                                link: None,
+                                            }],
+                                            ..Para::default()
+                                        });
+                                    para.align = aligns[c];
+                                    Cell {
+                                        blocks: vec![Block::Para(para)],
+                                        ..Cell::default()
+                                    }
+                                })
+                                .collect()
+                        })
+                        .collect();
+                    Some(Block::Table(Table {
+                        widths: Vec::new(),
+                        header_rows: 1,
+                        rows,
+                    }))
+                }
+                _ => Some(Block::Rule),
+            };
+            out.extend(block);
+        }
+        out
+    }
+
+    fn document(rng: &mut Rng) -> Doc {
+        let mut notes_made = 0;
+        let blocks = blocks(rng, 0, &mut notes_made);
+        let mut doc = Doc {
+            blocks,
+            ..Doc::default()
+        };
+        doc.notes = (0..notes_made)
+            .map(|n| {
+                vec![Block::Para(Para {
+                    inlines: vec![Inline::Text {
+                        text: format!("note {n} {}", words(rng, 2)).trim().to_string(),
+                        style: Style::default(),
+                        link: None,
+                    }],
+                    ..Para::default()
+                })]
+            })
+            .collect();
+        let png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x02\0\0\0\x01\x08\x02\0\0\0".to_vec();
+        doc.pictures = vec![crate::doc::model::Picture {
+            id: "png".into(),
+            bytes: png,
+            alt: "A [pic] *alt*".into(),
+            size: Some([1.5, 0.75]),
+        }];
+        doc
+    }
+
+    /// The notes are numbered in the order they are met, and every place
+    /// a picture is has a picture of its own.
+    fn renumber(doc: &mut Doc) {
+        let mut order: Vec<usize> = Vec::new();
+        let mut pictures = 0;
+        let mut visit = |inline: &mut Inline| match inline {
+            Inline::Note(n) => {
+                let at = order.iter().position(|o| o == n).unwrap_or_else(|| {
+                    order.push(*n);
+                    order.len() - 1
+                });
+                *n = at;
+            }
+            Inline::Picture(p) => {
+                *p = pictures;
+                pictures += 1;
+            }
+            _ => {}
+        };
+        crate::doc::assemble::each_inline_mut(&mut doc.blocks, &mut visit);
+        let old = std::mem::take(&mut doc.notes);
+        doc.notes = order.iter().map(|o| old[*o].clone()).collect();
+        let picture = doc.pictures[0].clone();
+        doc.pictures = vec![picture; pictures];
+    }
+
+    /// Where the first block that is not as it was starts to differ.
+    fn first_difference(back: &[Block], doc: &[Block]) -> String {
+        for (n, (a, b)) in back.iter().zip(doc).enumerate() {
+            if a != b {
+                let (a, b) = (format!("{a:?}"), format!("{b:?}"));
+                let at = a.chars().zip(b.chars()).take_while(|(x, y)| x == y).count();
+                let around = |s: &str| {
+                    s.chars()
+                        .skip(at.saturating_sub(120))
+                        .take(260)
+                        .collect::<String>()
+                };
+                return format!(
+                    "block {n}\n read: ...{}\n made: ...{}",
+                    around(&a),
+                    around(&b)
+                );
+            }
+        }
+        format!("{} blocks read and {} made", back.len(), doc.len())
+    }
+
+    #[test]
+    fn what_is_written_is_what_is_read_for_generated_documents() {
+        let mut rng = Rng(0x2545_f491_4f6c_dd1d);
+        for case in 0..3000 {
+            let mut doc = document(&mut rng);
+            renumber(&mut doc);
+            if !doc.blocks.iter().any(|b| {
+                matches!(
+                    b,
+                    Block::Para(_) | Block::Heading { .. } | Block::List(_) | Block::Quote(_)
+                )
+            }) {
+                continue;
+            }
+            let out = write(&doc, &mut Report::default());
+            let back = read(&out, &mut Report::default());
+            assert!(
+                back.blocks == doc.blocks,
+                "case {case}: {}\nwritten as:\n{out}",
+                first_difference(&back.blocks, &doc.blocks)
+            );
+            assert!(
+                back.notes == doc.notes,
+                "case {case}: notes\n read: {:?}\n made: {:?}\nwritten as:\n{}",
+                back.notes,
+                doc.notes,
+                out.rsplit("\n\n").take(3).collect::<Vec<_>>().join("\n\n")
+            );
+            assert_eq!(back.pictures, doc.pictures, "case {case}");
+        }
     }
 }

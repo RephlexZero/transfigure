@@ -360,7 +360,8 @@ fn read_ppr(ppr: Option<&Element>) -> ParaProps {
         }),
         dir: ppr
             .child("w:bidi")
-            .map(|b| if on(Some(b)) { Dir::Rtl } else { Dir::Ltr }),
+            .filter(|b| on(Some(b)))
+            .map(|_| Dir::Rtl),
         indent: twips(ind, "w:left").or_else(|| twips(ind, "w:start")),
         space: [twips(spacing, "w:before"), twips(spacing, "w:after")],
         line: spacing
@@ -1271,10 +1272,13 @@ fn table(tbl: &Element, ctx: &Ctx) -> Option<Table> {
                 column += span;
                 continue;
             }
+            // The grey that header cells are given is the table's, not a
+            // colour somebody chose for the cell.
             let fill = tcpr
                 .and_then(|p| p.child("w:shd"))
                 .and_then(|s| s.attr("w:fill"))
-                .and_then(hex_colour);
+                .and_then(hex_colour)
+                .filter(|f| !(header_rows > r && *f == [0xf2, 0xf2, 0xf2]));
             row.push(TableCell {
                 blocks: cell_blocks(tc, ctx),
                 across: span as u32,

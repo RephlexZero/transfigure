@@ -39,7 +39,7 @@ fn md_of(data: &[u8], from: &str) -> String {
 // ── RTF ─────────────────────────────────────────────────
 
 #[test]
-fn rtf_keeps_paragraph_breaks() {
+fn doc_0_rtf_keeps_paragraph_breaks() {
     let md = md_of(&fixture("simple.rtf"), "rtf");
     assert_eq!(
         md.trim(),
@@ -48,33 +48,33 @@ fn rtf_keeps_paragraph_breaks() {
 }
 
 #[test]
-fn rtf_from_a_mac_ends_paragraphs_with_a_backslash() {
+fn doc_0_rtf_from_a_mac_ends_paragraphs_with_a_backslash() {
     let md = md_of(&fixture("mac.rtf"), "rtf");
     assert_eq!(md.trim(), "Mac line one\n\nMac line two with café au lait");
 }
 
 #[test]
-fn rtf_from_wordpad_has_named_characters_and_no_eaten_spaces() {
+fn doc_0_rtf_from_wordpad_has_named_characters_and_no_eaten_spaces() {
     let md = md_of(&fixture("wordpad.rtf"), "rtf");
     assert!(md.contains("Line two café \u{201c}quoted\u{201d} it\u{2019}s"));
     assert!(md.starts_with("WordPad line one\n\n"));
 }
 
 #[test]
-fn rtf_with_an_emoji_converts() {
+fn doc_1_rtf_with_an_emoji_converts() {
     let md = md_of(&fixture("hand.rtf"), "rtf");
     assert!(md.contains("\u{1f600}"), "{md}");
 }
 
 #[test]
-fn rtf_lone_surrogate_is_lossy_not_fatal() {
+fn doc_1_rtf_lone_surrogate_is_lossy_not_fatal() {
     let rtf = br"{\rtf1\ansi \u-10179?x \u-8704?y}";
     let md = md_of(rtf, "rtf");
     assert!(md.contains('x') && md.contains('y'), "{md}");
 }
 
 #[test]
-fn rtf_decodes_code_pages() {
+fn doc_2_rtf_decodes_code_pages() {
     let md = md_of(&fixture("hand.rtf"), "rtf");
     assert!(
         md.contains("Café \u{201c}quoted\u{201d} \u{20ac} 5 \u{10c}ó 你好"),
@@ -85,7 +85,7 @@ fn rtf_decodes_code_pages() {
 }
 
 #[test]
-fn rtf_leaves_out_headers_metadata_and_pictures() {
+fn doc_2_rtf_leaves_out_headers_metadata_and_picture_data() {
     let md = md_of(&fixture("hand.rtf"), "rtf");
     for gone in ["HEADERTEXT", "INFOTITLE", "Someone", "89504e47"] {
         assert!(!md.contains(gone), "{gone} in {md}");
@@ -122,7 +122,7 @@ fn rtf_from_libreoffice_keeps_its_structure() {
 }
 
 #[test]
-fn rtf_from_libreoffice_keeps_emoji_split_by_unicode_skip_counts() {
+fn doc_1_rtf_from_libreoffice_keeps_emoji_split_by_unicode_skip_counts() {
     let md = md_of(&fixture("lo.rtf"), "rtf");
     assert!(
         md.contains("Emoji: \u{1f600} \u{1f680} \u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467} done."),
@@ -321,7 +321,7 @@ fn occurrences(text: &str, needle: &str) -> usize {
 }
 
 #[test]
-fn docx_footnotes_and_endnotes_become_a_numbered_notes_list() {
+fn doc_9_docx_footnotes_and_endnotes_become_a_numbered_notes_list() {
     let txt = txt_of(&fixture("word.docx"), "docx");
     assert!(txt.contains("Footnote here[1] and endnote[2]."), "{txt}");
     assert!(txt.contains("Notes\n-----"), "{txt}");
@@ -332,7 +332,7 @@ fn docx_footnotes_and_endnotes_become_a_numbered_notes_list() {
 }
 
 #[test]
-fn odt_footnotes_become_a_numbered_notes_list() {
+fn doc_9_odt_footnotes_become_a_numbered_notes_list() {
     let txt = txt_of(&fixture("lo.odt"), "odt");
     assert!(txt.contains("Footnoted claim[1] continues here."), "{txt}");
     assert!(
@@ -342,14 +342,14 @@ fn odt_footnotes_become_a_numbered_notes_list() {
 }
 
 #[test]
-fn rtf_footnotes_become_a_numbered_notes_list() {
+fn doc_9_rtf_footnotes_become_a_numbered_notes_list() {
     let txt = txt_of(&fixture("hand.rtf"), "rtf");
     assert!(txt.contains("Note[1] after"), "{txt}");
     assert!(txt.contains("1. FOOTNOTEBODY"), "{txt}");
 }
 
 #[test]
-fn markdown_footnotes_are_numbered_in_order_of_reference() {
+fn doc_9_markdown_footnotes_are_numbered_in_order_of_reference() {
     let md = "Text[^b] more[^a] again[^b].\n\n[^a]: Alpha body.\n[^b]: Bravo body.\n";
     let txt = txt_of(md.as_bytes(), "md");
     assert!(txt.contains("Text[1] more[2] again[1]."), "{txt}");
@@ -357,14 +357,14 @@ fn markdown_footnotes_are_numbered_in_order_of_reference() {
 }
 
 #[test]
-fn docx_reads_text_boxes_once() {
+fn doc_15_docx_reads_text_boxes_once() {
     let txt = txt_of(&fixture("word.docx"), "docx");
     assert_eq!(occurrences(&txt, "TEXTBOX words"), 1, "{txt}");
     assert!(txt.contains("Para with text box"), "{txt}");
 }
 
 #[test]
-fn docx_equations_become_plain_text_and_say_so() {
+fn doc_15_docx_equations_become_plain_text_and_say_so() {
     let out = convert(&fixture("word.docx"), "docx", "txt");
     assert!(text_of(&out).contains("Math: a+b=c"));
     assert!(
@@ -375,7 +375,7 @@ fn docx_equations_become_plain_text_and_say_so() {
 }
 
 #[test]
-fn docx_keeps_moved_text_symbols_nested_tables_and_field_links() {
+fn doc_15_docx_keeps_moved_text_symbols_nested_tables_and_field_links() {
     let md = md_of(&fixture("word.docx"), "docx");
     for expected in [
         "inserted MOVEDTO text",
@@ -388,7 +388,7 @@ fn docx_keeps_moved_text_symbols_nested_tables_and_field_links() {
 }
 
 #[test]
-fn docx_hidden_text_stays_hidden() {
+fn doc_15_docx_hidden_text_stays_hidden() {
     let txt = txt_of(&fixture("word.docx"), "docx");
     assert!(!txt.contains("HIDDENTEXT"), "{txt}");
     assert!(!txt.contains("DELETED"), "{txt}");
@@ -461,37 +461,37 @@ const SCRIPTS_HTML: &str = "<p>10<sup>6</sup> and x<sup>n+1</sup> and H<sub>2</s
 const SCRIPTS_TEXT: &str = "10⁶ and xⁿ⁺¹ and H₂O and a^(hello world) and b_xyz and c^q.";
 
 #[test]
-fn html_superscripts_and_subscripts_reach_text_and_markdown() {
+fn doc_11_html_superscripts_and_subscripts_reach_text_and_markdown() {
     assert_eq!(txt_of(SCRIPTS_HTML.as_bytes(), "html").trim(), SCRIPTS_TEXT);
     assert_eq!(md_of(SCRIPTS_HTML.as_bytes(), "html").trim(), SCRIPTS_TEXT);
 }
 
 #[test]
-fn docx_vertical_alignment_is_read() {
+fn doc_11_docx_vertical_alignment_is_read() {
     let txt = txt_of(&fixture("word.docx"), "docx");
     assert!(txt.contains("H₂O E=mc² caps normal."), "{txt}");
 }
 
 #[test]
-fn odt_text_position_is_read() {
+fn doc_11_odt_text_position_is_read() {
     let txt = txt_of(&fixture("lo.odt"), "odt");
     assert!(txt.contains("H₂O, E=mc²."), "{txt}");
 }
 
 #[test]
-fn rtf_super_and_sub_are_read() {
+fn doc_11_rtf_super_and_sub_are_read() {
     let rtf = br"{\rtf1\ansi H{\sub 2}O E=mc{\super 2} x{\super 2\nosupersub  y}\par}";
     assert_eq!(txt_of(rtf, "rtf").trim(), "H₂O E=mc² x² y");
 }
 
 #[test]
-fn markdown_inline_html_superscripts_are_read() {
+fn doc_11_markdown_inline_html_superscripts_are_read() {
     let txt = txt_of(b"E=mc<sup>2</sup> and H<sub>2</sub>O\n", "md");
     assert_eq!(txt.trim(), "E=mc² and H₂O");
 }
 
 #[test]
-fn html_output_has_sup_and_sub() {
+fn doc_11_html_output_has_sup_and_sub() {
     let out = convert(SCRIPTS_HTML.as_bytes(), "html", "docx");
     let html = text_of(&convert(&out.files[0].data, "docx", "html"));
     assert!(html.contains("10<sup>6</sup>"), "{html}");
@@ -506,7 +506,7 @@ fn zip_text(data: &[u8], name: &str) -> String {
 }
 
 #[test]
-fn docx_output_has_vertical_alignment() {
+fn doc_11_docx_output_has_vertical_alignment() {
     let out = convert(SCRIPTS_HTML.as_bytes(), "html", "docx");
     let xml = zip_text(&out.files[0].data, "word/document.xml");
     assert!(
@@ -530,7 +530,7 @@ fn pdf_sets_raised_text_smaller() {
 }
 
 #[test]
-fn markdown_writer_uses_unicode_or_carets_for_raised_text() {
+fn doc_11_markdown_writer_uses_unicode_or_carets_for_raised_text() {
     let docx = convert(SCRIPTS_HTML.as_bytes(), "html", "docx");
     assert_eq!(md_of(&docx.files[0].data, "docx").trim(), SCRIPTS_TEXT);
 }
@@ -550,7 +550,7 @@ fn assert_merged_table(md: &str) {
 }
 
 #[test]
-fn merged_cells_keep_later_cells_in_their_columns() {
+fn doc_12_merged_cells_keep_later_cells_in_their_columns() {
     assert_merged_table(&md_of(&fixture("lo.docx"), "docx"));
     assert_merged_table(&md_of(&fixture("lo.odt"), "odt"));
     let from_html = convert(MERGED_HTML.as_bytes(), "html", "docx");
@@ -561,7 +561,7 @@ fn merged_cells_keep_later_cells_in_their_columns() {
 }
 
 #[test]
-fn merged_cells_keep_their_columns_in_the_html_and_docx_written_from_them() {
+fn doc_12_merged_cells_keep_their_columns_in_the_html_and_docx_written_from_them() {
     let html = text_of(&convert(&fixture("lo.odt"), "odt", "html"));
     assert!(
         html.contains("<td colspan=\"2\">Wide heading</td><td>Total</td>"),
@@ -572,7 +572,7 @@ fn merged_cells_keep_their_columns_in_the_html_and_docx_written_from_them() {
 }
 
 #[test]
-fn html_tables_without_header_cells_stay_tables() {
+fn doc_10_html_tables_without_header_cells_stay_tables() {
     let html =
         "<p>x</p><table><tr><td>Name</td><td>Qty</td></tr><tr><td>Bolt</td><td>4</td></tr></table>";
     let md = md_of(html.as_bytes(), "html");
@@ -585,7 +585,7 @@ fn html_tables_without_header_cells_stay_tables() {
 }
 
 #[test]
-fn html_table_cells_keep_their_own_paragraphs_and_lists() {
+fn doc_10_html_table_cells_keep_their_own_paragraphs_and_lists() {
     let html = "<table><tbody><tr><th>A</th><th>B</th></tr><tr><td><p>one</p><p>two</p></td><td>10<sup>6</sup></td></tr></tbody></table>";
     let md = md_of(html.as_bytes(), "html");
     assert!(md.contains("| A ") && md.contains("| one"), "{md}");
@@ -593,7 +593,7 @@ fn html_table_cells_keep_their_own_paragraphs_and_lists() {
 }
 
 #[test]
-fn docx_styles_give_numbering_outline_and_emphasis_through_based_on() {
+fn doc_13_docx_styles_give_numbering_outline_and_emphasis_through_based_on() {
     let md = md_of(&fixture("word.docx"), "docx");
     for expected in [
         "# Styled heading by basedOn",
@@ -606,7 +606,7 @@ fn docx_styles_give_numbering_outline_and_emphasis_through_based_on() {
 }
 
 #[test]
-fn docx_numbering_continues_after_an_interruption() {
+fn doc_14_docx_numbering_continues_after_an_interruption() {
     let md = md_of(&fixture("word.docx"), "docx");
     assert!(
         md.contains("Paragraph interrupting the list.\n\n3. Three (continues numbering)"),
@@ -618,7 +618,7 @@ fn docx_numbering_continues_after_an_interruption() {
 }
 
 #[test]
-fn odt_numbering_starts_and_continues() {
+fn doc_14_odt_numbering_starts_and_continues() {
     let md = md_of(&fixture("lo.odt"), "odt");
     assert!(md.contains("5. Item five\n6. Item six"), "{md}");
     assert!(
@@ -628,14 +628,14 @@ fn odt_numbering_starts_and_continues() {
 }
 
 #[test]
-fn rtf_numbering_starts_and_continues() {
+fn doc_14_rtf_numbering_starts_and_continues() {
     let md = md_of(&fixture("lo.rtf"), "rtf");
     assert!(md.contains("5. Item five\n6. Item six"), "{md}");
     assert!(md.contains("7. Item seven"), "{md}");
 }
 
 #[test]
-fn odt_strikethrough_is_read() {
+fn doc_22_odt_strikethrough_is_read() {
     let md = md_of(&fixture("lo.odt"), "odt");
     assert!(md.contains("~~struck~~"), "{md}");
 }
@@ -820,7 +820,7 @@ fn prose_with_double_spaces_after_full_stops_stays_prose() {
 // ── Input nested far deeper than anyone writes ──────────
 
 #[test]
-fn html_nested_twenty_thousand_deep_converts() {
+fn doc_23_html_nested_twenty_thousand_deep_converts() {
     let html = format!("{}x{}", "<div>".repeat(20_000), "</div>".repeat(20_000));
     for to in ["md", "txt", "docx", "pdf"] {
         let out = convert(html.as_bytes(), "html", to);
@@ -831,7 +831,7 @@ fn html_nested_twenty_thousand_deep_converts() {
 }
 
 #[test]
-fn html_lists_and_quotes_nested_deeper_than_the_cap_keep_their_text() {
+fn doc_23_html_lists_and_quotes_nested_deeper_than_the_cap_keep_their_text() {
     let html = format!(
         "{}deep text{}",
         "<blockquote><ul><li>".repeat(300),
@@ -841,7 +841,7 @@ fn html_lists_and_quotes_nested_deeper_than_the_cap_keep_their_text() {
 }
 
 #[test]
-fn markdown_quotes_nested_five_thousand_deep_convert() {
+fn doc_23_markdown_quotes_nested_five_thousand_deep_convert() {
     let md = format!("{} deep\n", ">".repeat(5_000));
     for to in ["txt", "md", "html", "docx", "pdf"] {
         let out = convert(md.as_bytes(), "md", to);
@@ -852,7 +852,7 @@ fn markdown_quotes_nested_five_thousand_deep_convert() {
 }
 
 #[test]
-fn markdown_lists_nested_hundreds_deep_convert() {
+fn doc_23_markdown_lists_nested_hundreds_deep_convert() {
     let md: String = (0..600)
         .map(|i| format!("{}- level {i}\n", "  ".repeat(i)))
         .collect();
@@ -861,7 +861,7 @@ fn markdown_lists_nested_hundreds_deep_convert() {
 }
 
 #[test]
-fn markdown_emphasis_and_links_nested_deep_convert() {
+fn doc_23_markdown_emphasis_and_links_nested_deep_convert() {
     let md = format!("{}x{}\n", "*a _b ".repeat(3_000), " b_ a*".repeat(3_000));
     let out = convert(md.as_bytes(), "md", "docx");
     assert!(!out.files[0].data.is_empty());
@@ -874,7 +874,7 @@ fn markdown_emphasis_and_links_nested_deep_convert() {
 }
 
 #[test]
-fn nested_docx_tables_and_xml_deep_do_not_overflow() {
+fn doc_23_nested_rtf_groups_deep_do_not_overflow() {
     let rtf = format!(
         "{{\\rtf1 {}x{}}}",
         "{\\b ".repeat(50_000),
@@ -886,12 +886,12 @@ fn nested_docx_tables_and_xml_deep_do_not_overflow() {
 // ── RTF written by LibreOffice ──────────────────────────
 
 #[test]
-fn rtf_cells_that_span_columns_by_their_widths_keep_later_cells_in_their_columns() {
+fn doc_12_rtf_cells_that_span_columns_by_their_widths_keep_later_cells_in_their_columns() {
     assert_merged_table(&md_of(&fixture("lo.rtf"), "rtf"));
 }
 
 #[test]
-fn rtf_footnotes_written_as_extension_destinations_are_kept() {
+fn doc_9_rtf_footnotes_written_as_extension_destinations_are_kept() {
     let txt = txt_of(&fixture("lo.rtf"), "rtf");
     assert!(txt.contains("Footnoted claim[1] continues here."), "{txt}");
     assert!(
@@ -1056,7 +1056,7 @@ fn sec_13_no_output_carries_anything_that_runs() {
 }
 
 #[test]
-fn sec_13_links_that_run_are_dropped_from_every_reader() {
+fn sec_13_links_that_run_are_dropped_from_rtf_and_html() {
     let rtf =
         br#"{\rtf1 {\field{\*\fldinst HYPERLINK "javascript:alert(1)"}{\fldrslt press}}\par}"#;
     let out = convert(rtf, "rtf", "html");
@@ -1073,4 +1073,1121 @@ fn sec_13_links_that_run_are_dropped_from_every_reader() {
         "{html}"
     );
     assert!(!docx.notes.is_empty());
+}
+
+// ── Helpers for what follows ────────────────────────────
+
+fn zip_bytes(data: &[u8], name: &str) -> Vec<u8> {
+    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(data)).unwrap();
+    let mut bytes = Vec::new();
+    std::io::Read::read_to_end(&mut zip.by_name(name).unwrap(), &mut bytes).unwrap();
+    bytes
+}
+
+fn zip_names(data: &[u8]) -> Vec<String> {
+    let zip = zip::ZipArchive::new(std::io::Cursor::new(data)).unwrap();
+    zip.file_names()
+        .filter_map(Result::ok)
+        .map(|n| n.into_owned())
+        .collect()
+}
+
+/// A file with one of its parts changed, for making documents with something
+/// awkward in them out of the ones other programs wrote.
+fn with_part_changed(data: &[u8], part: &str, from: &str, to: &str) -> Vec<u8> {
+    use std::io::Write;
+    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(data)).unwrap();
+    let mut out = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    for i in 0..zip.len() {
+        let mut file = zip.by_index(i).unwrap();
+        let name = file.name().unwrap().to_string();
+        let mut bytes = Vec::new();
+        std::io::Read::read_to_end(&mut file, &mut bytes).unwrap();
+        if name == part {
+            let text = String::from_utf8(bytes).unwrap();
+            assert!(text.contains(from), "{from} not in {part}");
+            bytes = text.replace(from, to).into_bytes();
+        }
+        out.start_file(name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        out.write_all(&bytes).unwrap();
+    }
+    out.finish().unwrap().into_inner()
+}
+
+fn base64_decode(text: &str) -> Vec<u8> {
+    let value = |c: u8| match c {
+        b'A'..=b'Z' => Some(c - b'A'),
+        b'a'..=b'z' => Some(c - b'a' + 26),
+        b'0'..=b'9' => Some(c - b'0' + 52),
+        b'+' => Some(62),
+        b'/' => Some(63),
+        _ => None,
+    };
+    let mut out = Vec::new();
+    let (mut bits, mut have) = (0u32, 0);
+    for c in text.bytes().filter_map(value) {
+        bits = bits << 6 | u32::from(c);
+        have += 6;
+        if have >= 8 {
+            have -= 8;
+            out.push((bits >> have) as u8);
+            bits &= (1 << have) - 1;
+        }
+    }
+    out
+}
+
+/// The pictures an HTML or Markdown file holds in `data:` addresses.
+fn data_pictures(text: &str) -> Vec<(String, Vec<u8>)> {
+    text.match_indices("data:image/")
+        .map(|(at, _)| {
+            let rest = &text[at + 5..];
+            let (mime, rest) = rest.split_once(";base64,").unwrap();
+            let end = rest
+                .find(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '+' | '/' | '=')))
+                .unwrap_or(rest.len());
+            (mime.to_string(), base64_decode(&rest[..end]))
+        })
+        .collect()
+}
+
+fn media(data: &[u8]) -> Vec<(String, Vec<u8>)> {
+    zip_names(data)
+        .into_iter()
+        .filter(|n| n.starts_with("word/media/"))
+        .map(|n| {
+            let bytes = zip_bytes(data, &n);
+            (n, bytes)
+        })
+        .collect()
+}
+
+fn pixels(bytes: &[u8]) -> (u32, u32, Vec<u8>) {
+    let image = image::load_from_memory(bytes).unwrap().to_rgb8();
+    (image.width(), image.height(), image.into_raw())
+}
+
+fn all_xml(data: &[u8]) -> String {
+    zip_names(data)
+        .iter()
+        .filter(|n| n.ends_with(".xml"))
+        .map(|n| String::from_utf8_lossy(&zip_bytes(data, n)).into_owned())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn html_of(data: &[u8], from: &str) -> String {
+    text_of(&convert(data, from, "html"))
+}
+
+fn docx_of(data: &[u8], from: &str) -> Vec<u8> {
+    convert(data, from, "docx").files.remove(0).data
+}
+
+fn notes_of(data: &[u8], from: &str, to: &str) -> Vec<String> {
+    convert(data, from, to).notes
+}
+
+// ── Pictures (DOC4) ─────────────────────────────────────
+
+#[test]
+fn doc_4_docx_pictures_come_across_with_their_alt_text_and_their_size() {
+    let source = fixture("pictures.docx");
+    let html = html_of(&source, "docx");
+    let pictures = data_pictures(&html);
+    assert_eq!(pictures.len(), 2, "{html}");
+    assert_eq!(pictures[0].0, "image/png");
+    assert_eq!(pictures[1].0, "image/jpeg");
+    // 4 cm and 2 cm, as the document sets them, at 96 pixels to the inch.
+    assert!(
+        html.contains("alt=\"Checker alt\" width=\"151\" height=\"94\""),
+        "{html}"
+    );
+    assert!(html.contains("alt=\"Gradient alt\" width=\"76\""), "{html}");
+}
+
+#[test]
+fn doc_4_docx_to_html_and_back_keeps_every_picture_pixel_for_pixel() {
+    let source = fixture("pictures.docx");
+    let original = media(&source);
+    let html = html_of(&source, "docx");
+    let back = docx_of(html.as_bytes(), "html");
+    let pictures = media(&back);
+    // The EMF cannot travel, so it is the two others that go round.
+    assert_eq!(pictures.len(), 2, "{:?}", zip_names(&back));
+    let by_size = |list: &[(String, Vec<u8>)], png: bool| {
+        list.iter()
+            .find(|(_, b)| b.starts_with(b"\x89PNG") == png)
+            .map(|(_, b)| pixels(b))
+            .unwrap()
+    };
+    for png in [true, false] {
+        assert_eq!(
+            by_size(&original, png),
+            by_size(&pictures, png),
+            "png {png}"
+        );
+    }
+    assert!(all_xml(&back).contains("Checker alt"));
+}
+
+#[test]
+fn doc_4_vml_pictures_are_read_with_the_size_in_their_style() {
+    let html = html_of(&fixture("vml.docx"), "docx");
+    assert_eq!(data_pictures(&html).len(), 1, "{html}");
+    // 80 by 50 points.
+    assert!(
+        html.contains("alt=\"Old alt\" width=\"107\" height=\"67\""),
+        "{html}"
+    );
+}
+
+#[test]
+fn doc_4_every_reader_keeps_its_picture() {
+    let png = pixels(&fixture("pic.png"));
+    let md = format!(
+        "Before ![Checker](data:image/png;base64,{}) after.\n",
+        b64(&fixture("pic.png"))
+    );
+    let html = format!(
+        "<p>Before <img alt=\"Checker\" src=\"data:image/png;base64,{}\"> after.</p>",
+        b64(&fixture("pic.png"))
+    );
+    let sources: Vec<(&str, Vec<u8>)> = vec![
+        ("docx", fixture("lo.docx")),
+        ("docx", fixture("word.docx")),
+        ("odt", fixture("lo.odt")),
+        ("rtf", fixture("lo.rtf")),
+        ("rtf", fixture("hand.rtf")),
+        ("md", md.into_bytes()),
+        ("html", html.into_bytes()),
+    ];
+    for (n, (from, data)) in sources.into_iter().enumerate() {
+        let out = convert(&data, from, "docx");
+        let pictures = media(&out.files[0].data);
+        assert_eq!(
+            pictures.len(),
+            1,
+            "{from}: {:?}",
+            zip_names(&out.files[0].data)
+        );
+        // The picture in hand.rtf is only a header; the rest hold all of it.
+        if n != 4 {
+            assert_eq!(pixels(&pictures[0].1), png, "{from} {n}");
+        }
+        assert!(
+            !out.notes.iter().any(|n| n.contains("picture")),
+            "{from}: {:?}",
+            out.notes
+        );
+    }
+}
+
+fn b64(bytes: &[u8]) -> String {
+    const DIGITS: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::new();
+    for chunk in bytes.chunks(3) {
+        let n = chunk.iter().fold(0u32, |n, b| n << 8 | u32::from(*b)) << (8 * (3 - chunk.len()));
+        for i in 0..=chunk.len() {
+            out.push(DIGITS[(n >> (18 - 6 * i) & 63) as usize] as char);
+        }
+        out.extend(std::iter::repeat_n('=', 3 - chunk.len()));
+    }
+    out
+}
+
+#[test]
+fn doc_4_pictures_no_document_can_carry_are_named() {
+    let source = fixture("pictures.docx");
+    for to in ["html", "md", "docx", "txt"] {
+        let notes = notes_of(&source, "docx", to);
+        assert!(
+            notes
+                .iter()
+                .any(|n| n.contains("picture") && n.contains("Logo alt")),
+            "{to}: {notes:?}"
+        );
+    }
+}
+
+#[test]
+fn doc_4_pictures_a_target_cannot_show_are_dropped_and_named() {
+    // A document can't hold an SVG, so it is named; HTML and Markdown can.
+    let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20"><rect width="40" height="20" fill="red"/></svg>"#;
+    let html = format!(
+        "<p><img alt=\"Red box\" src=\"data:image/svg+xml;base64,{}\"></p>",
+        b64(svg.as_bytes())
+    );
+    let out = convert(html.as_bytes(), "html", "docx");
+    assert!(
+        out.notes
+            .iter()
+            .any(|n| n.contains("Red box") && n.contains("left out")),
+        "{:?}",
+        out.notes
+    );
+    let kept = html_of(html.as_bytes(), "html");
+    assert!(kept.contains("data:image/svg+xml;base64,"), "{kept}");
+}
+
+#[test]
+fn doc_4_pictures_stay_inside_the_page_in_proportion() {
+    let png = fixture("pic.png");
+    let html = format!(
+        "<p><img src=\"data:image/png;base64,{}\" width=\"3000\" height=\"1500\"></p>",
+        b64(&png)
+    );
+    let docx = docx_of(html.as_bytes(), "html");
+    let xml = String::from_utf8(zip_bytes(&docx, "word/document.xml")).unwrap();
+    let number = |key: &str| -> i64 {
+        let at = xml.find(key).unwrap() + key.len();
+        xml[at..].split('"').next().unwrap().parse().unwrap()
+    };
+    let (cx, cy) = (number("<wp:extent cx=\""), number("cy=\""));
+    // The page is A4 with margins of an inch: 451.3 points of text.
+    assert!(cx <= 5_731_510, "{cx}");
+    assert_eq!(cx / 2, cy, "{cx} {cy}");
+}
+
+#[test]
+fn doc_4_markdown_keeps_small_pictures_in_the_text_and_names_the_big_ones() {
+    let small = fixture("pic.png");
+    let html = format!(
+        "<p><img alt=\"Small\" src=\"data:image/png;base64,{}\"></p>",
+        b64(&small)
+    );
+    let out = convert(html.as_bytes(), "html", "md");
+    assert_eq!(data_pictures(&text_of(&out)).len(), 1);
+    assert!(out.notes.is_empty(), "{:?}", out.notes);
+    // Noise does not compress, so this one is well over 100 KB.
+    let mut noise = image::RgbImage::new(256, 256);
+    let mut state = 12345u32;
+    for pixel in noise.pixels_mut() {
+        state = state.wrapping_mul(1664525).wrapping_add(1013904223);
+        *pixel = image::Rgb([(state >> 24) as u8, (state >> 16) as u8, (state >> 8) as u8]);
+    }
+    let mut big = std::io::Cursor::new(Vec::new());
+    noise.write_to(&mut big, image::ImageFormat::Png).unwrap();
+    let big = big.into_inner();
+    assert!(big.len() > 100 * 1024);
+    let html = format!(
+        "<p><img alt=\"Big noise\" src=\"data:image/png;base64,{}\"></p>",
+        b64(&big)
+    );
+    let out = convert(html.as_bytes(), "html", "md");
+    let md = text_of(&out);
+    assert!(!md.contains("data:image"), "{}", &md[..md.len().min(200)]);
+    assert!(md.contains("Big noise"));
+    assert!(
+        out.notes
+            .iter()
+            .any(|n| n.contains("Big noise") && n.contains("left out")),
+        "{:?}",
+        out.notes
+    );
+}
+
+#[test]
+fn doc_4_pictures_at_an_outside_address_are_never_fetched_and_keep_their_link() {
+    let md = "![Remote](https://example.com/p.png)\n";
+    let html = html_of(md.as_bytes(), "md");
+    assert!(
+        html.contains("<a href=\"https://example.com/p.png\">Remote</a>"),
+        "{html}"
+    );
+    assert!(!html.contains("<img"), "{html}");
+    let back = md_of(html.as_bytes(), "html");
+    assert_eq!(back.trim(), "[Remote](https://example.com/p.png)");
+    let notes = notes_of(md.as_bytes(), "md", "html");
+    assert_eq!(
+        notes,
+        [
+            "Files this one points to weren’t fetched, so they are missing: https://example.com/p.png."
+        ]
+    );
+}
+
+#[test]
+fn doc_4_txt_notes_where_a_picture_was() {
+    let out = convert(&fixture("lo.docx"), "docx", "txt");
+    let txt = text_of(&out);
+    assert!(
+        txt.contains("[picture: Checker picture]") || txt.contains("[picture"),
+        "{txt}"
+    );
+    assert!(
+        out.notes
+            .iter()
+            .any(|n| n.contains("1 picture was left out")),
+        "{:?}",
+        out.notes
+    );
+}
+
+// ── Small things that must survive every pair (DOC9, DOC11, DOC14) ──
+
+#[test]
+fn doc_9_superscript_subscript_note_three_and_a_list_from_five_survive_every_reader() {
+    for from in ["docx", "odt", "html", "rtf"] {
+        let source = fixture(&format!("features.{from}"));
+        let html = html_of(&source, from);
+        for expected in [
+            "10<sup>6</sup>",
+            "H<sub>2</sub>O",
+            "<ol start=\"5\">",
+            "NOTE THREE",
+        ] {
+            assert!(
+                html.contains(expected),
+                "{from} to html: {expected} missing from {html}"
+            );
+        }
+        let docx = docx_of(&source, from);
+        let xml = all_xml(&docx);
+        assert!(
+            xml.contains(r#"<w:vertAlign w:val="superscript"/>"#),
+            "{from} to docx"
+        );
+        assert!(
+            xml.contains(r#"<w:vertAlign w:val="subscript"/>"#),
+            "{from} to docx"
+        );
+        assert!(xml.contains("NOTE THREE"), "{from} to docx");
+        let numbering = String::from_utf8(zip_bytes(&docx, "word/numbering.xml")).unwrap();
+        assert!(
+            numbering.contains(r#"<w:start w:val="5"/>"#),
+            "{from}: {numbering}"
+        );
+        // Back through our own reader the list still starts at five.
+        let txt = txt_of(&docx, "docx");
+        assert!(txt.contains("5. Item five\n6. Item six"), "{from}: {txt}");
+    }
+}
+
+#[test]
+fn doc_9_docx_gets_real_footnotes_with_a_reference_for_each() {
+    let docx = docx_of(&fixture("features.odt"), "odt");
+    let notes = String::from_utf8(zip_bytes(&docx, "word/footnotes.xml")).unwrap();
+    for body in ["NOTE ONE", "NOTE TWO", "NOTE THREE"] {
+        assert!(notes.contains(body), "{notes}");
+    }
+    let document = String::from_utf8(zip_bytes(&docx, "word/document.xml")).unwrap();
+    assert_eq!(
+        occurrences(&document, "<w:footnoteReference"),
+        3,
+        "{document}"
+    );
+    for id in ["1", "2", "3"] {
+        assert!(document.contains(&format!(r#"<w:footnoteReference w:id="{id}"/>"#)));
+        assert!(notes.contains(&format!(r#"<w:footnote w:id="{id}">"#)));
+    }
+    // Word wants its separators, and a settings part that names them.
+    assert!(notes.contains(r#"w:type="separator""#));
+    assert!(zip_names(&docx).contains(&"word/settings.xml".to_string()));
+}
+
+#[test]
+fn doc_9_html_notes_link_both_ways() {
+    let html = html_of(&fixture("features.odt"), "odt");
+    for n in 1..=3 {
+        assert!(
+            html.contains(&format!("id=\"fnref-{n}\" href=\"#fn-{n}\"")),
+            "{html}"
+        );
+        assert!(html.contains(&format!("<li id=\"fn-{n}\"")), "{html}");
+        assert!(html.contains(&format!("href=\"#fnref-{n}\"")), "{html}");
+    }
+}
+
+#[test]
+fn doc_9_a_note_referred_to_twice_is_written_twice_in_docx_and_linked_twice_in_html() {
+    let md = "Text[^a] and again[^a].\n\n[^a]: Once.\n";
+    let docx = docx_of(md.as_bytes(), "md");
+    let notes = String::from_utf8(zip_bytes(&docx, "word/footnotes.xml")).unwrap();
+    assert_eq!(occurrences(&notes, "Once."), 2, "{notes}");
+    let html = html_of(md.as_bytes(), "md");
+    assert!(html.contains("id=\"fnref-1-2\""), "{html}");
+    assert!(html.contains("href=\"#fnref-1-2\""), "{html}");
+}
+
+#[test]
+fn doc_11_underline_and_highlight_are_kept() {
+    let html = "<p>A <u>under</u> and <mark>marked</mark> and <s>gone</s>.</p>";
+    let docx = docx_of(html.as_bytes(), "html");
+    let xml = String::from_utf8(zip_bytes(&docx, "word/document.xml")).unwrap();
+    assert!(xml.contains(r#"<w:highlight w:val="yellow"/>"#), "{xml}");
+    assert!(xml.contains(r#"<w:u w:val="single"/>"#), "{xml}");
+    let back = html_of(&docx, "docx");
+    assert!(
+        back.contains("<u>under</u>") && back.contains("<mark>marked</mark>"),
+        "{back}"
+    );
+    let md = md_of(html.as_bytes(), "html");
+    assert!(
+        md.contains("<u>under</u>")
+            && md.contains("<mark>marked</mark>")
+            && md.contains("~~gone~~"),
+        "{md}"
+    );
+}
+
+// ── Tables (DOC10, DOC12, DOC20) ────────────────────────
+
+/// What each row of the grid a DOCX table makes holds, as python-docx reads
+/// it: the text of the cell, or `<same>` where one cell reaches across.
+fn docx_grid(docx: &[u8]) -> Vec<Vec<String>> {
+    let xml = String::from_utf8(zip_bytes(docx, "word/document.xml")).unwrap();
+    let table = xml
+        .split("<w:tbl>")
+        .nth(1)
+        .unwrap()
+        .split("</w:tbl>")
+        .next()
+        .unwrap();
+    let columns = occurrences(table, "<w:gridCol ");
+    let mut grid: Vec<Vec<String>> = Vec::new();
+    for row in table.split("<w:tr>").skip(1) {
+        let mut cells: Vec<String> = Vec::new();
+        for cell in row.split("<w:tc>").skip(1) {
+            let span = cell
+                .split("<w:gridSpan w:val=\"")
+                .nth(1)
+                .map_or(1, |s| s.split('"').next().unwrap().parse().unwrap());
+            let above = cell.contains("<w:vMerge/>");
+            let text: String = cell
+                .split("<w:t")
+                .skip(1)
+                .filter(|t| t.starts_with(['>', ' ']))
+                .map(|t| t.split_once('>').unwrap().1.split("</w:t>").next().unwrap())
+                .collect();
+            let at = cells.len();
+            for i in 0..span {
+                cells.push(if above {
+                    grid.last().map_or(String::new(), |up| up[at + i].clone())
+                } else if i == 0 {
+                    text.clone()
+                } else {
+                    "<same>".into()
+                });
+            }
+        }
+        assert_eq!(
+            cells.len(),
+            columns,
+            "a row of {cells:?} in {columns} columns"
+        );
+        grid.push(cells);
+    }
+    grid
+}
+
+#[test]
+fn doc_12_the_grid_of_merged_cells_is_the_source_grid() {
+    let source = fixture("merged.docx");
+    let expected = [
+        ["Wide heading", "<same>", "Total"],
+        ["Tall", "b2", "c2"],
+        ["Tall", "b3", "c3"],
+        ["Left", "Join", "<same>"],
+    ];
+    assert_eq!(docx_grid(&source), expected);
+    // After a trip through the model the grid is the same.
+    assert_eq!(docx_grid(&docx_of(&source, "docx")), expected);
+    let html = html_of(&source, "docx");
+    assert!(
+        html.contains("<td colspan=\"2\">Wide heading</td>"),
+        "{html}"
+    );
+    assert!(html.contains("<td rowspan=\"2\">Tall</td>"), "{html}");
+    assert!(
+        html.contains("<td>Left</td><td colspan=\"2\">Join</td>"),
+        "{html}"
+    );
+    assert_eq!(docx_grid(&docx_of(html.as_bytes(), "html")), expected);
+    let xml = String::from_utf8(zip_bytes(&docx_of(&source, "docx"), "word/document.xml")).unwrap();
+    assert_eq!(occurrences(&xml, "<w:vMerge w:val=\"restart\"/>"), 1);
+    assert_eq!(occurrences(&xml, "<w:vMerge/>"), 1);
+    assert_eq!(occurrences(&xml, "<w:gridSpan w:val=\"2\"/>"), 2);
+}
+
+#[test]
+fn doc_12_odt_and_rtf_merges_make_the_same_grid() {
+    let expected = [
+        ["Wide heading", "<same>", "Total"],
+        ["Tall", "b2", "c2"],
+        ["Tall", "b3", "c3"],
+    ];
+    for (name, from) in [("lo.odt", "odt"), ("lo.rtf", "rtf"), ("lo.docx", "docx")] {
+        assert_eq!(
+            docx_grid(&docx_of(&fixture(name), from)),
+            expected,
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn doc_10_a_table_without_header_cells_has_no_header_in_docx_and_html() {
+    let html = "<table><tr><td>Name</td><td>Qty</td></tr><tr><td>Bolt</td><td>4</td></tr></table>";
+    let docx = docx_of(html.as_bytes(), "html");
+    let xml = String::from_utf8(zip_bytes(&docx, "word/document.xml")).unwrap();
+    assert!(!xml.contains("<w:tblHeader/>"), "{xml}");
+    assert_eq!(docx_grid(&docx), [["Name", "Qty"], ["Bolt", "4"]]);
+    let back = html_of(html.as_bytes(), "html");
+    assert!(
+        !back.contains("<th>") && back.contains("<td>Name</td>"),
+        "{back}"
+    );
+}
+
+#[test]
+fn doc_20_docx_tables_have_bold_repeating_headers_and_widths_that_follow_the_words() {
+    let md = "| Short | A much longer heading with words |\n| --- | --- |\n| a | text under the long one |\n";
+    let docx = docx_of(md.as_bytes(), "md");
+    let xml = String::from_utf8(zip_bytes(&docx, "word/document.xml")).unwrap();
+    assert!(xml.contains("<w:trPr><w:tblHeader/></w:trPr>"), "{xml}");
+    let header = xml.split("<w:tr>").nth(1).unwrap();
+    assert_eq!(occurrences(header, "<w:b/>"), 2, "{header}");
+    let widths: Vec<i64> = xml
+        .split("<w:gridCol w:w=\"")
+        .skip(1)
+        .map(|w| w.split('"').next().unwrap().parse().unwrap())
+        .collect();
+    assert_eq!(widths.len(), 2, "{xml}");
+    assert!(widths[0] < widths[1] / 2, "{widths:?}");
+    assert!((widths[0] + widths[1] - 9026).abs() < 30, "{widths:?}");
+    // No column is narrower than its longest word needs.
+    let longest = "heading".len() as i64 * 112;
+    assert!(widths[1] > longest);
+    assert!(xml.contains("<w:tblLayout w:type=\"fixed\"/>"));
+}
+
+#[test]
+fn doc_20_a_tables_own_widths_are_kept() {
+    let docx = docx_of(&fixture("merged.docx"), "docx");
+    let xml = String::from_utf8(zip_bytes(&docx, "word/document.xml")).unwrap();
+    // python-docx's table is three columns of two inches.
+    assert_eq!(occurrences(&xml, "<w:gridCol w:w=\"2880\"/>"), 3, "{xml}");
+}
+
+// ── Text, encodings, direction (DOC8, DOC16, DOC17) ─────
+
+#[test]
+fn doc_8_html_in_its_declared_encoding_and_text_in_windows_encodings_are_read() {
+    let latin1 = b"<html><head><meta charset=\"iso-8859-1\"></head><body><p>Caf\xe9 \xa35 na\xefve</p></body></html>";
+    assert_eq!(txt_of(latin1, "html").trim(), "Café £5 naïve");
+    let cyrillic = b"<meta http-equiv=\"Content-Type\" content=\"text/html; charset=windows-1251\"><p>\xcf\xf0\xe8\xe2\xe5\xf2</p>";
+    assert_eq!(txt_of(cyrillic, "html").trim(), "Привет");
+    let utf16: Vec<u8> = "\u{feff}Zoë reads\r\n"
+        .encode_utf16()
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    assert_eq!(txt_of(&utf16, "txt").trim(), "Zoë reads");
+    let out = convert(b"Caf\xe9 \x93quoted\x94 \xa35\n", "txt", "txt");
+    assert_eq!(text_of(&out).trim(), "Café “quoted” £5");
+    assert!(
+        out.notes.iter().any(|n| n.contains("Windows")),
+        "{:?}",
+        out.notes
+    );
+}
+
+#[test]
+fn doc_16_text_that_lines_up_in_columns_stays_monospaced_in_every_output() {
+    let text = "def f(x):\n    if x:\n        return   x\n\nName      Qty   Price\napple       3    1.20\npear        5    2.50\n";
+    let html = html_of(text.as_bytes(), "txt");
+    assert!(
+        html.contains("<pre><code>def f(x):\n    if x:\n        return   x</code></pre>"),
+        "{html}"
+    );
+    assert!(
+        html.contains("<pre><code>Name      Qty   Price\napple       3    1.20"),
+        "{html}"
+    );
+    let md = md_of(text.as_bytes(), "txt");
+    assert!(
+        md.contains(
+            "```\nName      Qty   Price\napple       3    1.20\npear        5    2.50\n```"
+        ),
+        "{md}"
+    );
+    let docx = docx_of(text.as_bytes(), "txt");
+    let xml = String::from_utf8(zip_bytes(&docx, "word/document.xml")).unwrap();
+    assert_eq!(
+        occurrences(&xml, "<w:pStyle w:val=\"SourceCode\"/>"),
+        6,
+        "{xml}"
+    );
+    // Prose with the double space after a full stop is still prose.
+    let prose = html_of(b"One sentence.  Another one.\n", "txt");
+    assert!(!prose.contains("<pre>"), "{prose}");
+}
+
+#[test]
+fn doc_17_right_to_left_paragraphs_are_marked_in_docx_html_and_back() {
+    let source = fixture("rtl.docx");
+    let html = html_of(&source, "docx");
+    assert!(html.contains("<p dir=\"rtl\">שלום עולם</p>"), "{html}");
+    assert!(
+        html.contains("<p dir=\"rtl\" style=\"text-align:end;\">مرحبا بالعالم</p>"),
+        "{html}"
+    );
+    assert!(html.contains("<p>Left to right again</p>"), "{html}");
+    let docx = docx_of(&source, "docx");
+    let xml = String::from_utf8(zip_bytes(&docx, "word/document.xml")).unwrap();
+    assert_eq!(occurrences(&xml, "<w:bidi/>"), 2, "{xml}");
+    assert_eq!(occurrences(&xml, "<w:rtl/>"), 2, "{xml}");
+    // From a page that says so, and from letters that say it themselves.
+    let from_html = docx_of(
+        b"<p dir=\"rtl\">Plain letters</p><p>\xd7\xa9\xd7\x9c\xd7\x95\xd7\x9d</p>",
+        "html",
+    );
+    let xml = String::from_utf8(zip_bytes(&from_html, "word/document.xml")).unwrap();
+    assert_eq!(occurrences(&xml, "<w:bidi/>"), 2, "{xml}");
+    let md = docx_of("שלום עולם\n\nHello\n".as_bytes(), "md");
+    let xml = String::from_utf8(zip_bytes(&md, "word/document.xml")).unwrap();
+    assert_eq!(occurrences(&xml, "<w:bidi/>"), 1, "{xml}");
+    // Bold Hebrew needs its complex-script bold to show in Word.
+    let bold = docx_of("**שלום**\n".as_bytes(), "md");
+    let xml = String::from_utf8(zip_bytes(&bold, "word/document.xml")).unwrap();
+    assert!(xml.contains("<w:b/><w:bCs/>"), "{xml}");
+}
+
+#[test]
+fn doc_17_odt_and_rtf_direction_is_read() {
+    let html = html_of(&fixture("lo.odt"), "odt");
+    assert!(
+        html.contains("<p dir=\"rtl\" style=\"text-align:end;\">العربية"),
+        "{html}"
+    );
+    let rtf = br"{\rtf1\ansi\pard\rtlpar\qr \u1513?\u1500?\u1493?\u1501? shalom\par\pard\ltrpar plain\par}";
+    let html = html_of(rtf, "rtf");
+    assert!(
+        html.contains("<p dir=\"rtl\" style=\"text-align:end;\">שלום shalom</p>"),
+        "{html}"
+    );
+}
+
+// ── Markdown that means what it says (DOC18, DOC19) ─────
+
+#[test]
+fn doc_18_text_that_looks_like_markdown_stays_text() {
+    let text = "Use &copy; and &lt;tag&gt; literally.\n\n---\n\n1) first\n\nIntro line\n# comment\n- dash\n\nA * star, an _under_ and a `tick` and [brackets] and <angle> and ~tilde~ and ^caret^ and $5 and $6 and ==eq==.\n";
+    let md = md_of(text.as_bytes(), "txt");
+    let html = html_of(md.as_bytes(), "md");
+    assert!(
+        !html.contains("<h1")
+            && !html.contains("<hr")
+            && !html.contains("<ul")
+            && !html.contains("<ol"),
+        "{html}"
+    );
+    assert!(
+        html.contains("Use &amp;copy; and &amp;lt;tag&amp;gt; literally."),
+        "{html}"
+    );
+    // The words that went in are the words that come out.
+    let back = txt_of(md.as_bytes(), "md");
+    assert_eq!(back.trim(), text.trim(), "{md}");
+}
+
+#[test]
+fn doc_18_a_link_with_brackets_in_its_address_comes_through_docx() {
+    let html = "<p><a href=\"https://e.com/a_(b)c)d\">wiki</a> and <a href=\"https://e.com/a b\">spaced</a></p>";
+    let docx = docx_of(html.as_bytes(), "html");
+    let md = md_of(&docx, "docx");
+    assert!(md.contains("[wiki](<https://e.com/a_(b)c)d>)"), "{md}");
+    let html = html_of(md.as_bytes(), "md");
+    assert!(html.contains("href=\"https://e.com/a_(b)c)d\""), "{html}");
+    assert!(html.contains("href=\"https://e.com/a b\""), "{html}");
+}
+
+#[test]
+fn doc_19_front_matter_is_the_title_and_not_the_text() {
+    let md = "---\ntitle: My post\ntags: [a, b]\n---\n\n# Body\n\nH~2~O, x^2^, ==hi== and $x^2$.\n";
+    let html = html_of(md.as_bytes(), "md");
+    assert!(html.contains("<title>My post</title>"), "{html}");
+    assert!(!html.contains("tags"), "{html}");
+    assert!(html.contains("<h1>Body</h1>"), "{html}");
+    assert!(
+        html.contains(
+            "H<sub>2</sub>O, x<sup>2</sup>, <mark>hi</mark> and <span class=\"math\">x^2</span>."
+        ),
+        "{html}"
+    );
+    let docx = docx_of(md.as_bytes(), "md");
+    let core = String::from_utf8(zip_bytes(&docx, "docProps/core.xml")).unwrap();
+    assert!(core.contains("<dc:title>My post</dc:title>"), "{core}");
+    let txt = txt_of(md.as_bytes(), "md");
+    assert!(!txt.contains("My post") && !txt.contains("tags"), "{txt}");
+    assert!(txt.contains("H₂O, x², hi and x^2."), "{txt}");
+    // Quoted titles, and a document with no front matter at all.
+    let quoted = html_of(b"---\ntitle: \"Say \\\"hi\\\": now\"\n---\nText\n", "md");
+    assert!(
+        quoted.contains("<title>Say \"hi\": now</title>"),
+        "{quoted}"
+    );
+    assert!(html_of(b"---\n\nText\n", "md").contains("<hr>"));
+}
+
+#[test]
+fn doc_19_html_title_never_becomes_text_and_front_matter_is_not_written() {
+    let out = convert(b"<title>Tab name</title><p>Body</p>", "html", "md");
+    assert_eq!(text_of(&out).trim(), "Body");
+    assert!(
+        out.notes.iter().any(|n| n.contains("title")),
+        "{:?}",
+        out.notes
+    );
+}
+
+// ── DOCX nesting (DOC21) ────────────────────────────────
+
+#[test]
+fn doc_21_nested_quotes_code_and_lists_keep_their_level_in_docx() {
+    let md = "> Outer\n>\n> > Inner\n\n- one\n  - two\n    1. three\n    2. four\n\n  ```\n  code under one\n  ```\n";
+    let docx = docx_of(md.as_bytes(), "md");
+    let xml = String::from_utf8(zip_bytes(&docx, "word/document.xml")).unwrap();
+    let outer = xml.split("Outer").next().unwrap();
+    assert!(
+        outer
+            .rsplit("<w:p>")
+            .next()
+            .unwrap()
+            .contains(r#"<w:ind w:left="720"/>"#),
+        "{xml}"
+    );
+    let inner = xml.split("Inner").next().unwrap();
+    assert!(
+        inner
+            .rsplit("<w:p>")
+            .next()
+            .unwrap()
+            .contains(r#"<w:ind w:left="1440"/>"#),
+        "{xml}"
+    );
+    // Code under an item sits under it, one shaded paragraph to a line.
+    let code = xml.split("code under one").next().unwrap();
+    assert!(code.rsplit("<w:p>").next().unwrap().contains(r#"<w:pStyle w:val="SourceCode"/><w:spacing w:before="0" w:after="160"/><w:ind w:left="720"/>"#), "{xml}");
+    // The numbered list at the third level counts 1, 2 in decimal.
+    let numbering = String::from_utf8(zip_bytes(&docx, "word/numbering.xml")).unwrap();
+    assert!(
+        numbering.contains(r#"<w:lvl w:ilvl="2"><w:start w:val="1"/><w:numFmt w:val="decimal"/>"#),
+        "{numbering}"
+    );
+    assert_eq!(occurrences(&xml, r#"<w:ilvl w:val="2"/>"#), 2, "{xml}");
+    let back = txt_of(&docx, "docx");
+    assert!(back.contains("1. three\n"), "{back}");
+}
+
+#[test]
+fn doc_21_lists_of_every_kind_have_real_numbering_at_every_level() {
+    let html = "<ul><li>a<ol type=\"a\"><li>b<ol type=\"i\"><li>c</li></ol></li></ol></li></ul><ol start=\"9\" type=\"A\"><li>d</li></ol>";
+    let docx = docx_of(html.as_bytes(), "html");
+    let numbering = String::from_utf8(zip_bytes(&docx, "word/numbering.xml")).unwrap();
+    for (level, format) in [
+        (0, "bullet"),
+        (1, "lowerLetter"),
+        (2, "lowerRoman"),
+        (0, "upperLetter"),
+    ] {
+        assert!(
+            numbering.contains(&format!("<w:lvl w:ilvl=\"{level}\"><w:start w:val=\""))
+                && numbering.contains(&format!("<w:numFmt w:val=\"{format}\"/>")),
+            "{format}: {numbering}"
+        );
+    }
+    assert!(numbering.contains(r#"<w:start w:val="9"/>"#), "{numbering}");
+    let back = html_of(&docx, "docx");
+    assert!(
+        back.contains("<ol type=\"A\" start=\"9\">")
+            || back.contains("<ol start=\"9\" type=\"A\">"),
+        "{back}"
+    );
+    assert!(
+        back.contains("type=\"a\"") && back.contains("type=\"i\""),
+        "{back}"
+    );
+}
+
+// ── What the readers keep of looks ──────────────────────
+
+#[test]
+fn fonts_sizes_colours_and_alignment_go_where_the_target_can_hold_them() {
+    let docx = docx_of(&fixture("lo.docx"), "docx");
+    let xml = String::from_utf8(zip_bytes(&docx, "word/document.xml")).unwrap();
+    assert!(xml.contains(r#"<w:color w:val="FF0000"/>"#), "{xml}");
+    assert!(xml.contains(r#"<w:jc w:val="center"/>"#), "{xml}");
+    let html = html_of(&fixture("lo.docx"), "docx");
+    assert!(
+        html.contains("<span style=\"color:#ff0000;\">red</span>"),
+        "{html}"
+    );
+    assert!(
+        html.contains("<p style=\"text-align:center;\">Centred line</p>"),
+        "{html}"
+    );
+    let out = convert(&fixture("lo.docx"), "docx", "md");
+    assert!(
+        out.notes.iter().any(|n| n.contains("text colours")),
+        "{:?}",
+        out.notes
+    );
+    // And a font, a size and a colour typed into HTML reach DOCX.
+    let styled = "<p style=\"font-family: 'Arial Narrow', sans-serif; font-size: 14pt; color: #0000ff\">Blue words</p>";
+    let xml = String::from_utf8(zip_bytes(
+        &docx_of(styled.as_bytes(), "html"),
+        "word/document.xml",
+    ))
+    .unwrap();
+    assert!(
+        xml.contains(r#"w:ascii="Arial Narrow""#)
+            && xml.contains(r#"<w:sz w:val="28"/>"#)
+            && xml.contains(r#"<w:color w:val="0000FF"/>"#),
+        "{xml}"
+    );
+}
+
+#[test]
+fn the_page_size_title_and_language_travel_with_the_document() {
+    // python-docx's template is US Letter.
+    let docx = docx_of(&fixture("merged.docx"), "docx");
+    let xml = String::from_utf8(zip_bytes(&docx, "word/document.xml")).unwrap();
+    assert!(
+        xml.contains(r#"<w:pgSz w:w="12240" w:h="15840"/>"#),
+        "{xml}"
+    );
+    let html =
+        "<html lang=\"de\"><head><title>Grüße</title></head><body><p>Hallo</p></body></html>";
+    let docx = docx_of(html.as_bytes(), "html");
+    let styles = String::from_utf8(zip_bytes(&docx, "word/styles.xml")).unwrap();
+    assert!(styles.contains(r#"<w:lang w:val="de""#), "{styles}");
+    let core = String::from_utf8(zip_bytes(&docx, "docProps/core.xml")).unwrap();
+    assert!(
+        core.contains("<dc:title>Grüße</dc:title>")
+            && core.contains("<dc:language>de</dc:language>"),
+        "{core}"
+    );
+    let back = html_of(&docx, "docx");
+    assert!(
+        back.contains("<html lang=\"de\">") && back.contains("<title>Grüße</title>"),
+        "{back}"
+    );
+}
+
+#[test]
+fn header_rows_and_column_widths_come_from_every_reader() {
+    let html = html_of(&fixture("lo.docx"), "docx");
+    assert!(
+        html.contains("<colgroup><col style=\"width:160.6pt\">"),
+        "{html}"
+    );
+    let md = "| a | b |\n| --- | --- |\n| 1 | 2 |\n";
+    let html = html_of(&docx_of(md.as_bytes(), "md"), "docx");
+    assert!(
+        html.contains("<thead>\n<tr><th>a</th><th>b</th></tr>\n</thead>"),
+        "{html}"
+    );
+    // ODT says widths in centimetres.
+    let odt = with_part_changed(
+        &fixture("lo.odt"),
+        "content.xml",
+        "style:rel-column-width=\"21845*\"",
+        "style:column-width=\"5cm\"",
+    );
+    let html = html_of(&odt, "odt");
+    assert!(
+        html.contains("<colgroup><col style=\"width:141.7pt\">"),
+        "{html}"
+    );
+    // RTF marks a header row, and says where each column ends.
+    let rtf = br"{\rtf1\ansi\trowd\trhdr\cellx2000\cellx6000\intbl A\cell B\cell\row\trowd\cellx2000\cellx6000\intbl 1\cell 2\cell\row\pard x\par}";
+    let html = html_of(rtf, "rtf");
+    assert!(
+        html.contains("<thead>") && html.contains("<th>A</th>") && html.contains("<td>2</td>"),
+        "{html}"
+    );
+    assert!(
+        html.contains("<col style=\"width:100.0pt\"><col style=\"width:200.0pt\">"),
+        "{html}"
+    );
+}
+
+// ── Nothing runs, in anything we write (SEC13) ──────────
+
+#[test]
+fn sec_13_links_that_run_are_dropped_from_docx_and_odt() {
+    let docx = with_part_changed(
+        &fixture("lo.docx"),
+        "word/_rels/document.xml.rels",
+        "https://example.com/a?b=1&amp;c=2",
+        "javascript:alert(document.domain)",
+    );
+    let odt = with_part_changed(
+        &fixture("lo.odt"),
+        "content.xml",
+        "https://example.com/a?b=1&amp;c=2",
+        "javascript:alert(document.domain)",
+    );
+    for (name, data, from) in [("docx", docx, "docx"), ("odt", odt, "odt")] {
+        for to in ["html", "md", "docx", "txt"] {
+            let out = convert(&data, from, to);
+            let text = if to == "docx" {
+                all_xml(&out.files[0].data)
+            } else {
+                text_of(&out)
+            };
+            assert!(!text.contains("javascript:"), "{name} to {to}: {text}");
+            assert!(text.contains("web link"), "{name} to {to}");
+            assert!(
+                out.notes.iter().any(|n| n.contains("run")),
+                "{name} to {to}: {:?}",
+                out.notes
+            );
+        }
+    }
+}
+
+#[test]
+fn sec_13_svg_pictures_that_run_scripts_are_not_carried_into_any_output() {
+    let hostile = r#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10" onload="alert(1)"><script>alert(2)</script><rect width="10" height="10"/></svg>"#;
+    let calm = r#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><rect width="10" height="10"/></svg>"#;
+    let page = |svg: &str| {
+        format!(
+            "<p><img alt=\"Shape\" src=\"data:image/svg+xml;base64,{}\"></p>",
+            b64(svg.as_bytes())
+        )
+    };
+    for to in ["html", "md"] {
+        let out = convert(page(hostile).as_bytes(), "html", to);
+        let text = text_of(&out);
+        let lower = text.to_lowercase();
+        for bad in ["<script", "onload", "alert"] {
+            assert!(!lower.contains(bad), "{to}: {bad} in {text}");
+        }
+        assert!(!text.contains("data:image/svg"), "{to}: {text}");
+        assert!(
+            out.notes.iter().any(|n| n.contains("run")),
+            "{to}: {:?}",
+            out.notes
+        );
+        let calm_out = text_of(&convert(page(calm).as_bytes(), "html", to));
+        assert!(
+            calm_out.contains("data:image/svg+xml;base64,"),
+            "{to}: {calm_out}"
+        );
+    }
+}
+
+// ── Deep and large (DOC23, SEC14) ───────────────────────
+
+#[test]
+fn sec_14_html_nested_a_hundred_thousand_deep_finishes_in_every_shape() {
+    let n = 100_000;
+    let shapes = [
+        format!("{}x{}", "<div>".repeat(n), "</div>".repeat(n)),
+        format!(
+            "{}x{}",
+            "<blockquote><ul><li>".repeat(n),
+            "</li></ul></blockquote>".repeat(n)
+        ),
+        format!("{}x{}", "<b>".repeat(n), "</b>".repeat(n)),
+        format!("{}x", "<span><p>".repeat(n)),
+        format!(
+            "{}x{}",
+            "<table><tr><td>".repeat(20_000),
+            "</td></tr></table>".repeat(20_000)
+        ),
+    ];
+    for html in shapes {
+        for to in ["txt", "docx"] {
+            let out = convert_file(html.as_bytes(), "html", to);
+            match out {
+                Ok(out) if to == "txt" => assert!(text_of(&out).contains('x')),
+                Ok(_) => {}
+                Err(reason) => assert!(!reason.is_empty()),
+            }
+        }
+    }
+}
+
+#[test]
+fn sec_14_a_fifty_megabyte_text_file_finishes() {
+    let line = "The quick brown fox jumps over the lazy dog. ".repeat(20);
+    let text = format!("{line}\n\n").repeat(50 * 1024 * 1024 / (line.len() + 2));
+    assert!(text.len() > 50_000_000);
+    match convert_file(text.as_bytes(), "txt", "html") {
+        Ok(out) => assert!(out.files[0].data.len() > 50_000_000),
+        Err(reason) => assert!(!reason.is_empty()),
+    }
+}
+
+// ── Twenty documents through every pair ─────────────────
+
+/// Whether the tokens of a document are all in some text, each once, in
+/// the order they were written.
+fn tokens_in_order(text: &str, tokens: &[String]) -> Result<(), String> {
+    let mut found: Vec<(usize, &String)> = Vec::new();
+    for token in tokens {
+        let hits: Vec<usize> = text
+            .match_indices(token.as_str())
+            .map(|(at, _)| at)
+            .collect();
+        if hits.len() != 1 {
+            return Err(format!("{token} appears {} times", hits.len()));
+        }
+        found.push((hits[0], token));
+    }
+    if found.windows(2).any(|w| w[0].0 > w[1].0) {
+        return Err(format!("out of order: {found:?}"));
+    }
+    Ok(())
+}
+
+#[test]
+fn twenty_documents_come_through_every_pair_with_all_their_words_once_and_in_order() {
+    let tokens: serde_json::Value = serde_json::from_slice(&fixture("corpus/tokens.json")).unwrap();
+    let mut pairs = 0;
+    for (name, list) in tokens.as_object().unwrap() {
+        let list: Vec<String> = list
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t.as_str().unwrap().to_string())
+            .collect();
+        for from in ["docx", "odt", "rtf", "html", "md"] {
+            let source = fixture(&format!("corpus/{name}.{from}"));
+            for to in ["docx", "html", "md", "txt"] {
+                let out = convert(&source, from, to);
+                let text = if to == "txt" {
+                    text_of(&out)
+                } else if to == "docx" {
+                    txt_of(&out.files[0].data, "docx")
+                } else {
+                    txt_of(&out.files[0].data, to)
+                };
+                tokens_in_order(&text, &list)
+                    .unwrap_or_else(|why| panic!("{name}.{from} to {to}: {why}\n{text}"));
+                pairs += 1;
+            }
+        }
+    }
+    assert_eq!(pairs, 80);
+}
+
+#[test]
+fn rtf_from_word_wordpad_textedit_and_libreoffice_keeps_its_paragraphs_and_no_picture_data() {
+    // The paragraph counts are those of LibreOffice's own text export.
+    for (name, paragraphs) in [("simple.rtf", 3), ("wordpad.rtf", 2), ("mac.rtf", 2)] {
+        let txt = txt_of(&fixture(name), "rtf");
+        assert_eq!(
+            txt.trim().split("\n\n").count(),
+            paragraphs,
+            "{name}: {txt}"
+        );
+    }
+    let txt = txt_of(&fixture("lo.rtf"), "rtf");
+    assert!(!txt.contains("89504e47") && !txt.contains("iVBOR"), "{txt}");
+    assert!(txt.contains("😀"), "{txt}");
 }

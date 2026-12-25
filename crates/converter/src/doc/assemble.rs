@@ -207,7 +207,10 @@ pub fn normalise(inlines: Vec<Inline>) -> Vec<Inline> {
             Inline::Text { text, style, link } => {
                 let mut collapsed = String::with_capacity(text.len());
                 for c in text.chars() {
-                    if c.is_whitespace() && c != '\u{a0}' {
+                    // A tab in the middle of a line is a tab; one that starts
+                    // a paragraph only indents it.
+                    let tab_inside = c == '\t' && !after_space;
+                    if c.is_whitespace() && c != '\u{a0}' && !tab_inside {
                         if !after_space {
                             collapsed.push(' ');
                         }

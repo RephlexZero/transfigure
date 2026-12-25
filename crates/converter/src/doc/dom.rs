@@ -259,11 +259,169 @@ impl TreeSink for Sink {
     }
 }
 
+/// Pages nested deeper than this, counting as the parser will, are
+/// flattened before it sees them: its work grows with the square of the
+/// depth, so a few hundred kilobytes of `<div>` could keep it busy for good.
+const SUSPECT_DEPTH: usize = 2000;
+/// How deep the tags that are kept go in such a page.
+const KEPT_DEPTH: usize = 200;
+
+const VOID: &[&str] = &[
+    "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source",
+    "track", "wbr", "frame", "basefont", "bgsound", "keygen",
+];
+/// Elements whose text is not markup.
+const RAW_TEXT: &[&str] = &["script", "style", "textarea", "title", "xmp", "plaintext"];
+/// Elements that an open element of the same name ends.
+const ENDED_BY_SAME: &[&str] = &["p", "li", "dt", "dd", "option", "tr", "td", "th"];
+
+struct Tag<'a> {
+    raw: &'a str,
+    name: String,
+    closing: bool,
+    self_closing: bool,
+}
+
+/// The tag that starts at `at` (a `<`), if it is one, and where it ends.
+fn tag_at(html: &str, at: usize) -> Option<(Tag<'_>, usize)> {
+    let rest = &html[at + 1..];
+    let closing = rest.starts_with('/');
+    let name_start = usize::from(closing);
+    let name: String = rest[name_start..]
+        .chars()
+        .take_while(|c| c.is_ascii_alphanumeric())
+        .collect::<String>()
+        .to_ascii_lowercase();
+    if name.is_empty() || !rest[name_start..].starts_with(|c: char| c.is_ascii_alphabetic()) {
+        return None;
+    }
+    // The first `>` outside quotes ends it.
+    let mut quote = None;
+    let mut end = None;
+    for (i, c) in html[at..].char_indices() {
+        match (quote, c) {
+            (None, '"' | '\'') => quote = Some(c),
+            (Some(q), c) if c == q => quote = None,
+            (None, '>') => {
+                end = Some(at + i + 1);
+                break;
+            }
+            _ => {}
+        }
+    }
+    let end = end.unwrap_or(html.len());
+    let raw = &html[at..end];
+    Some((
+        Tag {
+            raw,
+            name,
+            closing,
+            self_closing: raw.ends_with("/>"),
+        },
+        end,
+    ))
+}
+
+/// Where the text of a raw-text element ends: at its closing tag, in any case.
+fn raw_text_end(html: &str, from: usize, name: &str) -> usize {
+    html[from..]
+        .match_indices("</")
+        .find(|(at, _)| {
+            html[from + at + 2..]
+                .get(..name.len())
+                .is_some_and(|n| n.eq_ignore_ascii_case(name))
+        })
+        .map_or(html.len(), |(at, _)| from + at)
+}
+
+/// The page with its tags beyond a sensible depth left out, when it has any
+/// that are suspect; otherwise the page itself.
+fn limit_depth(html: &str) -> Cow<'_, str> {
+    // Cheap first: a page with few tags cannot nest deeply.
+    if html.matches('<').count() < SUSPECT_DEPTH {
+        return Cow::Borrowed(html);
+    }
+    let mut out = String::with_capacity(html.len());
+    let mut open: Vec<(String, bool)> = Vec::new();
+    let mut deepest = 0;
+    let mut at = 0;
+    while at < html.len() {
+        let Some(lt) = html[at..].find('<').map(|i| at + i) else {
+            out.push_str(&html[at..]);
+            break;
+        };
+        out.push_str(&html[at..lt]);
+        at = lt;
+        let rest = &html[lt..];
+        if rest.starts_with("<!--") {
+            let end = rest.find("-->").map_or(rest.len(), |i| i + 3);
+            out.push_str(&rest[..end]);
+            at += end;
+            continue;
+        }
+        let Some((tag, end)) = tag_at(html, lt) else {
+            // A bare `<` or `<!doctype>`, which nothing nests inside.
+            let end = if rest.starts_with("<!") || rest.starts_with("<?") {
+                rest.find('>').map_or(rest.len(), |i| i + 1)
+            } else {
+                1
+            };
+            out.push_str(&rest[..end]);
+            at += end;
+            continue;
+        };
+        at = end;
+        if tag.closing {
+            // Only a recent element can be the one it closes.
+            let found = open.iter().rposition(|(name, _)| *name == tag.name);
+            if let Some(i) = found.filter(|i| open.len() - i <= 32) {
+                for (name, kept) in open.drain(i + 1..).rev() {
+                    if kept {
+                        let _ = std::fmt::Write::write_fmt(&mut out, format_args!("</{name}>"));
+                    }
+                }
+                if open.pop().is_some_and(|(_, kept)| kept) {
+                    out.push_str(tag.raw);
+                }
+            }
+            continue;
+        }
+        if VOID.contains(&tag.name.as_str()) || tag.self_closing {
+            out.push_str(tag.raw);
+            continue;
+        }
+        if ENDED_BY_SAME.contains(&tag.name.as_str())
+            && open.last().is_some_and(|(name, _)| *name == tag.name)
+            && let Some((name, true)) = open.pop()
+        {
+            let _ = std::fmt::Write::write_fmt(&mut out, format_args!("</{name}>"));
+        }
+        let kept = open.len() < KEPT_DEPTH;
+        if kept {
+            out.push_str(tag.raw);
+        }
+        open.push((tag.name.clone(), kept));
+        deepest = deepest.max(open.len());
+        if RAW_TEXT.contains(&tag.name.as_str()) {
+            let stop = raw_text_end(html, at, &tag.name);
+            if kept {
+                out.push_str(&html[at..stop]);
+            }
+            at = stop;
+        }
+    }
+    if deepest < SUSPECT_DEPTH {
+        return Cow::Borrowed(html);
+    }
+    Cow::Owned(out)
+}
+
 /// A page as a tree, the way a browser reads it.
 pub fn parse(html: &str) -> Handle {
+    let html = limit_depth(html);
     let sink = Sink {
         document: Node::new(Data::Document),
         unnamed: QualName::new(None, ns!(html), local_name!("")),
     };
-    parse_document(sink, ParseOpts::default()).one(StrTendril::from(html))
+    parse_document(sink, ParseOpts::default()).one(StrTendril::from(&*html))
 }

@@ -151,15 +151,13 @@ fn is_hidden(node: &Handle) -> bool {
     })
 }
 
-/// `name: value` pairs of an inline style, in lower case.
+/// `name: value` pairs of an inline style: the name in lower case, the value
+/// as it was written.
 fn declarations(css: &str) -> impl Iterator<Item = (String, String)> + '_ {
     css.split(';').filter_map(|part| {
         let (name, value) = part.split_once(':')?;
         let value = value.replace("!important", "");
-        Some((
-            name.trim().to_ascii_lowercase(),
-            value.trim().to_ascii_lowercase(),
-        ))
+        Some((name.trim().to_ascii_lowercase(), value.trim().to_string()))
     })
 }
 
@@ -259,6 +257,8 @@ fn apply_css(node: &Handle, ctx: &mut Ctx) {
         return;
     };
     for (name, value) in declarations(&css) {
+        let written = value;
+        let value = written.to_ascii_lowercase();
         match name.as_str() {
             "font-weight" => {
                 ctx.style.bold = value == "bold"
@@ -291,7 +291,7 @@ fn apply_css(node: &Handle, ctx: &mut Ctx) {
                 }
             }
             "font-family" => {
-                if let Some(first) = value.split(',').next() {
+                if let Some(first) = written.split(',').next() {
                     set_font(&mut ctx.style, first);
                 }
             }
@@ -622,7 +622,7 @@ impl Reader<'_> {
         if let Some(css) = node.attr("style") {
             for (name, value) in declarations(&css) {
                 if name == "list-style-type" {
-                    marks = match value.as_str() {
+                    marks = match value.to_ascii_lowercase().as_str() {
                         "lower-alpha" | "lower-latin" => Marks::LowerLetter,
                         "upper-alpha" | "upper-latin" => Marks::UpperLetter,
                         "lower-roman" => Marks::LowerRoman,
