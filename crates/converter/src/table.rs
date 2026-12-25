@@ -166,6 +166,8 @@ pub struct Sheet {
 struct Workbook {
     sheets: Vec<Sheet>,
     notes: Vec<String>,
+    /// Formulas, number formats or merged cells the cells could not carry.
+    flattened: bool,
 }
 
 impl Workbook {
@@ -176,6 +178,7 @@ impl Workbook {
                 rows,
             }],
             notes,
+            flattened: false,
         }
     }
 }
@@ -183,10 +186,13 @@ impl Workbook {
 pub fn convert(input: &[u8], from: &str, to: &str) -> Result<Output, String> {
     let book = read_workbook(input, from)?;
     let files = write_workbook(&book.sheets, to)?;
-    Ok(Output {
-        files,
-        notes: book.notes,
-    })
+    let mut notes = book.notes;
+    if book.flattened && to == "xlsx" {
+        notes.push(
+            "Values were kept, but formulas, number formats and merged cells were not.".into(),
+        );
+    }
+    Ok(Output { files, notes })
 }
 
 // ── Readers ─────────────────────────────────────────────
@@ -409,45 +415,133 @@ fn read_spreadsheet(input: &[u8]) -> Result<Workbook, String> {
         listed.iter().map(|(n, _)| n.as_str()).collect()
     };
     let mut sheets = Vec::new();
+    let mut flattened = false;
+    let mut unsaved = false;
     for name in chosen {
         let range = book
             .worksheet_range(name)
             .map_err(|_| format!("The sheet “{name}” couldn’t be read."))?;
-        let mut rows = sheet_rows(&range);
+        let formulas = book.worksheet_formula(name).unwrap_or_default();
+        let (mut rows, with_formulas) = sheet_rows(&range, &formulas);
         trim(&mut rows);
-        if !rows.is_empty() {
-            sheets.push(Sheet {
-                name: name.to_string(),
-                rows,
-            });
+        if rows.is_empty() {
+            continue;
         }
+        flattened |= with_formulas.any || has_merged_cells(&mut book, name) || has_dates(&range);
+        unsaved |= with_formulas.unsaved;
+        sheets.push(Sheet {
+            name: name.to_string(),
+            rows,
+        });
     }
     if sheets.is_empty() {
         return Err("The spreadsheet is empty".into());
     }
-    Ok(Workbook { sheets, notes })
+    if unsaved {
+        notes.push(
+            "Some formulas had no saved result, so the formulas themselves were written. Open \
+             and save the workbook in a spreadsheet program first to get their values."
+                .into(),
+        );
+    }
+    Ok(Workbook {
+        sheets,
+        notes,
+        flattened,
+    })
 }
 
-fn sheet_rows(range: &calamine::Range<calamine::Data>) -> Rows {
-    use calamine::Data;
+fn has_merged_cells(book: &mut calamine::Sheets<Cursor<&[u8]>>, name: &str) -> bool {
+    use calamine::Sheets;
+    match book {
+        Sheets::Xlsx(xlsx) => xlsx
+            .merge_cells_by_sheet_name(name)
+            .is_ok_and(|merged| !merged.is_empty()),
+        Sheets::Xls(xls) => xls
+            .merge_cells_by_sheet_name(name)
+            .is_ok_and(|merged| !merged.is_empty()),
+        _ => false,
+    }
+}
+
+fn has_dates(range: &calamine::Range<calamine::Data>) -> bool {
     range
-        .rows()
-        .map(|row| {
-            row.iter()
-                .map(|c| match c {
-                    Data::Empty => Cell::Empty,
-                    Data::String(s) => Cell::Text(s.clone()),
-                    Data::Int(n) => Cell::Int(*n),
-                    Data::Float(f) if f.fract() == 0.0 && f.abs() < 9e15 => Cell::Int(*f as i64),
-                    Data::Float(f) => Cell::Float(*f),
-                    Data::Bool(b) => Cell::Bool(*b),
-                    Data::DateTime(d) => Cell::Text(excel_date_text(d)),
-                    Data::DateTimeIso(s) | Data::DurationIso(s) => Cell::Text(s.clone()),
-                    Data::Error(e) => Cell::Text(format!("#{e:?}")),
-                })
-                .collect()
-        })
-        .collect()
+        .used_cells()
+        .any(|(_, _, c)| matches!(c, calamine::Data::DateTime(_)))
+}
+
+/// Which formulas a sheet had.
+struct Formulas {
+    any: bool,
+    /// Some had no saved result, so their text stands in for it.
+    unsaved: bool,
+}
+
+fn cell_of(data: &calamine::Data) -> Cell {
+    use calamine::Data;
+    match data {
+        Data::Empty => Cell::Empty,
+        Data::String(s) => Cell::Text(s.clone()),
+        Data::Int(n) => Cell::Int(*n),
+        Data::Float(f) if f.fract() == 0.0 && f.abs() < 1e15 => Cell::Int(*f as i64),
+        Data::Float(f) => Cell::Float(*f),
+        Data::Bool(b) => Cell::Bool(*b),
+        Data::DateTime(d) => Cell::Text(excel_date_text(d)),
+        Data::DateTimeIso(s) | Data::DurationIso(s) => Cell::Text(s.clone()),
+        Data::Error(e) => Cell::Text(e.to_string()),
+    }
+}
+
+/// The cells of a sheet, laid out from its first cell, whether that holds a
+/// value or only a formula.
+fn sheet_rows(
+    values: &calamine::Range<calamine::Data>,
+    formulas: &calamine::Range<String>,
+) -> (Rows, Formulas) {
+    let corners = [values.start(), formulas.start()];
+    let ends = [values.end(), formulas.end()];
+    let start = corners.iter().flatten().fold(None, |least, (r, c)| {
+        least
+            .map_or((*r, *c), |(lr, lc): (u32, u32)| (lr.min(*r), lc.min(*c)))
+            .into()
+    });
+    let end = ends.iter().flatten().fold(None, |most, (r, c)| {
+        most.map_or((*r, *c), |(mr, mc): (u32, u32)| (mr.max(*r), mc.max(*c)))
+            .into()
+    });
+    let mut found = Formulas {
+        any: false,
+        unsaved: false,
+    };
+    let (Some((first_row, first_col)), Some((last_row, last_col))) = (start, end) else {
+        return (Rows::new(), found);
+    };
+    let (height, width) = (last_row - first_row + 1, last_col - first_col + 1);
+    let mut rows = vec![vec![Cell::Empty; width as usize]; height as usize];
+    let place = |rows: &mut Rows, origin: (u32, u32), r: usize, c: usize, cell: Cell| {
+        rows[origin.0 as usize - first_row as usize + r]
+            [origin.1 as usize - first_col as usize + c] = cell;
+    };
+    if let Some(origin) = values.start() {
+        for (r, c, data) in values.cells() {
+            place(&mut rows, origin, r, c, cell_of(data));
+        }
+    }
+    if let Some(origin) = formulas.start() {
+        for (r, c, formula) in formulas.cells().filter(|(_, _, f)| !f.is_empty()) {
+            found.any = true;
+            let slot = (
+                origin.0 as usize - first_row as usize + r,
+                origin.1 as usize - first_col as usize + c,
+            );
+            if rows[slot.0][slot.1] == Cell::Empty {
+                found.unsaved = true;
+                let text = format!("={}", formula.trim_start_matches('='));
+                place(&mut rows, origin, r, c, Cell::Text(text));
+            }
+        }
+    }
+    (rows, found)
 }
 
 fn milliseconds_suffix(milli: i64) -> String {

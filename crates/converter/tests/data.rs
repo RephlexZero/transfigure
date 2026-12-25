@@ -813,3 +813,70 @@ fn document_readers_still_accept_a_truncated_xml_part() {
     let out = convert(&docx, "docx", "txt").unwrap();
     assert!(text(&out.files[0]).contains("still readable"));
 }
+
+// ── Errors, formulas and what a spreadsheet loses ───────
+
+#[test]
+fn excel_errors_are_written_the_way_excel_shows_them() {
+    let out = convert_fixture("errors.xlsx", "csv");
+    assert_eq!(
+        text(&out.files[0]),
+        "what,result\ndiv,#DIV/0!\nna,#N/A\nname,#NAME?\nnull,#NULL!\nnum,#NUM!\nref,#REF!\nvalue,#VALUE!\n"
+    );
+    let as_json = json(&convert_fixture("errors.xlsx", "json"));
+    assert_eq!(as_json[0]["result"], "#DIV/0!");
+    assert_eq!(as_json[1]["result"], "#N/A");
+}
+
+#[test]
+fn a_formula_with_no_saved_result_gives_its_text_and_a_note() {
+    let out = convert_fixture("formulas.xlsx", "csv");
+    assert_eq!(
+        text(&out.files[0]),
+        "qty,price,total\n2,3,=A2*B2\n4,5,=A3*B3\n"
+    );
+    assert_eq!(
+        out.notes,
+        [
+            "Some formulas had no saved result, so the formulas themselves were written. Open and save the workbook in a spreadsheet program first to get their values."
+        ]
+    );
+    assert!(json(&convert_fixture("formulas.xlsx", "json"))[0]["total"] == "=A2*B2");
+}
+
+#[test]
+fn a_formula_with_a_saved_result_gives_the_result() {
+    let out = convert_fixture("formulas-saved.xlsx", "csv");
+    assert_eq!(text(&out.files[0]), "qty,price,total\n2,3,6\n4,5,20\n");
+    assert!(out.notes.is_empty(), "{:?}", out.notes);
+}
+
+const FLATTENED: &str = "Values were kept, but formulas, number formats and merged cells were not.";
+
+#[test]
+fn a_spreadsheet_that_loses_formulas_or_formatting_in_xlsx_says_so_once() {
+    for name in ["formulas-saved.xlsx", "merged.xlsx", "dates.xlsx"] {
+        let out = convert_fixture(name, "xlsx");
+        assert_eq!(
+            out.notes.iter().filter(|n| *n == FLATTENED).count(),
+            1,
+            "{name}: {:?}",
+            out.notes
+        );
+    }
+}
+
+#[test]
+fn no_flattening_note_when_nothing_was_flattened() {
+    for (name, to) in [
+        ("order.xlsx", "xlsx"),
+        ("formulas-saved.xlsx", "csv"),
+        ("merged.xlsx", "csv"),
+        ("dates.xlsx", "json"),
+    ] {
+        let out = convert_fixture(name, to);
+        assert!(!out.notes.iter().any(|n| n == FLATTENED), "{name} to {to}");
+    }
+    let from_csv = convert(b"a,b\n1,2\n", "csv", "xlsx").unwrap();
+    assert!(from_csv.notes.is_empty());
+}

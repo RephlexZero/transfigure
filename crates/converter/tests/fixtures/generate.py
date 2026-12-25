@@ -547,6 +547,13 @@ def data_edge():
 
     wb = Workbook()
     ws = wb.active
+    ws.append(["title", None, "note"])
+    ws.append(["merged across two", None, "x"])
+    ws.merge_cells("A2:B2")
+    wb.save(edge("merged.xlsx"))
+
+    wb = Workbook()
+    ws = wb.active
     ws.append(["qty", "price", "total"])
     ws.append([2, 3, "=A2*B2"])
     ws.append([4, 5, "=A3*B3"])
