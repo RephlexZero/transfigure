@@ -87,9 +87,10 @@ jobs:
 
       - name: ty
         run: |
-          script=crates/converter/tests/fixtures/generate.py
-          uv sync --script "$script"
-          uvx ty@0.0.84 check --python "$(uv python find --script "$script")" "$script"
+          for script in crates/converter/tests/fixtures/generate.py packs/arabic.py; do
+            uv sync --script "$script"
+            uvx ty@0.0.84 check --python "$(uv python find --script "$script")" "$script"
+          done
 
   audit:
     name: Security Audit
