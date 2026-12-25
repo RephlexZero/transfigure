@@ -98,6 +98,7 @@ pub fn Viewer() -> impl IntoView {
                 Phase::Done {
                     out_size,
                     elapsed_ms,
+                    ..
                 } if result => (out_size, elapsed_ms),
                 _ => (0, 0),
             };
@@ -253,6 +254,8 @@ fn Outcome() -> impl IntoView {
             Phase::Done {
                 out_size,
                 elapsed_ms,
+                parts,
+                notes,
             } => {
                 let target = target.unwrap_or_default();
                 let most = size.max(out_size).max(1) as f64;
@@ -271,11 +274,19 @@ fn Outcome() -> impl IntoView {
                             <span class="bar"><i class="now" style=width(out_size)></i></span>
                             <span>{format_size(out_size)}</span>
                         </div>
-                        <p>{format!("{change}, converted in {}", format_elapsed(elapsed_ms))}</p>
+                        <p>
+                            {(parts > 1).then(|| format!("{parts} files, "))}
+                            {format!("{change}, converted in {}", format_elapsed(elapsed_ms))}
+                        </p>
+                        {(!notes.is_empty()).then(|| view! {
+                            <ul class="notes" aria-label="About this result">
+                                {notes.into_iter().map(|n| view! { <li>{n}</li> }).collect::<Vec<_>>()}
+                            </ul>
+                        })}
                         <div class="viewer-actions">
                             <button type="button" class="btn btn-accent" on:click=move |_| batch.save(id)>
                                 <Icon icon=Ic::Download/>
-                                "Save"
+                                {if parts > 1 { "Save all as .zip" } else { "Save" }}
                             </button>
                             {can_copy.then(|| view! { <CopyText id=id/> })}
                         </div>

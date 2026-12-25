@@ -5,10 +5,16 @@ mod audio;
 mod dds;
 mod doc;
 mod image_conv;
+mod output;
 mod pdf;
+mod sniff;
 mod structured;
 mod table;
+mod text_in;
 mod xml;
+
+pub use output::{Output, Part};
+pub use sniff::detect;
 
 /// Every input extension the converter accepts (the file picker's `accept`).
 pub const ALL_INPUT_FORMATS: &[&str] = &[
@@ -31,6 +37,9 @@ pub struct ConvertConfig {
     /// Scale images down so their longest side is at most this many pixels.
     #[serde(default)]
     pub max_edge: Option<u32>,
+    /// The input is not a file but RGBA pixels of this size.
+    #[serde(default)]
+    pub pixels: Option<(u32, u32)>,
 }
 
 /// Map extension aliases onto one name per format.
@@ -80,7 +89,15 @@ const DOC_OUT: &[&str] = &["pdf", "docx", "html", "md", "txt"];
 const TABLE_OUT: &[&str] = &["xlsx", "csv", "json", "tsv"];
 const DATA_OUT: &[&str] = &["json", "yaml", "toml", "xml"];
 
+/// The first converted file on its own, for callers that need no more.
 pub fn convert(input: &[u8], config_json: &str) -> Result<Vec<u8>, String> {
+    let first = convert_file(input, config_json)?.files.into_iter().next();
+    first
+        .map(|f| f.data)
+        .ok_or_else(|| "Nothing to convert".to_string())
+}
+
+pub fn convert_file(input: &[u8], config_json: &str) -> Result<Output, String> {
     let config: ConvertConfig =
         serde_json::from_str(config_json).map_err(|e| format!("Invalid config: {e}"))?;
 
@@ -89,40 +106,36 @@ pub fn convert(input: &[u8], config_json: &str) -> Result<Vec<u8>, String> {
     let from = canonical(&from_lower);
     let to = canonical(&to_lower);
 
-    let unsupported = || {
-        Err(format!(
-            "Unsupported conversion: {} \u{2192} {}",
-            config.from, config.to
-        ))
-    };
-
     // Encoding works on any bytes.
     if to == "base64" && from != "base64" {
-        return Ok(base64_encode(input));
+        return Ok(base64_encode(input).into());
     }
     if from == "base64" {
-        return base64_decode(input);
+        return base64_decode(&text_in::decode(input, None)?.0).map(Output::from);
     }
 
     match (kind(from), kind(to)) {
         (Some(Kind::Image), _) if IMAGE_OUT.contains(&to) => {
-            image_conv::convert_image(input, from, to, config.quality, config.max_edge)
+            image_conv::convert_image(input, from, to, &config)
         }
         (Some(Kind::Audio), Some(Kind::Audio)) if AUDIO_OUT.contains(&to) => {
-            audio::convert(input, from, to, config.quality)
+            audio::convert(input, from, to, config.quality).map(Output::from)
         }
         (Some(Kind::Document), Some(Kind::Document)) if DOC_OUT.contains(&to) => {
             doc::convert(input, from, to)
         }
-        (Some(Kind::Table), _) if TABLE_OUT.contains(&to) => {
-            table::write(&table::read(input, from)?, to)
-        }
         // JSON is both: records go to table formats, anything to data formats.
+        (Some(Kind::Table), _) if TABLE_OUT.contains(&to) => {
+            table::write(&table::read(input, from)?, to).map(Output::from)
+        }
         (Some(Kind::Data), _) if from == "json" && TABLE_OUT.contains(&to) => {
-            table::write(&table::read(input, "json")?, to)
+            table::write(&table::read(input, "json")?, to).map(Output::from)
         }
         (Some(Kind::Data), Some(Kind::Data)) => structured::convert(input, from, to),
-        _ => unsupported(),
+        _ => Err(format!(
+            "Unsupported conversion: {} \u{2192} {}",
+            config.from, config.to
+        )),
     }
 }
 
@@ -135,9 +148,8 @@ fn base64_encode(input: &[u8]) -> Vec<u8> {
     out
 }
 
-fn base64_decode(input: &[u8]) -> Result<Vec<u8>, String> {
+fn base64_decode(text: &str) -> Result<Vec<u8>, String> {
     use base64::Engine;
-    let text = std::str::from_utf8(input).map_err(|e| format!("Invalid UTF-8: {e}"))?;
     // Accept wrapped lines, whitespace and the URL-safe alphabet.
     let cleaned: String = text
         .chars()

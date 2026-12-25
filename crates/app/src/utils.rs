@@ -187,17 +187,20 @@ pub fn make_output_name(original_name: &str, target_ext: &str) -> String {
     }
 }
 
-pub fn download_blob(data: &[u8], original_name: &str, target_ext: &str) {
-    let output_name = make_output_name(original_name, target_ext);
-    let ext = output_name
-        .rsplit('.')
-        .next()
-        .unwrap_or(target_ext)
-        .to_lowercase();
-    download_blob_raw(data, &output_name, mime_type_for(&ext));
+/// The name of one of several files from the same source:
+/// `budget.csv` with label `Costs` is `budget - Costs.csv`.
+pub fn part_name(output_name: &str, label: &str) -> String {
+    if label.is_empty() {
+        return output_name.to_string();
+    }
+    let label = label.replace(['/', '\\', ':', '*', '?', '"', '<', '>', '|'], "-");
+    match output_name.rsplit_once('.') {
+        Some((stem, ext)) => format!("{stem} - {label}.{ext}"),
+        None => format!("{output_name} - {label}"),
+    }
 }
 
-pub fn download_blob_raw(data: &[u8], filename: &str, mime: &str) {
+pub fn download_blob(data: &[u8], filename: &str, mime: &str) {
     let array = js_sys::Uint8Array::from(data);
     let parts = js_sys::Array::new();
     parts.push(&array.buffer());
@@ -454,6 +457,12 @@ mod tests {
         assert_eq!(make_output_name("photo.png", "base64"), "photo.png.base64");
         assert_eq!(make_output_name("photo.png.base64", "bin"), "photo.png");
         assert_eq!(make_output_name("blob.b64", "bin"), "blob.bin");
+    }
+
+    #[test]
+    fn parts_are_named_after_their_source() {
+        assert_eq!(part_name("budget.csv", ""), "budget.csv");
+        assert_eq!(part_name("budget.csv", "Q1/Q2"), "budget - Q1-Q2.csv");
     }
 
     #[test]

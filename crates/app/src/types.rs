@@ -3,11 +3,23 @@ use std::sync::Arc;
 // Byte buffers are reference-counted so cloning the file list (which the
 // reactive system does on every update) never copies file contents.
 
+/// One converted file. `label` tells several from one source apart, such as
+/// the sheets of a workbook.
+#[derive(Clone, PartialEq)]
+pub struct SavedFile {
+    pub label: String,
+    pub data: Arc<[u8]>,
+}
+
 #[derive(Clone, PartialEq)]
 pub enum FileStatus {
     Pending,
     Converting,
-    Done { data: Arc<[u8]>, elapsed_ms: u32 },
+    Done {
+        files: Arc<[SavedFile]>,
+        notes: Vec<String>,
+        elapsed_ms: u32,
+    },
     Error(String),
 }
 
@@ -36,7 +48,14 @@ pub struct BatchFile {
 pub enum Phase {
     Pending,
     Converting,
-    Done { out_size: usize, elapsed_ms: u32 },
+    Done {
+        out_size: usize,
+        elapsed_ms: u32,
+        /// How many files it became.
+        parts: usize,
+        /// What was lost, guessed or left out.
+        notes: Vec<String>,
+    },
     Failed(String),
 }
 
@@ -45,9 +64,15 @@ impl From<&FileStatus> for Phase {
         match status {
             FileStatus::Pending => Phase::Pending,
             FileStatus::Converting => Phase::Converting,
-            FileStatus::Done { data, elapsed_ms } => Phase::Done {
-                out_size: data.len(),
+            FileStatus::Done {
+                files,
+                notes,
+                elapsed_ms,
+            } => Phase::Done {
+                out_size: files.iter().map(|f| f.data.len()).sum(),
                 elapsed_ms: *elapsed_ms,
+                parts: files.len(),
+                notes: notes.clone(),
             },
             FileStatus::Error(e) => Phase::Failed(e.clone()),
         }

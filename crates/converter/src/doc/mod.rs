@@ -13,6 +13,8 @@ mod pdf_in;
 mod rtf;
 mod text;
 
+use crate::{Output, text_in};
+
 /// Inline formatting for a run of text.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Style {
@@ -168,13 +170,10 @@ pub fn normalize_inlines(inlines: Inlines) -> Inlines {
 
 // ── Readers ─────────────────────────────────────────────
 
-fn utf8(input: &[u8]) -> Result<&str, String> {
-    let text = std::str::from_utf8(input).map_err(|e| format!("Invalid UTF-8: {e}"))?;
-    Ok(text.strip_prefix('\u{feff}').unwrap_or(text))
-}
-
-pub fn read(input: &[u8], from: &str) -> Result<Doc, String> {
-    let mut doc = read_format(input, from)?;
+/// Read a document, adding to `notes` whatever the reader had to guess or
+/// leave behind.
+pub fn read(input: &[u8], from: &str, notes: &mut Vec<String>) -> Result<Doc, String> {
+    let mut doc = read_format(input, from, notes)?;
     // Headings are bold by definition; explicit bold on them (common in word
     // processor output) would only add noise like `# **Title**`.
     for b in &mut doc.blocks {
@@ -191,11 +190,18 @@ pub fn read(input: &[u8], from: &str) -> Result<Doc, String> {
     Ok(doc)
 }
 
-fn read_format(input: &[u8], from: &str) -> Result<Doc, String> {
+fn text_of(input: &[u8], from: &str, notes: &mut Vec<String>) -> Result<String, String> {
+    let label = (from == "html").then(|| text_in::declared(input)).flatten();
+    let (text, note) = text_in::decode(input, label.as_deref())?;
+    notes.extend(note);
+    Ok(text)
+}
+
+fn read_format(input: &[u8], from: &str, notes: &mut Vec<String>) -> Result<Doc, String> {
     match from {
-        "md" | "markdown" => Ok(markdown::read(utf8(input)?)),
-        "html" | "htm" => Ok(html::read(&String::from_utf8_lossy(input))),
-        "txt" | "text" => Ok(text::read(utf8(input)?)),
+        "md" => Ok(markdown::read(&text_of(input, from, notes)?)),
+        "html" => Ok(html::read(&text_of(input, from, notes)?)),
+        "txt" => Ok(text::read(&text_of(input, from, notes)?)),
         "docx" => docx::read(input),
         "odt" => odt::read(input),
         "rtf" => rtf::read(input),
@@ -208,9 +214,9 @@ fn read_format(input: &[u8], from: &str) -> Result<Doc, String> {
 
 pub fn write(doc: &Doc, to: &str) -> Result<Vec<u8>, String> {
     match to {
-        "md" | "markdown" => Ok(markdown::write(doc).into_bytes()),
-        "html" | "htm" => Ok(html::write(doc).into_bytes()),
-        "txt" | "text" => Ok(text::write(doc).into_bytes()),
+        "md" => Ok(markdown::write(doc).into_bytes()),
+        "html" => Ok(html::write(doc).into_bytes()),
+        "txt" => Ok(text::write(doc).into_bytes()),
         "docx" => docx::write(doc),
         "pdf" => Ok(crate::pdf::render_doc(doc)),
         _ => Err(format!("Unsupported document output: {to}")),
@@ -219,16 +225,16 @@ pub fn write(doc: &Doc, to: &str) -> Result<Vec<u8>, String> {
 
 /// Convert between document formats. A few pairs take a more direct route
 /// than the shared model because a dedicated library does better.
-pub fn convert(input: &[u8], from: &str, to: &str) -> Result<Vec<u8>, String> {
-    match (from, to) {
+pub fn convert(input: &[u8], from: &str, to: &str) -> Result<Output, String> {
+    let mut notes = Vec::new();
+    let data = match (from, to) {
         // comrak renders every Markdown feature (footnotes, images, raw HTML).
-        ("md" | "markdown", "html") => Ok(markdown::to_html(utf8(input)?).into_bytes()),
+        ("md", "html") => markdown::to_html(&text_of(input, from, &mut notes)?).into_bytes(),
         // htmd handles arbitrary real-world HTML better than a round trip.
-        ("html" | "htm", "md" | "markdown") => {
-            Ok(html::to_markdown(&String::from_utf8_lossy(input)).into_bytes())
-        }
-        _ => write(&read(input, from)?, to),
-    }
+        ("html", "md") => html::to_markdown(&text_of(input, from, &mut notes)?).into_bytes(),
+        _ => write(&read(input, from, &mut notes)?, to)?,
+    };
+    Ok(Output::from(data).notes(notes))
 }
 
 #[cfg(test)]

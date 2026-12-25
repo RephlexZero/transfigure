@@ -333,6 +333,9 @@ input[type="range"] { accent-color: var(--out); min-width: 0; height: 44px; curs
 .bar .was { background: var(--in); }
 .bar .now { background: var(--out); }
 .sizes p { color: var(--soft); font: 13px/1.6 var(--mono); }
+.notes { margin-top: 4px; padding-left: 12px; border-left: 3px solid var(--out); font-size: 15px; line-height: 1.45; }
+.notes li + li { margin-top: 6px; }
+.notice > * { margin-bottom: 20px; }
 .viewer-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
 .targets { display: grid; gap: 10px; padding-top: 16px; border-top: 1px solid var(--rule); }
 .targets h2 { font-size: 1.2rem; }

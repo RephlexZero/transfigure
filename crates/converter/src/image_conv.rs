@@ -1,26 +1,32 @@
 use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader, RgbImage, RgbaImage};
 use std::io::Cursor;
 
-use crate::pdf;
+use crate::{ConvertConfig, Output, pdf};
 
 pub fn convert_image(
     input: &[u8],
     from: &str,
     to: &str,
-    quality: Option<u8>,
-    max_edge: Option<u32>,
-) -> Result<Vec<u8>, String> {
-    let mut decoded = decode(input, from)?;
-    if let Some(edge) = max_edge.filter(|e| *e > 0)
+    config: &ConvertConfig,
+) -> Result<Output, String> {
+    let mut decoded = match config.pixels {
+        Some((w, h)) => Decoded::from_image(
+            RgbaImage::from_raw(w, h, input.to_vec())
+                .map(DynamicImage::ImageRgba8)
+                .ok_or_else(|| "The drawn picture has the wrong size".to_string())?,
+        ),
+        None => decode(input, from)?,
+    };
+    if let Some(edge) = config.max_edge.filter(|e| *e > 0)
         && decoded.image.width().max(decoded.image.height()) > edge
     {
         decoded.image = shrink(&decoded.image, edge);
         decoded.resized = true;
     }
     if to == "pdf" {
-        return to_pdf(input, from, &decoded);
+        return to_pdf(input, from, &decoded).map(Output::from);
     }
-    encode(&decoded.image, to, quality)
+    encode(&decoded.image, to, config.quality).map(Output::from)
 }
 
 struct Decoded {
@@ -30,6 +36,16 @@ struct Decoded {
     reoriented: bool,
     /// True when the pixels were scaled down, with the same consequence.
     resized: bool,
+}
+
+impl Decoded {
+    fn from_image(image: DynamicImage) -> Self {
+        Self {
+            image: drop_opaque_alpha(image),
+            reoriented: false,
+            resized: false,
+        }
+    }
 }
 
 /// Scale down so the longest side is `edge` pixels, keeping proportions.
@@ -97,11 +113,7 @@ fn decode(input: &[u8], from: &str) -> Result<Decoded, String> {
             });
         }
     };
-    Ok(Decoded {
-        image: drop_opaque_alpha(image),
-        reoriented: false,
-        resized: false,
-    })
+    Ok(Decoded::from_image(image))
 }
 
 /// An alpha channel that is fully opaque carries no information; dropping it

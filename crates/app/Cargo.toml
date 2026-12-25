@@ -11,6 +11,7 @@ wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
 js-sys = "0.3"
 serde_json = "1"
+serde = { version = "1", features = ["derive"] }
 console_error_panic_hook = "0.1"
 getrandom = { version = "0.3", features = ["wasm_js"] }
 # lopdf pulls in getrandom 0.4, which selects its browser backend by feature.
@@ -21,6 +22,7 @@ version = "0.3"
 features = [
     "Window",
     "DragEvent",
+    "BeforeUnloadEvent",
     "DataTransfer",
     "File",
     "FileList",

@@ -10,11 +10,22 @@ fn main() {
     };
     let data = std::fs::read(input).expect("read input");
     let config = serde_json::json!({ "from": from, "to": to }).to_string();
-    match converter::convert(&data, &config) {
-        Ok(out) => std::fs::write(output, out).expect("write output"),
+    let out = match converter::convert_file(&data, &config) {
+        Ok(out) => out,
         Err(e) => {
             eprintln!("error: {e}");
             std::process::exit(1);
         }
+    };
+    for note in &out.notes {
+        eprintln!("note: {note}");
+    }
+    for part in out.files {
+        let path = match (part.label.as_str(), output.rsplit_once('.')) {
+            ("", _) => output.clone(),
+            (label, Some((stem, ext))) => format!("{stem} - {label}.{ext}"),
+            (label, None) => format!("{output} - {label}"),
+        };
+        std::fs::write(path, part.data).expect("write output");
     }
 }

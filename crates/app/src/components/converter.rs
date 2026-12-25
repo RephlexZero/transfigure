@@ -6,6 +6,7 @@ use wasm_bindgen_futures::JsFuture;
 use web_sys::js_sys;
 
 use super::hero::{Header, Hero};
+use super::icons::{Ic, Icon};
 use super::queue::Queue;
 use super::viewer::Viewer;
 use crate::engine;
@@ -52,18 +53,23 @@ fn accept_all() -> String {
 /// given, so a dropped batch lands in one update.
 async fn read_files(files: Vec<web_sys::File>, batch: Batch) {
     let mut loaded = Vec::new();
-    let mut unreadable = 0;
+    let mut unreadable = Vec::new();
     for file in files {
         match JsFuture::from(file.array_buffer()).await {
             Ok(buf) => loaded.push((file.name(), js_sys::Uint8Array::new(&buf).to_vec())),
-            Err(_) => unreadable += 1,
+            Err(_) => unreadable.push(file.name()),
         }
     }
-    batch.notice.set((unreadable > 0).then(|| {
-        format!(
-            "{unreadable} of the files couldn’t be opened. Check they still exist and try again."
-        )
-    }));
+    batch.notice.set(match unreadable.as_slice() {
+        [] => None,
+        [one] => Some(format!(
+            "{one} couldn’t be opened. It may be too large for this browser, or it may have moved."
+        )),
+        many => Some(format!(
+            "{} files couldn’t be opened. They may be too large for this browser, or may have moved.",
+            many.len()
+        )),
+    });
     batch.add(loaded);
 }
 
@@ -142,6 +148,13 @@ pub fn ConverterSection(children: Children) -> impl IntoView {
         }
     });
 
+    let _ = window_event_listener(ev::beforeunload, move |ev| {
+        if batch.has_unsaved() {
+            ev.prevent_default();
+            ev.set_return_value("unsaved");
+        }
+    });
+
     let empty = Memo::new(move |_| batch.is_empty());
 
     view! {
@@ -166,6 +179,14 @@ pub fn ConverterSection(children: Children) -> impl IntoView {
         <div class="field">
             <Header/>
             <main id="converter" class="wrap">
+                <div class="notice" role="alert">
+                    {move || batch.notice.get().map(|n| view! {
+                        <p class="problem">
+                            <Icon icon=Ic::Alert/>
+                            <span>{n}</span>
+                        </p>
+                    })}
+                </div>
                 <Show when=move || empty.get() fallback=|| view! { <Workbench/> }>
                     <Hero/>
                 </Show>

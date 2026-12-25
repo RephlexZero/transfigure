@@ -1,5 +1,5 @@
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -7,9 +7,10 @@ use leptos::prelude::*;
 use web_sys::js_sys;
 
 use crate::engine::{self, Failure};
-use crate::types::{BatchFile, FileStatus, FileView, Phase};
+use crate::types::{BatchFile, FileStatus, FileView, Phase, SavedFile};
 use crate::utils::{
-    Category, category_of, download_blob, download_blob_raw, load_pref, make_output_name, save_pref,
+    Category, category_of, download_blob, load_pref, make_output_name, mime_type_for, part_name,
+    save_pref,
 };
 
 /// Archive formats for saving a batch: (value, label).
@@ -81,6 +82,8 @@ pub struct Batch {
     run: StoredValue<u32>,
     /// An archive is being built.
     pub packing: RwSignal<bool>,
+    /// Finished files that have been saved, so leaving can warn about others.
+    saved: StoredValue<BTreeSet<usize>>,
     pub notice: RwSignal<Option<String>>,
     pub archive: RwSignal<&'static str>,
     pub views: Memo<Vec<FileView>>,
@@ -182,6 +185,7 @@ impl Batch {
             ),
             run: StoredValue::new(0),
             packing: RwSignal::new(false),
+            saved: StoredValue::new(BTreeSet::new()),
             notice: RwSignal::new(None),
             archive: RwSignal::new(
                 load_pref("archive")
@@ -226,6 +230,8 @@ impl Batch {
         chosen
             .filter(|c| formats.contains(&c.as_str()))
             .or_else(|| formats.first().map(|s| s.to_string()))
+            // Wrapping a file nobody can read is a choice, not a default.
+            .filter(|f| f != "base64" || category_of(ext) != Category::Other)
     }
 
     /// Remember an output choice for files of this type.
@@ -283,7 +289,7 @@ impl Batch {
         let mut first_new = None;
         self.files.update(|list| {
             for (name, bytes) in new_files {
-                let extension = converter::detect_format(&name).unwrap_or_default();
+                let extension = converter::detect(&name, &bytes).unwrap_or_default();
                 let formats = converter::get_output_formats(&extension);
                 let id = self.next_id.get_value();
                 self.next_id.set_value(id + 1);
@@ -401,22 +407,30 @@ impl Batch {
         };
         self.set_status(id, FileStatus::Converting);
 
-        let config = serde_json::json!({
-            "from": from,
-            "to": to,
-            "quality": settings.quality,
-            "max_edge": (settings.max_edge > 0).then_some(settings.max_edge),
-        })
-        .to_string();
+        let order = engine::Order {
+            from,
+            to,
+            quality: settings.quality,
+            max_edge: (settings.max_edge > 0).then_some(settings.max_edge),
+            pixels: None,
+        };
         let started = js_sys::Date::now();
-        let result = engine::convert(&bytes, &config).await;
+        let result = engine::convert(&bytes, order).await;
         if self.run.get_value() != run {
             return;
         }
         let elapsed_ms = (js_sys::Date::now() - started).max(0.0) as u32;
         let status = match result {
-            Ok(data) => FileStatus::Done {
-                data: Arc::from(data),
+            Ok(output) => FileStatus::Done {
+                files: output
+                    .files
+                    .into_iter()
+                    .map(|part| SavedFile {
+                        label: part.label,
+                        data: Arc::from(part.data),
+                    })
+                    .collect(),
+                notes: output.notes,
                 elapsed_ms,
             },
             Err(Failure::Cancelled) => FileStatus::Pending,
@@ -439,7 +453,21 @@ impl Batch {
         self.converting.set(false);
     }
 
+    /// Whether leaving the page now would lose work.
+    pub fn has_unsaved(&self) -> bool {
+        self.converting.get_untracked()
+            || self.files.with_untracked(|list| {
+                list.iter().any(|f| {
+                    matches!(f.status, FileStatus::Done { .. })
+                        && !self.saved.with_value(|s| s.contains(&f.id))
+                })
+            })
+    }
+
     fn set_status(&self, id: usize, status: FileStatus) {
+        self.saved.update_value(|s| {
+            s.remove(&id);
+        });
         self.files.update(|list| {
             if let Some(f) = list.iter_mut().find(|f| f.id == id) {
                 f.status = status;
@@ -447,14 +475,50 @@ impl Batch {
         });
     }
 
-    pub fn save(&self, id: usize) {
+    /// Finished files with the names they are saved under: those of one
+    /// source, or of the whole batch.
+    fn finished(&self, only: Option<usize>) -> Vec<(String, Arc<[u8]>)> {
         self.files.with_untracked(|list| {
-            if let Some(f) = list.iter().find(|f| f.id == id)
-                && let FileStatus::Done { ref data, .. } = f.status
-            {
-                download_blob(data, &f.name, f.target.as_deref().unwrap_or("bin"));
-            }
+            list.iter()
+                .filter(|f| only.is_none_or(|id| f.id == id))
+                .filter_map(|f| match &f.status {
+                    FileStatus::Done { files, .. } => {
+                        let name = make_output_name(&f.name, f.target.as_deref().unwrap_or("bin"));
+                        Some(
+                            files
+                                .iter()
+                                .map(|part| (part_name(&name, &part.label), part.data.clone()))
+                                .collect::<Vec<_>>(),
+                        )
+                    }
+                    _ => None,
+                })
+                .flatten()
+                .collect()
+        })
+    }
+
+    /// Save one source's result: the file itself, or a ZIP when it became
+    /// several.
+    pub fn save(&self, id: usize) {
+        self.saved.update_value(|s| {
+            s.insert(id);
         });
+        let files = self.finished(Some(id));
+        match files.as_slice() {
+            [] => {}
+            [(name, data)] => {
+                let ext = name.rsplit('.').next().unwrap_or_default().to_lowercase();
+                download_blob(data, name, mime_type_for(&ext));
+            }
+            _ => {
+                let name = self
+                    .files
+                    .with_untracked(|list| list.iter().find(|f| f.id == id).map(|f| f.name.clone()))
+                    .unwrap_or_default();
+                self.pack(files, "zip", make_output_name(&name, "zip"));
+            }
+        }
     }
 
     /// The only finished file, when exactly one is done.
@@ -467,25 +531,27 @@ impl Batch {
     }
 
     pub fn save_all(&self) {
-        let entries: Vec<converter::archive::ArchiveEntry> = self.files.with_untracked(|list| {
-            list.iter()
-                .filter_map(|f| match &f.status {
-                    FileStatus::Done { data, .. } => Some(converter::archive::ArchiveEntry {
-                        name: make_output_name(&f.name, f.target.as_deref().unwrap_or("bin")),
-                        data: data.to_vec(),
-                    }),
-                    _ => None,
-                })
-                .collect()
-        });
-        if entries.is_empty() || self.packing.get_untracked() {
+        let format = self.archive.get_untracked();
+        let ids = self.ids();
+        self.saved.update_value(|s| s.extend(ids));
+        self.pack(self.finished(None), format, format!("transfigure.{format}"));
+    }
+
+    fn pack(&self, files: Vec<(String, Arc<[u8]>)>, format: &'static str, name: String) {
+        if files.is_empty() || self.packing.get_untracked() {
             return;
         }
+        let entries = files
+            .into_iter()
+            .map(|(name, data)| converter::archive::ArchiveEntry {
+                name,
+                data: data.to_vec(),
+            })
+            .collect();
         self.packing.set(true);
         self.notice.set(None);
 
         let batch = *self;
-        let format = self.archive.get_untracked();
         let mime = match format {
             "tar.gz" => "application/gzip",
             "tar.xz" => "application/x-xz",
@@ -494,7 +560,9 @@ impl Batch {
         };
         wasm_bindgen_futures::spawn_local(async move {
             match engine::pack(entries, format).await {
-                Ok(data) => download_blob_raw(&data, &format!("transfigure.{format}"), mime),
+                Ok(data) => {
+                    download_blob(&data, &name, mime);
+                }
                 Err(Failure::Cancelled) => {}
                 Err(Failure::Message(_)) => batch.notice.set(Some(format!(
                     "Couldn’t build the .{format} file. Save files one at a time, or try .zip."
@@ -509,7 +577,7 @@ impl Batch {
         self.files.with_untracked(|list| {
             let f = list.iter().find(|f| f.id == id)?;
             match (&f.status, result) {
-                (FileStatus::Done { data, .. }, true) => Some(data.clone()),
+                (FileStatus::Done { files, .. }, true) => files.first().map(|p| p.data.clone()),
                 (_, true) => None,
                 _ => Some(f.bytes.clone()),
             }

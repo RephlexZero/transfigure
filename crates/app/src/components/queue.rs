@@ -67,12 +67,6 @@ pub fn Queue() -> impl IntoView {
 
             <div class="queue-foot">
                 <Options/>
-                {move || batch.notice.get().map(|n| view! {
-                    <p class="problem" role="alert">
-                        <Icon icon=Ic::Alert/>
-                        <span>{n}</span>
-                    </p>
-                })}
                 <ActionArea/>
             </div>
         </section>
@@ -195,11 +189,21 @@ fn Row(id: usize) -> impl IntoView {
 
     let meta = move || match phase.get() {
         Some(Phase::Converting) => "Converting…".to_string(),
-        Some(Phase::Done { out_size, .. }) => {
+        Some(Phase::Done {
+            out_size, notes, ..
+        }) => {
             let delta = format_size_delta(size, out_size)
                 .map(|d| format!(", {d}"))
                 .unwrap_or_default();
-            format!("{} to {}{delta}", format_size(size), format_size(out_size))
+            let see = match notes.len() {
+                0 => String::new(),
+                n => format!(". {}", plural(n, "note", "notes")),
+            };
+            format!(
+                "{} to {}{delta}{see}",
+                format_size(size),
+                format_size(out_size)
+            )
         }
         Some(Phase::Failed(_)) => "Didn’t convert".to_string(),
         _ => format_size(size),

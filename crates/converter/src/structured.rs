@@ -4,19 +4,16 @@
 use serde_json::{Map, Number, Value};
 
 use crate::xml::{self, Element, Node};
+use crate::{Output, text_in};
 
-pub fn convert(input: &[u8], from: &str, to: &str) -> Result<Vec<u8>, String> {
-    let value = read(input, from)?;
-    write(&value, to)
+pub fn convert(input: &[u8], from: &str, to: &str) -> Result<Output, String> {
+    let label = (from == "xml").then(|| text_in::declared(input)).flatten();
+    let (text, note) = text_in::decode(input, label.as_deref())?;
+    let data = write(&read(&text, from)?, to)?;
+    Ok(Output::from(data.into_bytes()).notes(Vec::from_iter(note)))
 }
 
-fn utf8(input: &[u8]) -> Result<&str, String> {
-    let s = std::str::from_utf8(input).map_err(|e| format!("Invalid UTF-8: {e}"))?;
-    Ok(s.strip_prefix('\u{feff}').unwrap_or(s))
-}
-
-pub fn read(input: &[u8], from: &str) -> Result<Value, String> {
-    let text = utf8(input)?;
+fn read(text: &str, from: &str) -> Result<Value, String> {
     match from {
         "json" => serde_json::from_str(text).map_err(|e| format!("Invalid JSON: {e}")),
         "yaml" => read_yaml(text),
@@ -29,7 +26,7 @@ pub fn read(input: &[u8], from: &str) -> Result<Value, String> {
     }
 }
 
-pub fn write(value: &Value, to: &str) -> Result<Vec<u8>, String> {
+fn write(value: &Value, to: &str) -> Result<String, String> {
     let mut out = match to {
         "json" => serde_json::to_string_pretty(value).map_err(|e| e.to_string())?,
         "yaml" => serde_yaml_ng::to_string(value).map_err(|e| format!("YAML error: {e}"))?,
@@ -40,7 +37,7 @@ pub fn write(value: &Value, to: &str) -> Result<Vec<u8>, String> {
     if !out.ends_with('\n') {
         out.push('\n');
     }
-    Ok(out.into_bytes())
+    Ok(out)
 }
 
 // ── YAML ────────────────────────────────────────────────
@@ -301,7 +298,7 @@ mod tests {
     #[test]
     fn nested_yaml_roundtrips_through_json() {
         let yaml = "a:\n  b: [1, 2]\n  c: \"007\"\nd: true\n";
-        let v = read(yaml.as_bytes(), "yaml").unwrap();
+        let v = read(yaml, "yaml").unwrap();
         assert_eq!(v["a"]["b"][1], 2);
         assert_eq!(v["a"]["c"], "007");
         let back = read(&write(&v, "yaml").unwrap(), "yaml").unwrap();
@@ -311,17 +308,17 @@ mod tests {
     #[test]
     fn yaml_quotes_ambiguous_strings() {
         let v: Value = serde_json::json!({"s": "true", "n": "1.0", "c": "a: b # c"});
-        let yaml = String::from_utf8(write(&v, "yaml").unwrap()).unwrap();
-        assert_eq!(read(yaml.as_bytes(), "yaml").unwrap(), v);
+        let yaml = write(&v, "yaml").unwrap();
+        assert_eq!(read(&yaml, "yaml").unwrap(), v);
     }
 
     #[test]
     fn toml_arrays_of_tables() {
         let v: Value =
             serde_json::json!({"t": "x", "servers": [{"host": "a"}, {"host": "b"}], "n": null});
-        let toml = String::from_utf8(write(&v, "toml").unwrap()).unwrap();
+        let toml = write(&v, "toml").unwrap();
         assert!(toml.contains("[[servers]]"));
-        let back = read(toml.as_bytes(), "toml").unwrap();
+        let back = read(&toml, "toml").unwrap();
         assert_eq!(back["servers"][1]["host"], "b");
         assert!(back.get("n").is_none());
     }
@@ -330,7 +327,7 @@ mod tests {
     fn xml_json_roundtrip() {
         let x =
             r#"<config version="3"><title>Hi &amp; bye</title><tag>a</tag><tag>b</tag></config>"#;
-        let v = read(x.as_bytes(), "xml").unwrap();
+        let v = read(x, "xml").unwrap();
         assert_eq!(v["config"]["@version"], "3");
         assert_eq!(v["config"]["tag"][1], "b");
         let back = read(&write(&v, "xml").unwrap(), "xml").unwrap();
