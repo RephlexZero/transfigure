@@ -21,6 +21,15 @@ license-file = "LICENSE"
 # small fixes (see vendor/symphonia-codec-vorbis/CHANGES.txt).
 [patch.crates-io]
 symphonia-codec-vorbis = { path = "vendor/symphonia-codec-vorbis" }
+# Damaged files made these ask for gigabytes, or panic (see their CHANGES.txt).
+symphonia-core = { path = "vendor/symphonia-core" }
+symphonia-metadata = { path = "vendor/symphonia-metadata" }
+symphonia-format-isomp4 = { path = "vendor/symphonia-format-isomp4" }
+symphonia-format-caf = { path = "vendor/symphonia-format-caf" }
+symphonia-format-riff = { path = "vendor/symphonia-format-riff" }
+symphonia-codec-aac = { path = "vendor/symphonia-codec-aac" }
+symphonia-codec-adpcm = { path = "vendor/symphonia-codec-adpcm" }
+symphonia-codec-alac = { path = "vendor/symphonia-codec-alac" }
 # A shift that overflows in debug builds and mis-sets a bit in release builds
 # (see vendor/opus-decoder/CHANGES.txt).
 opus-decoder = { path = "vendor/opus-decoder" }

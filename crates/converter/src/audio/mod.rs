@@ -288,6 +288,9 @@ fn decode(
     {
         params.extra_data = Some(cookie.into());
     }
+    if !believable(&params) {
+        return Err(Fault::Damaged);
+    }
     let mut codecs = CodecRegistry::new();
     symphonia::default::register_enabled_codecs(&mut codecs);
     codecs.register_all::<opus::OpusAdapter>();
@@ -351,6 +354,9 @@ fn decode(
             }
         };
         let spec = *decoded.spec();
+        if !RATES.contains(&spec.rate) {
+            return Err(Fault::Damaged);
+        }
         let this = match &source {
             // A change of format halfway can't be represented; stop there.
             Some(s) if s.rate != spec.rate || s.channels != spec.channels.count() => {
@@ -364,7 +370,7 @@ fn decode(
                 let mut s = describe(&params, spec);
                 cut.resolve(s.rate);
                 if let Some((skip, keep)) = cut.span() {
-                    s.frames = Some(skip + keep);
+                    s.frames = Some(skip.saturating_add(keep));
                     s.expected = Some(keep);
                 }
                 source.insert(s)
@@ -409,6 +415,19 @@ fn decode(
         report.note(Note::new(Code::EndMissing));
     }
     Ok(())
+}
+
+/// Whether these can be the settings of a real recording. Those of a damaged
+/// file could ask for gigabytes before any sound is read.
+fn believable(params: &CodecParameters) -> bool {
+    let block = match (params.codec, params.extra_data.as_deref()) {
+        (codecs::CODEC_TYPE_ALAC, Some([a, b, c, d, ..])) => {
+            u32::from_be_bytes([*a, *b, *c, *d]) as u64
+        }
+        _ => 0,
+    };
+    block.max(params.max_frames_per_packet.unwrap_or(0)) <= LONGEST_BLOCK
+        && params.sample_rate.is_none_or(|rate| RATES.contains(&rate))
 }
 
 /// An ALAC cookie in the old QuickTime style, which ffmpeg writes into CAF
@@ -456,8 +475,8 @@ impl Cut {
     fn resolve(&mut self, rate: u32) {
         if let (false, Some(t)) = (self.ready, self.trim) {
             let scale = if t.scale == 0 { rate } else { t.scale } as u64;
-            self.skip = t.skip * rate as u64 / scale;
-            self.keep = t.keep.map(|k| k * rate as u64 / scale);
+            self.skip = t.skip.saturating_mul(rate as u64) / scale;
+            self.keep = t.keep.map(|k| k.saturating_mul(rate as u64) / scale);
         }
         self.ready = true;
     }
@@ -658,6 +677,10 @@ struct Wanted<'a> {
 /// What our files say made them.
 const VENDOR: &str = "Transfigure";
 
+/// Sampling rates from the lowest speech recorders to the highest studio ones.
+const RATES: std::ops::RangeInclusive<u32> = 1000..=768_000;
+/// The most frames that any format decodes at once is 65,536.
+const LONGEST_BLOCK: u64 = 1 << 20;
 const MOST_WAV: u64 = u32::MAX as u64 - 100;
 
 impl Writer {

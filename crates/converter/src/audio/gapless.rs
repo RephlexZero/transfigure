@@ -112,7 +112,7 @@ fn trim_of(list: &[u8], movie: u32, media: u32) -> Option<Trim> {
         return None;
     };
     // A length of zero means to the end.
-    let keep = (length > 0).then(|| length * media as u64 / movie.max(1) as u64);
+    let keep = (length > 0).then(|| length.saturating_mul(media as u64) / movie.max(1) as u64);
     Some(Trim {
         skip: from,
         keep,
