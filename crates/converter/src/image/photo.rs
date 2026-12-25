@@ -62,12 +62,32 @@ fn tiff_header(data: &[u8]) -> Option<Bytes<'_>> {
     Some(Bytes { data, big })
 }
 
-struct Entry {
+pub struct Entry {
     tag: u16,
     kind: u16,
     count: u32,
     /// Always little-endian, whatever the source was.
     value: Vec<u8>,
+}
+
+impl Entry {
+    pub fn shorts(tag: u16, values: &[u16]) -> Self {
+        Self {
+            tag,
+            kind: 3,
+            count: values.len() as u32,
+            value: values.iter().flat_map(|v| v.to_le_bytes()).collect(),
+        }
+    }
+
+    pub fn longs(tag: u16, values: &[u32]) -> Self {
+        Self {
+            tag,
+            kind: 4,
+            count: values.len() as u32,
+            value: values.iter().flat_map(|v| v.to_le_bytes()).collect(),
+        }
+    }
 }
 
 fn entries(b: &Bytes, at: usize, keep: impl Fn(u16) -> bool) -> Option<Vec<Entry>> {
@@ -144,50 +164,116 @@ fn write_ifd(out: &mut Vec<u8>, entries: &[Entry]) {
     out.extend(values);
 }
 
+fn directories(exif: &[u8]) -> Option<(Vec<Entry>, Vec<Entry>)> {
+    let b = tiff_header(exif)?;
+    let main_at = b.u32(4)? as usize;
+    let main = entries(&b, main_at, |tag| KEPT_MAIN.contains(&tag))?;
+    let photo = pointer(&b, main_at, PHOTO_IFD)
+        .and_then(|at| entries(&b, at, |tag| KEPT_PHOTO.contains(&tag)))
+        .unwrap_or_default();
+    (!main.is_empty() || !photo.is_empty()).then_some((main, photo))
+}
+
+fn pointer(b: &Bytes, at: usize, tag: u16) -> Option<usize> {
+    let found = entries(b, at, |t| t == tag)?;
+    let value = found.first()?.value.get(..4)?;
+    Some(u32::from_le_bytes(value.try_into().ok()?) as usize)
+}
+
 /// The details worth keeping, as a new EXIF block. The turning a phone asks
 /// for is not among them, since the pixels are turned by then.
 pub fn kept_details(exif: &[u8]) -> Option<Vec<u8>> {
-    let exif = exif.strip_prefix(b"Exif\0\0").unwrap_or(exif);
-    let b = tiff_header(exif)?;
-    let main_at = b.u32(4)? as usize;
-    let mut main = entries(&b, main_at, |tag| KEPT_MAIN.contains(&tag))?;
-    let photo = entries(&b, main_at, |tag| tag == PHOTO_IFD)?
-        .first()
-        .and_then(|e| Some(u32::from_le_bytes(e.value.get(..4)?.try_into().ok()?)))
-        .and_then(|at| entries(&b, at as usize, |tag| KEPT_PHOTO.contains(&tag)))
-        .unwrap_or_default();
-    if main.is_empty() && photo.is_empty() {
-        return None;
-    }
+    let (main, photo) = directories(plain(exif))?;
     let mut out = b"II*\0\x08\0\0\0".to_vec();
-    if photo.is_empty() {
-        write_ifd(&mut out, &main);
-        return Some(out);
-    }
-    main.push(Entry {
-        tag: PHOTO_IFD,
-        kind: 4,
-        count: 1,
-        value: vec![0; 4],
-    });
-    let pointer = out.len() + 2 + (main.len() - 1) * 12 + 8;
-    write_ifd(&mut out, &main);
-    let photo_at = out.len() as u32;
-    out[pointer..pointer + 4].copy_from_slice(&photo_at.to_le_bytes());
-    write_ifd(&mut out, &photo);
+    write_directories(&mut out, main, &photo);
     Some(out)
+}
+
+fn plain(exif: &[u8]) -> &[u8] {
+    exif.strip_prefix(b"Exif\0\0").unwrap_or(exif)
+}
+
+fn write_directories(out: &mut Vec<u8>, mut main: Vec<Entry>, photo: &[Entry]) {
+    let at = out.len();
+    if !photo.is_empty() {
+        main.push(Entry::longs(PHOTO_IFD, &[0]));
+    }
+    main.sort_by_key(|e| e.tag);
+    let link = main.iter().position(|e| e.tag == PHOTO_IFD);
+    write_ifd(out, &main);
+    if let Some(link) = link {
+        let link = at + 2 + link * 12 + 8;
+        let photo_at = out.len() as u32;
+        out[link..link + 4].copy_from_slice(&photo_at.to_le_bytes());
+        write_ifd(out, photo);
+    }
+}
+
+/// The description of a TIFF's picture, together with the photo's details.
+pub fn write_with_details(out: &mut Vec<u8>, mut picture: Vec<Entry>, details: Option<&[u8]>) {
+    let (main, photo) = details.and_then(directories).unwrap_or_default();
+    picture.extend(main);
+    write_directories(out, picture, &photo);
+}
+
+/// The whole block, for someone who asked for all of it. It no longer says
+/// how to turn the picture, nor points at the small copy.
+pub fn all_details(exif: &[u8]) -> Option<Vec<u8>> {
+    let mut out = plain(exif).to_vec();
+    let b = tiff_header(&out)?;
+    let at = b.u32(4)? as usize;
+    let count = b.u16(at)? as usize;
+    let turn = (0..count)
+        .map(|i| at + 2 + i * 12)
+        .find(|e| b.u16(*e) == Some(0x0112));
+    let upright = if b.big { [0, 1] } else { [1, 0] };
+    let next = at + 2 + count * 12;
+    if let Some(e) = turn {
+        out.get_mut(e + 8..e + 10)?.copy_from_slice(&upright);
+    }
+    out.get_mut(next..next + 4)?.fill(0);
+    Some(out)
+}
+
+fn says_something(found: Option<Vec<Entry>>) -> bool {
+    found.is_some_and(|found| {
+        found
+            .iter()
+            .any(|e| e.value.iter().any(|c| c.is_ascii_graphic() || *c > 127))
+    })
 }
 
 /// Whether the photo names its author or its copyright, which are left out.
 pub fn has_credit(exif: &[u8]) -> bool {
-    let exif = exif.strip_prefix(b"Exif\0\0").unwrap_or(exif);
-    tiff_header(exif)
-        .and_then(|b| entries(&b, b.u32(4)? as usize, |tag| matches!(tag, 0x013b | 0x8298)))
-        .is_some_and(|found| {
-            found
-                .iter()
-                .any(|e| e.value.iter().any(|c| c.is_ascii_graphic() || *c > 127))
-        })
+    tiff_header(plain(exif)).is_some_and(|b| {
+        let at = b.u32(4).map(|at| at as usize);
+        says_something(at.and_then(|at| entries(&b, at, |tag| matches!(tag, 0x013b | 0x8298))))
+    })
+}
+
+/// What it says about a place or a person, all of which is left out.
+pub fn private(exif: &[u8]) -> Vec<&'static str> {
+    let Some(b) = tiff_header(plain(exif)) else {
+        return Vec::new();
+    };
+    let Some(main) = b.u32(4).map(|at| at as usize) else {
+        return Vec::new();
+    };
+    let photo = pointer(&b, main, PHOTO_IFD);
+    let holds = |tags: &[u16]| {
+        photo.is_some_and(|at| says_something(entries(&b, at, |tag| tags.contains(&tag))))
+    };
+    let place = pointer(&b, main, 0x8825)
+        .and_then(|at| entries(&b, at, |tag| matches!(tag, 2 | 4)))
+        .is_some_and(|found| !found.is_empty());
+    [
+        (place, "where it was taken"),
+        (holds(&[0xa430]), "the owner’s name"),
+        (holds(&[0xa431, 0xa435]), "serial numbers"),
+    ]
+    .into_iter()
+    .filter_map(|(there, name)| there.then_some(name))
+    .collect()
 }
 
 // ── JPEG ────────────────────────────────────────────────
@@ -246,14 +332,27 @@ fn segments(data: &[u8]) -> Option<(Vec<Segment>, bool)> {
 /// details, thumbnails, edit history and anything stored after the picture.
 /// The JFIF and Adobe markers stay, because they say how the colours are stored.
 pub fn bare_jpeg(data: &[u8]) -> Option<Vec<u8>> {
+    clean_jpeg(data, None, false)
+}
+
+/// The same picture data with only these details, and its colour profile if
+/// that is wanted.
+pub fn clean_jpeg(data: &[u8], details: Option<&[u8]>, profile: bool) -> Option<Vec<u8>> {
     let (segments, _) = segments(data)?;
     let mut out = vec![0xff, 0xd8];
+    if let Some(details) = details {
+        out.extend([0xff, 0xe1]);
+        out.extend(u16::try_from(details.len() + 8).ok()?.to_be_bytes());
+        out.extend(b"Exif\0\0");
+        out.extend(details);
+    }
     for s in segments {
         let body = &data[s.range];
         match s.marker {
             0xe0 if body.get(4..9) == Some(b"JFIF\0") => {
                 out.extend(b"\xff\xe0\0\x10JFIF\0\x01\x01\0\0\x01\0\x01\0\0");
             }
+            0xe2 if profile && body.get(4..16) == Some(b"ICC_PROFILE\0") => out.extend(body),
             0xee if body.len() == 16 && body[4..9] == *b"Adobe" => out.extend(body),
             0xe0..=0xef | 0xfe => {}
             _ => out.extend(body),
@@ -269,6 +368,9 @@ pub struct JpegShape {
     pub open_ended: bool,
     /// An Adobe marker is there, so four-colour data is stored inverted.
     pub adobe: bool,
+    /// Each colour is stored on its own and at half height, which the JPEG
+    /// reader puts back together wrongly. Its next release reads these.
+    pub colours_apart: bool,
 }
 
 pub fn jpeg_shape(data: &[u8]) -> Option<JpegShape> {
@@ -276,8 +378,19 @@ pub fn jpeg_shape(data: &[u8]) -> Option<JpegShape> {
     let frame = segments
         .iter()
         .find(|s| matches!(s.marker, 0xc0..=0xc3 | 0xc5..=0xc7 | 0xc9..=0xcb | 0xcd..=0xcf))?;
+    let components = *data.get(frame.range.start + 9)?;
+    let first_scan = segments.iter().find(|s| s.marker == 0xda);
+    let halved = (0..components as usize).any(|i| {
+        data.get(frame.range.start + 11 + i * 3)
+            .is_some_and(|sampling| sampling & 15 > 1)
+    });
     Some(JpegShape {
-        components: *data.get(frame.range.start + 9)?,
+        components,
+        colours_apart: matches!(frame.marker, 0xc0 | 0xc1)
+            && halved
+            && first_scan
+                .and_then(|s| data.get(s.range.start + 4))
+                .is_some_and(|held| *held < components),
         open_ended: !closed,
         adobe: segments
             .iter()
@@ -314,18 +427,43 @@ pub fn tiff_pages(data: &[u8]) -> Vec<u32> {
     pages
 }
 
+fn tiff_entry(data: &[u8], tag: u16) -> Option<(Bytes<'_>, usize)> {
+    let b = tiff_header(data)?;
+    let at = b.u32(4)? as usize;
+    let entry = (0..b.u16(at)? as usize)
+        .map(|i| at + 2 + i * 12)
+        .find(|e| b.u16(*e) == Some(tag))?;
+    Some((b, entry))
+}
+
+/// A number kept in the description of a TIFF's current page.
+pub fn tiff_number(data: &[u8], tag: u16) -> Option<u32> {
+    let (b, e) = tiff_entry(data, tag)?;
+    match b.u16(e + 2)? {
+        3 => b.u16(e + 8).map(u32::from),
+        4 => b.u32(e + 8),
+        _ => None,
+    }
+}
+
+pub fn set_tiff_number(data: &mut [u8], tag: u16, value: u16) {
+    let found = tiff_entry(data, tag).map(|(b, e)| (b.big, e));
+    if let Some((big, e)) = found {
+        let bytes = if big {
+            value.to_be_bytes()
+        } else {
+            value.to_le_bytes()
+        };
+        data[e + 8..e + 10].copy_from_slice(&bytes);
+    }
+}
+
 /// The colour profile of a TIFF's current page. The `tiff` crate only returns
 /// it when it is typed as bytes, and most programs type it as "undefined".
 pub fn tiff_profile(data: &[u8]) -> Option<Vec<u8>> {
-    let b = tiff_header(data)?;
-    let at = b.u32(4)? as usize;
-    (0..b.u16(at)? as usize)
-        .map(|i| at + 2 + i * 12)
-        .find(|e| b.u16(*e) == Some(0x8773))
-        .and_then(|e| {
-            let (count, from) = (b.u32(e + 4)? as usize, b.u32(e + 8)? as usize);
-            data.get(from..from.checked_add(count)?).map(<[u8]>::to_vec)
-        })
+    let (b, e) = tiff_entry(data, 0x8773)?;
+    let (count, from) = (b.u32(e + 4)? as usize, b.u32(e + 8)? as usize);
+    data.get(from..from.checked_add(count)?).map(<[u8]>::to_vec)
 }
 
 /// Makes readers that only open the first page open another one.

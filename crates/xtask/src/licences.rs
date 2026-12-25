@@ -14,6 +14,8 @@ const INTRO: &str = "Transfigure is free software under the AGPL-3.0-only licenc
 Its source, and its changes to anyone else's, are at
 https://github.com/RephlexZero/transfigure
 
+This software is based in part on the work of the Independent JPEG Group.
+
 It is built with the work of these projects:
 
 ";

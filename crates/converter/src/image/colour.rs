@@ -139,7 +139,7 @@ fn screen_black(profile: &ColorProfile) -> [u8; 256] {
     let black =
         0.2126 * linear(darkest[0]) + 0.7152 * linear(darkest[1]) + 0.0722 * linear(darkest[2]);
     std::array::from_fn(|v| {
-        super::convert::srgb_encode((linear(v as u8) - black) / (1.0 - black).max(0.01))
+        super::picture::srgb_encode((linear(v as u8) - black) / (1.0 - black).max(0.01))
     })
 }
 

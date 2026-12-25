@@ -1,17 +1,18 @@
 //! Pictures as the pages of a PDF.
 
-use crate::pdf_file::{Builder, text_string};
+use formats::{Paper, PaperSize, PaperTurn};
+use image::metadata::Orientation;
 
-const PAGE_W: f32 = 595.28;
-const PAGE_H: f32 = 841.89;
+use crate::pdf_file::{Builder, text_string};
 
 pub enum ImageData {
     /// JPEG data embedded as it is (DCTDecode); `components` is 1 or 3. `icc`
-    /// is there when the colours are not sRGB.
+    /// is there when the colours are not sRGB. `turn` makes it upright.
     Jpeg {
         data: Vec<u8>,
         components: u8,
         icc: Option<Vec<u8>>,
+        turn: Orientation,
     },
     /// Raw 8-bit RGB with optional 8-bit alpha, Flate-compressed.
     Rgb {
@@ -20,17 +21,33 @@ pub enum ImageData {
     },
 }
 
-/// One A4 page per image, oriented to match, scaled to fit the margins but
-/// never enlarged past its natural size at 96 DPI.
+/// One page for each picture, scaled to fit the margins but never enlarged
+/// past its natural size at 96 DPI.
 pub struct ImagePages {
     b: Builder,
     catalog: usize,
     pages: usize,
     kids: Vec<usize>,
+    paper: Paper,
+}
+
+/// The matrix that puts the unit square, which a picture fills in PDF, where
+/// the upright picture belongs, itself a unit square.
+fn upright(turn: Orientation) -> [f32; 6] {
+    match turn {
+        Orientation::NoTransforms => [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+        Orientation::FlipHorizontal => [-1.0, 0.0, 0.0, 1.0, 1.0, 0.0],
+        Orientation::Rotate180 => [-1.0, 0.0, 0.0, -1.0, 1.0, 1.0],
+        Orientation::FlipVertical => [1.0, 0.0, 0.0, -1.0, 0.0, 1.0],
+        Orientation::Rotate90FlipH => [0.0, -1.0, -1.0, 0.0, 1.0, 1.0],
+        Orientation::Rotate90 => [0.0, -1.0, 1.0, 0.0, 0.0, 1.0],
+        Orientation::Rotate270FlipH => [0.0, 1.0, 1.0, 0.0, 0.0, 0.0],
+        Orientation::Rotate270 => [0.0, 1.0, -1.0, 0.0, 1.0, 0.0],
+    }
 }
 
 impl ImagePages {
-    pub fn new() -> Self {
+    pub fn new(paper: Paper) -> Self {
         let mut b = Builder::new();
         let catalog = b.reserve();
         let pages = b.reserve();
@@ -39,30 +56,60 @@ impl ImagePages {
             catalog,
             pages,
             kids: Vec::new(),
+            paper,
         }
     }
 
-    pub fn add(&mut self, width: u32, height: u32, data: ImageData) {
-        let landscape = width > height;
-        let (pw, ph) = if landscape {
-            (PAGE_H, PAGE_W)
-        } else {
-            (PAGE_W, PAGE_H)
-        };
-        let margin = 36.0;
+    /// `width` and `height` are those of the upright picture.
+    pub fn add(&mut self, [width, height]: [u32; 2], data: ImageData) {
         let natural = (width as f32 * 0.75, height as f32 * 0.75);
+        let margin = self.paper.margin.clamp(0.0, 200.0);
+        let sheet = match self.paper.size {
+            PaperSize::A4 => Some((595.28, 841.89)),
+            PaperSize::Letter => Some((612.0, 792.0)),
+            PaperSize::Picture => None,
+        };
+        let (pw, ph) = match sheet {
+            Some((short, long)) => {
+                let wide = match self.paper.turn {
+                    PaperTurn::Fit => width > height,
+                    PaperTurn::Portrait => false,
+                    PaperTurn::Landscape => true,
+                };
+                if wide { (long, short) } else { (short, long) }
+            }
+            None => {
+                // Readers stop at 14,400 points a side.
+                let scale = (14_000.0 / natural.0.max(natural.1)).min(1.0);
+                (
+                    natural.0 * scale + 2.0 * margin,
+                    natural.1 * scale + 2.0 * margin,
+                )
+            }
+        };
         let scale = ((pw - 2.0 * margin) / natural.0)
             .min((ph - 2.0 * margin) / natural.1)
             .min(1.0);
         let (dw, dh) = (natural.0 * scale, natural.1 * scale);
         let (dx, dy) = ((pw - dw) / 2.0, (ph - dh) / 2.0);
 
+        // The size of the data, which may lie on its side.
+        let turn = match &data {
+            ImageData::Jpeg { turn, .. } => *turn,
+            ImageData::Rgb { .. } => Orientation::NoTransforms,
+        };
+        let (width, height) = if turn.to_exif() >= 5 {
+            (height, width)
+        } else {
+            (width, height)
+        };
         let (b, pages_id) = (&mut self.b, self.pages);
         let image = match data {
             ImageData::Jpeg {
                 data,
                 components,
                 icc,
+                turn: _,
             } => {
                 let device = if components == 1 {
                     "/DeviceGray"
@@ -105,7 +152,16 @@ impl ImagePages {
             )
             }
         };
-        let ops = format!("q {dw:.2} 0 0 {dh:.2} {dx:.2} {dy:.2} cm /Im1 Do Q\n");
+        let [a, b1, c, d, e, f] = upright(turn);
+        let ops = format!(
+            "q {:.2} {:.2} {:.2} {:.2} {:.2} {:.2} cm /Im1 Do Q\n",
+            a * dw,
+            b1 * dh,
+            c * dw,
+            d * dh,
+            e * dw + dx,
+            f * dh + dy
+        );
         let content = b.stream("", ops.as_bytes(), true);
         let page = b.add(format!(
         "<< /Type /Page /Parent {pages_id} 0 R /MediaBox [0 0 {pw:.2} {ph:.2}] /Contents {content} 0 R /Resources << /XObject << /Im1 {image} 0 R >> >> >>"

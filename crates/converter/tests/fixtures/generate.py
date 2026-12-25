@@ -21,7 +21,9 @@ Lint and type-check with `ruff check`, `ruff format` and `ty check`.
 """
 
 import base64
+import datetime
 import json
+import math
 import os
 import shutil
 import struct
@@ -37,6 +39,8 @@ from PIL import Image, ImageCms, ImageDraw
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 MARKER = "Transfigure fixture — Café naïve 42"
+# Spreadsheets know nothing of time zones.
+SPREADSHEET_NOON = datetime.datetime(2024, 3, 1, 12, 30)  # noqa: DTZ001
 
 
 def out(name):
@@ -267,6 +271,120 @@ def images_edge():
             f.write(data[: len(data) // 2])
         with open(images_path("no-end-marker.jpg"), "wb") as f:
             f.write(data[:-2])
+    finally:
+        shutil.rmtree(tmp)
+
+
+def deep_png(path, size, pixels, fmt="rgb48be"):
+    """A PNG of 16-bit samples, which Pillow can't write."""
+    raw = b"".join(struct.pack(">H", v) for v in pixels)
+    subprocess.run(
+        ["ffmpeg", "-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", fmt,
+         "-s", f"{size[0]}x{size[1]}", "-i", "-", path],
+        input=raw, check=True,
+    )  # fmt: skip
+
+
+def hdr_sample(rgb, curve):
+    """An sRGB colour as BT.2020 light, with white at 203 nits (BT.2408)."""
+
+    def light(v):
+        v /= 255
+        return v / 12.92 if v <= 0.04045 else ((v + 0.055) / 1.055) ** 2.4
+
+    r, g, b = (light(v) for v in rgb)
+    wide = [
+        0.627404 * r + 0.329283 * g + 0.043313 * b,
+        0.069097 * r + 0.919540 * g + 0.011362 * b,
+        0.016391 * r + 0.088013 * g + 0.895595 * b,
+    ]
+    if curve == "pq":
+
+        def code(v):
+            y = (v * 203 / 10000) ** 0.1593017578125
+            return ((0.8359375 + 18.8515625 * y) / (1 + 18.6875 * y)) ** 78.84375
+
+        return [round(code(v) * 65535) for v in wide]
+    # The display light of a 1000 nit screen, back to what the camera saw.
+    nits = [v * 0.203 for v in wide]
+    luma = 0.2627 * nits[0] + 0.6780 * nits[1] + 0.0593 * nits[2]
+    scene = [v * luma ** (1 / 1.2 - 1) if luma else 0 for v in nits]
+
+    def hlg(v):
+        if v <= 1 / 12:
+            return (3 * v) ** 0.5
+        return 0.17883277 * math.log(12 * v - 0.28466892) + 0.55991073
+
+    return [round(min(hlg(v), 1) * 65535) for v in scene]
+
+
+def pictures():
+    """Kinds of TIFF, deep and HDR pictures, and animations."""
+    tmp = tempfile.mkdtemp()
+    png = os.path.join(tmp, "in.png")
+    try:
+        flat = patches()
+        flat.save(png)
+        flat.quantize(8).save(images_path("palette.tiff"), compression="tiff_lzw")
+        for kind in ["webp", "zstd"]:
+            run("magick", png, "-compress", kind, images_path(kind + ".tiff"))
+        lab = ImageCms.profileToProfile(
+            flat, ImageCms.createProfile("sRGB"), ImageCms.createProfile("LAB"),
+            outputMode="LAB",
+        )  # fmt: skip
+        assert lab is not None
+        lab.save(images_path("lab.tiff"), compression="tiff_lzw")
+        see_through = flat.convert("LA")
+        see_through.putalpha(Image.linear_gradient("L").resize((96, 64)))
+        see_through.save(images_path("grey-alpha.tiff"), compression="tiff_lzw")
+        for name, *options in [
+            ("palette4.tiff", "-colors", "6", "-depth", "4", "-type", "Palette"),
+            ("planar.tiff", "-interlace", "plane"),
+            ("tiled.tiff", "-define", "tiff:tile-geometry=32x32"),
+        ]:  # fmt: skip
+            run("magick", png, *options, "-compress", "LZW", images_path(name))
+        run("magick", png, "-monochrome", "-compress", "Group4",
+            images_path("bilevel.tiff"))  # fmt: skip
+        run("magick", png, "-colorspace", "CMYK", "-depth", "16", "-compress", "LZW",
+            images_path("cmyk16.tiff"))  # fmt: skip
+
+        ppm, scans = os.path.join(tmp, "in.ppm"), os.path.join(tmp, "scans")
+        flat.save(ppm)
+        with open(scans, "w") as f:
+            f.write("0;\n1;\n2;\n")
+        run("cjpeg", "-quality", "90", "-sample", "2x2", "-scans", scans,
+            "-outfile", images_path("apart.jpg"), ppm)  # fmt: skip
+
+        ramp = [v for _ in range(8) for x in range(1024) for v in [x * 65535 // 1023]]
+        deep_png(images_path("grey16.png"), (1024, 8), ramp, "gray16be")
+        deep_png(png, (1024, 8), [v for v in ramp for _ in range(3)])
+        run("heif-enc", "-L", "-b", "10", "-p", "chroma=444",
+            "-o", images_path("ten.heic"), png)  # fmt: skip
+        px = list(zip(*[iter(flat.tobytes())] * 3))
+        for curve, transfer in [("pq", "16"), ("hlg", "18")]:
+            deep_png(png, flat.size, [v for p in px for v in hdr_sample(p, curve)])
+            run("heif-enc", "-q", "95", "-b", "10", "-p", "chroma=444",
+                "--matrix_coefficients", "9", "--colour_primaries", "9",
+                "--transfer_characteristic", transfer,
+                "-o", images_path(curve + ".heic"), png)  # fmt: skip
+
+        # A block one step further along in every frame says which frame it is.
+        steps = []
+        for i in range(24):
+            step = Image.new("RGB", (96, 16), (20, 40, 90))
+            step.paste((250, 220, 40), (i * 4, 4, i * 4 + 4, 12))
+            steps.append(step)
+        steps[0].save(images_path("steps.gif"), save_all=True, append_images=steps[1:],
+                      duration=[20 + i % 7 * 30 for i in range(24)],
+                      loop=3)  # fmt: skip
+        ghosts = []
+        for i in range(5):
+            ghost = Image.new("RGBA", (64, 32), (0, 0, 0, 0))
+            ImageDraw.Draw(ghost).ellipse([i * 12, 8, i * 12 + 11, 23], (200, 30, 60))
+            ghosts.append(ghost)
+        ghosts[0].save(images_path("ghosts.webp"), save_all=True,
+                       append_images=ghosts[1:], duration=[33, 33, 34, 125, 1000],
+                       loop=0, lossless=True)  # fmt: skip
     finally:
         shutil.rmtree(tmp)
 
@@ -624,7 +742,6 @@ def write_ods(path, sheets):
 
 
 def data_edge():
-    import datetime
 
     from openpyxl.workbook.workbook import Workbook
 
@@ -1147,7 +1264,6 @@ def data_workbooks():
     """Workbooks that keep dates, formats, merges and formulas, in the three
     spreadsheet formats. The XLSX is saved by LibreOffice so that its formulas
     carry results; the XLS and ODS are LibreOffice's copies of it."""
-    import datetime
 
     from openpyxl.workbook.workbook import Workbook
 
@@ -1159,7 +1275,7 @@ def data_workbooks():
         ws.append(["kind", "value"])
         rows = [
             ("date", datetime.date(2024, 2, 29), "yyyy-mm-dd"),
-            ("datetime", datetime.datetime(2024, 3, 1, 12, 30), "yyyy-mm-dd hh:mm:ss"),
+            ("datetime", SPREADSHEET_NOON, "yyyy-mm-dd hh:mm:ss"),
             (
                 "millis",
                 datetime.datetime.fromisoformat("2024-03-01T01:02:03.456000"),
@@ -1210,7 +1326,7 @@ def data_workbooks():
         ws = wb.active
         ws.append(["kind", "value"])
         ws.append(["date", datetime.date(2024, 2, 29)])
-        ws.append(["datetime", datetime.datetime(2024, 3, 1, 12, 30, 15)])
+        ws.append(["datetime", SPREADSHEET_NOON.replace(second=15)])
         ws.append(["time", datetime.time(8, 15, 30)])
         ws.append(["duration", datetime.timedelta(hours=36, minutes=5, seconds=7)])
         for r, code in (
@@ -1264,7 +1380,6 @@ def data_workbooks():
         shutil.rmtree(scratch)
 
 
-
 if __name__ == "__main__":
     if sys.argv[1:] == ["data-edge"]:
         data_edge()
@@ -1274,6 +1389,8 @@ if __name__ == "__main__":
         docs()
     elif sys.argv[1:] == ["images-edge"]:
         images_edge()
+    elif sys.argv[1:] == ["pictures"]:
+        pictures()
     elif sys.argv[1:] == ["audio-edge"]:
         audio_edge()
     else:
@@ -1285,5 +1402,6 @@ if __name__ == "__main__":
         data_workbooks()
         docs()
         images_edge()
+        pictures()
         audio_edge()
     print("fixtures written to", HERE)

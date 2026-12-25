@@ -351,9 +351,9 @@ pub struct Paper {
 impl Default for Paper {
     fn default() -> Self {
         Self {
-            size: PaperSize::Picture,
+            size: PaperSize::A4,
             turn: PaperTurn::Fit,
-            margin: 0.0,
+            margin: 36.0,
         }
     }
 }
