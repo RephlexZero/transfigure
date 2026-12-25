@@ -2,7 +2,7 @@
 // background workers, so that the page stays responsive, a batch uses several
 // cores, and a crash or a stop only costs one worker. Each engine is fetched
 // when a file first needs it, and compiled once for all of them.
-import { draw_svg } from "./pixels.js";
+import { draw_svg, quick_to_show } from "./pixels.js";
 import { raw } from "./port.js";
 
 const manifest = JSON.parse(document.getElementById("manifest").textContent);
@@ -290,5 +290,5 @@ function failed() {
   if (line) line.textContent = "The converter didn’t load. Check your connection, then reload the page.";
 }
 
-globalThis.transfigure = { have, lanes, warm, run, cancel, dropped, keep_offline };
+globalThis.transfigure = { have, lanes, warm, run, cancel, dropped, keep_offline, quick_to_show };
 import(manifest.app.js).then((app) => app.default({ module_or_path: manifest.app.wasm })).catch(failed);

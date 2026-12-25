@@ -1,13 +1,14 @@
 // Runs the engines. A file goes through them one after another; when one
 // makes several files, such as a page each, every file goes on to the next
 // engine before another is made.
-import { Port, joined, raw } from "./port.js";
+import { Port, canvas_is_honest, joined, raw } from "./port.js";
 
 const engines = new Map();
 const memories = [];
 
 /** The browser's own decoder, for pictures we have none for. */
 async function decode(blob) {
+  if (!canvas_is_honest(new OffscreenCanvas(1, 1))) throw JSON.stringify({ fault: "Elsewhere", why: "DrawnByFallback" });
   let bitmap;
   try {
     bitmap = await createImageBitmap(blob, { premultiplyAlpha: "none" });

@@ -61,7 +61,7 @@ pub static FORMATS: &[Format] = &[
     f("hdr", &["hdr"], "image/vnd.radiance", Image, false),
     f("dds", &["dds"], "image/vnd-ms.dds", Image, false),
     f("exr", &["exr"], "image/x-exr", Image, false),
-    f("svg", &["svg"], "image/svg+xml", Image, false),
+    f("svg", &["svg", "svgz"], "image/svg+xml", Image, false),
     f("heic", &["heic", "heif"], "image/heic", Image, true),
     f("mp3", &["mp3"], "audio/mpeg", Audio, true),
     f("wav", &["wav"], "audio/wav", Audio, false),

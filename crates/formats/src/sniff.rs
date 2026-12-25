@@ -106,6 +106,7 @@ fn look(b: &[u8], tail: &[u8], named: Option<Id>) -> Seen {
         [0xd0, 0xcf, 0x11, 0xe0, ..] => office(b, tail, named),
         [b'7', b'z', 0xbc, 0xaf, ..] => Refuse("a 7z archive"),
         [b'R', b'a', b'r', b'!', ..] => Refuse("a RAR archive"),
+        [0x1f, 0x8b, ..] if named == Some("svg") => Is("svg"),
         [0x1f, 0x8b, ..] => Refuse("a gzip archive"),
         [0xfd, b'7', b'z', b'X', b'Z', ..] => Refuse("an xz archive"),
         [b'M', b'Z', ..] if holds(b, b"DOS mode") => Refuse("a Windows program"),

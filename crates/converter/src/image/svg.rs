@@ -38,9 +38,7 @@ pub fn run(inputs: Vec<Input>, hop: &Hop, _job: &Job, out: &mut dyn Sink) -> Res
         return Ok(report);
     }
     if effort(tree.root(), w as u64 * h as u64, scale) > MOST_EFFORT {
-        return Err(Fault::refused(
-            "an SVG with effects that would take minutes to draw",
-        ));
+        return Err(Fault::refused("an SVG that would take minutes to draw"));
     }
     let mut pixmap = tiny_skia::Pixmap::new(w, h).ok_or(Fault::TooBig)?;
     resvg::render(
@@ -70,15 +68,20 @@ pub fn run(inputs: Vec<Input>, hop: &Hop, _job: &Job, out: &mut dyn Sink) -> Res
         ("<text", "text"),
         ("<image", "pictures"),
         ("<foreignObject", "embedded web content"),
+        ("oklch(", "newer colours"),
+        ("oklab(", "newer colours"),
+        ("color-mix(", "newer colours"),
+        ("color(", "newer colours"),
     ]
     .into_iter()
     .filter(|(tag, _)| text.contains(tag))
-    .map(|(_, name)| name);
+    .map(|(_, name)| name)
+    .collect::<std::collections::BTreeSet<_>>();
     report.note(Note::of(Code::DrawnByFallback, 1, missing));
     Ok(report)
 }
 
-/// Reads of a pixel that all effects together need, roughly.
+/// Reads of a pixel that all shapes and effects together need, roughly.
 fn effort(group: &usvg::Group, canvas: u64, scale: f32) -> u64 {
     use usvg::filter::Kind;
     let step = |kind: &Kind| -> u64 {
@@ -102,9 +105,16 @@ fn effort(group: &usvg::Group, canvas: u64, scale: f32) -> u64 {
     group
         .children()
         .iter()
-        .filter_map(|node| match node {
-            usvg::Node::Group(inner) => Some(effort(inner, canvas, scale)),
-            _ => None,
+        .map(|node| match node {
+            usvg::Node::Group(inner) => effort(inner, canvas, scale),
+            // A shape costs about what the area around it does.
+            shape => {
+                let Some(area) = shape.abs_layer_bounding_box() else {
+                    return 1000;
+                };
+                let pixels = area.width() as f64 * area.height() as f64 * (scale * scale) as f64;
+                (pixels as u64).min(canvas) + 1000
+            }
         })
         .fold(own, u64::saturating_add)
 }

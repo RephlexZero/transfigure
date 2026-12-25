@@ -201,12 +201,19 @@ fn render_scene(
     }
     // Asked for as a promise rather than an `error` event, which can arrive
     // after the picture and its handler have been replaced.
+    let src = RwSignal::new(None::<String>);
     if let Ok(probe) = web_sys::HtmlImageElement::new() {
-        probe.set_src(&url);
-        let decoded = probe.decode();
         let s = s.clone();
         wasm_bindgen_futures::spawn_local(async move {
-            let ok = wasm_bindgen_futures::JsFuture::from(decoded).await.is_ok();
+            let quick = held.quick_to_show(&s.ext).await;
+            if quick {
+                probe.set_src(&url);
+                let _ = src.try_set(Some(url));
+            }
+            let ok = quick
+                && wasm_bindgen_futures::JsFuture::from(probe.decode())
+                    .await
+                    .is_ok();
             if !ok && !gone.load(Ordering::Relaxed) {
                 let _ = undrawable.try_set(Some(s));
             }
@@ -217,7 +224,7 @@ fn render_scene(
     } else {
         "Original image"
     };
-    view! { <img src=url alt=alt/> }.into_any()
+    view! { <img src=src alt=alt/> }.into_any()
 }
 
 /// The file's format set large, for anything without a picture. It becomes

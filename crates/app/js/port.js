@@ -85,3 +85,22 @@ export function raw(width, height, pixels, approximate) {
   head.setUint32(36, 1, true);
   return [new Uint8Array(head.buffer), new Uint8Array(pixels.buffer)];
 }
+
+let honest;
+
+/** Whether pixels come back from a canvas as they were drawn. Some browsers
+ *  change them so that sites can't tell people apart. */
+export function canvas_is_honest(canvas) {
+  if (honest !== undefined) return honest;
+  const side = 16;
+  Object.assign(canvas, { width: side, height: side });
+  const pen = canvas.getContext("2d", { willReadFrequently: true });
+  const colour = (i) => [(i * 37) % 256, (i * 91) % 256, (i * 151) % 256];
+  for (let i = 0; i < side * side; i++) {
+    pen.fillStyle = `rgb(${colour(i)})`;
+    pen.fillRect(i % side, Math.floor(i / side), 1, 1);
+  }
+  const { data } = pen.getImageData(0, 0, side, side);
+  honest = data.every((v, at) => v === (at % 4 === 3 ? 255 : colour(at >> 2)[at % 4]));
+  return honest;
+}

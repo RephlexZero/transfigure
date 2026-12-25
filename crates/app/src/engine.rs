@@ -21,6 +21,7 @@ mod js {
         #[wasm_bindgen(catch)]
         pub async fn dropped(transfer: &web_sys::DataTransfer) -> Result<JsValue, JsValue>;
         pub async fn keep_offline();
+        pub async fn quick_to_show(svg: &web_sys::Blob) -> JsValue;
     }
 }
 
@@ -68,6 +69,12 @@ impl Held {
         web_sys::Blob::new_with_u8_array_sequence(&parts)
             .ok()
             .map(Self::from)
+    }
+
+    /// Whether showing it as a picture could freeze the page: a small SVG can
+    /// ask for hours of drawing.
+    pub async fn quick_to_show(&self, ext: &str) -> bool {
+        !ext.starts_with("svg") || js::quick_to_show(&self.0).await.is_truthy()
     }
 
     /// An address for showing or saving it. The caller gives it back.

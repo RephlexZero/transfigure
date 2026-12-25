@@ -216,6 +216,8 @@ fn text_goes_by_its_name() {
     assert_eq!(id("page", b"<!DOCTYPE html><p>"), Some("html"));
     assert_eq!(id("logo.xml", b"<svg xmlns='x'/>"), Some("xml"));
     assert_eq!(id("logo", b"<?xml version='1.0'?><svg/>"), Some("svg"));
+    assert_eq!(id("logo.svgz", b"\x1f\x8b\x08"), Some("svg"));
+    assert_eq!(refused("logs.gz", b"\x1f\x8b\x08"), Some("a gzip archive"));
 }
 
 #[test]
@@ -412,4 +414,13 @@ fn names_that_collide_get_a_number() {
             "README (2)"
         ]
     );
+}
+
+#[test]
+fn a_result_never_has_the_name_of_its_source() {
+    use formats::names::beside;
+    assert_eq!(beside("photo.jpg".into(), "photo.jpg"), "photo-small.jpg");
+    assert_eq!(beside("photo.jpg".into(), "PHOTO.JPG"), "photo-small.jpg");
+    assert_eq!(beside("photo.png".into(), "photo.jpg"), "photo.png");
+    assert_eq!(beside("photo.jpg".into(), "photo.jpeg"), "photo.jpg");
 }

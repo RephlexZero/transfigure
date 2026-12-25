@@ -218,7 +218,10 @@ fn Row(id: usize) -> impl IntoView {
     };
     let output_name = {
         let name = name.clone();
-        Memo::new(move |_| names::output(&name, target.get().as_deref().unwrap_or("bin")))
+        Memo::new(move |_| {
+            let made = names::output(&name, target.get().as_deref().unwrap_or("bin"));
+            names::beside(made, &name)
+        })
     };
     let select_label = format!("Output format for {name}");
     let remove_label = format!("Remove {name}");
