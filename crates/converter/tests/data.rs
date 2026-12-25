@@ -164,3 +164,30 @@ fn sheet_names_are_made_valid_and_unique_for_excel() {
     assert_eq!(sheets[3].1[0][0], Data::String("four".into()));
     assert_eq!(sheets[4].1[0][0], Data::String("five".into()));
 }
+
+// ── Dates and times ─────────────────────────────────────
+
+#[test]
+fn dates_in_the_1904_system_are_read_correctly() {
+    for to in ["csv", "json"] {
+        let out = convert_fixture("d1904.xlsx", to);
+        assert!(text(&out.files[0]).contains("2024-02-29"), "{to}");
+    }
+}
+
+#[test]
+fn dates_times_and_durations_keep_their_shapes_and_milliseconds() {
+    let out = convert_fixture("dates.xlsx", "csv");
+    assert_eq!(
+        text(&out.files[0]),
+        "kind,value\n\
+         date,2024-02-29\n\
+         almost midnight,2024-12-31T23:59:59.6\n\
+         rounds up,2025-01-01\n\
+         millis,2024-03-01T01:02:03.456\n\
+         datetime,2024-03-01T12:30:00\n\
+         time,08:15:30\n\
+         first day,1900-01-01\n\
+         duration,36:05:07\n"
+    );
+}

@@ -520,12 +520,13 @@ def data_edge():
     ws.append(["kind", "value"])
     ws.append(["date", datetime.date(2024, 2, 29)])
     ws.append(["almost midnight", datetime.datetime(2024, 12, 31, 23, 59, 59, 600000)])
+    ws.append(["rounds up", datetime.datetime(2024, 12, 31, 23, 59, 59, 999600)])
     ws.append(["millis", datetime.datetime(2024, 3, 1, 1, 2, 3, 456000)])
     ws.append(["datetime", datetime.datetime(2024, 3, 1, 12, 30, 0)])
     ws.append(["time", datetime.time(8, 15, 30)])
     ws.append(["first day", datetime.date(1900, 1, 1)])
     ws.append(["duration", datetime.timedelta(hours=36, minutes=5, seconds=7)])
-    ws["B8"].number_format = "[h]:mm:ss"
+    ws["B9"].number_format = "[h]:mm:ss"
     wb.save(edge("dates.xlsx"))
 
     wb = Workbook()

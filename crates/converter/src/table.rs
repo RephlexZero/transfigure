@@ -230,7 +230,7 @@ fn sheet_rows(range: &calamine::Range<calamine::Data>) -> Rows {
                     Data::Float(f) if f.fract() == 0.0 && f.abs() < 9e15 => Cell::Int(*f as i64),
                     Data::Float(f) => Cell::Float(*f),
                     Data::Bool(b) => Cell::Bool(*b),
-                    Data::DateTime(d) => Cell::Text(excel_date(d.as_f64(), d.is_duration())),
+                    Data::DateTime(d) => Cell::Text(excel_date_text(d)),
                     Data::DateTimeIso(s) | Data::DurationIso(s) => Cell::Text(s.clone()),
                     Data::Error(e) => Cell::Text(format!("#{e:?}")),
                 })
@@ -239,31 +239,53 @@ fn sheet_rows(range: &calamine::Range<calamine::Data>) -> Rows {
         .collect()
 }
 
-/// Excel serial date (days since 1899-12-30) as ISO 8601.
-fn excel_date(serial: f64, duration: bool) -> String {
-    let secs_total = (serial.fract().abs() * 86_400.0).round() as i64;
-    let (h, m, s) = (secs_total / 3600, secs_total / 60 % 60, secs_total % 60);
-    if duration {
-        let h = serial.trunc() as i64 * 24 + h;
-        return format!("{h}:{m:02}:{s:02}");
+fn milliseconds_suffix(milli: i64) -> String {
+    if milli == 0 {
+        return String::new();
     }
-    // Civil-from-days (Howard Hinnant), shifted to the Excel epoch.
-    let days = serial.floor() as i64 - 25_569 + 719_468;
-    let era = days.div_euclid(146_097);
-    let doe = days.rem_euclid(146_097);
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let mo = if mp < 10 { mp + 3 } else { mp - 9 };
-    let y = yoe + era * 400 + i64::from(mo <= 2);
-    if serial < 1.0 {
-        format!("{h:02}:{m:02}:{s:02}")
-    } else if secs_total == 0 {
-        format!("{y:04}-{mo:02}-{d:02}")
+    format!(".{milli:03}").trim_end_matches('0').to_string()
+}
+
+/// Durations count hours past 24 (`36:05:07`).
+fn duration_text(days: f64) -> String {
+    let total = (days.abs() * 86_400_000.0).round() as i64;
+    let sign = if days < 0.0 { "-" } else { "" };
+    let (hours, minutes) = (total / 3_600_000, total / 60_000 % 60);
+    let (seconds, milli) = (total / 1000 % 60, total % 1000);
+    format!(
+        "{sign}{hours}:{minutes:02}:{seconds:02}{}",
+        milliseconds_suffix(milli)
+    )
+}
+
+/// A date alone, a time alone, or both, as ISO 8601.
+fn excel_date_text(d: &calamine::ExcelDateTime) -> String {
+    if d.is_duration() {
+        return duration_text(d.as_f64());
+    }
+    let (year, month, day, hour, minute, second, milli) = d.to_ymd_hms_milli();
+    let time = format!(
+        "{hour:02}:{minute:02}:{second:02}{}",
+        milliseconds_suffix(milli.into())
+    );
+    if d.as_f64() < 1.0 {
+        time
+    } else if time == "00:00:00" {
+        format!("{year:04}-{month:02}-{day:02}")
     } else {
-        format!("{y:04}-{mo:02}-{d:02}T{h:02}:{m:02}:{s:02}")
+        format!("{year:04}-{month:02}-{day:02}T{time}")
     }
+}
+
+#[cfg(test)]
+fn excel_date(serial: f64, duration: bool) -> String {
+    use calamine::{ExcelDateTime, ExcelDateTimeType};
+    let kind = if duration {
+        ExcelDateTimeType::TimeDelta
+    } else {
+        ExcelDateTimeType::DateTime
+    };
+    excel_date_text(&ExcelDateTime::new(serial, kind, false))
 }
 
 /// Drop trailing empty rows and columns.
