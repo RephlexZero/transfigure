@@ -4,7 +4,7 @@
 
 use super::{Block, Doc, Span};
 
-pub fn read(input: &[u8]) -> Result<Doc, String> {
+pub fn read(input: &[u8], notes: &mut Vec<String>) -> Result<Doc, String> {
     let doc = lopdf::Document::load_mem(input)
         .map_err(|_| "This isn\u{2019}t a readable PDF. It may be damaged")?;
     // Still there after loading only when the file could not be decrypted.
@@ -15,8 +15,10 @@ pub fn read(input: &[u8]) -> Result<Doc, String> {
     pages.sort_unstable();
 
     let mut blocks = Vec::new();
+    let mut backwards = false;
     for page in pages {
         let text = doc.extract_text(&[page]).unwrap_or_default();
+        backwards |= text.chars().any(runs_right_to_left);
         let mut para = String::new();
         for line in text.lines() {
             let line = line.trim();
@@ -37,7 +39,17 @@ pub fn read(input: &[u8]) -> Result<Doc, String> {
     if blocks.is_empty() {
         return Err("No text found in this PDF (it may be scanned images)".into());
     }
+    if backwards {
+        notes.push(
+            "This PDF has Arabic or Hebrew text, which can come out in the wrong order.".into(),
+        );
+    }
     Ok(Doc { blocks })
+}
+
+/// PDFs store these letters in the order they are drawn, left to right.
+fn runs_right_to_left(c: char) -> bool {
+    matches!(c, '\u{590}'..='\u{8ff}' | '\u{fb1d}'..='\u{fdff}' | '\u{fe70}'..='\u{feff}')
 }
 
 fn flush(para: &mut String, blocks: &mut Vec<Block>) {

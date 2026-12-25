@@ -1120,6 +1120,13 @@ def docs():
                 "--outdir", tmp, docs_path("rich.fodt"),
             )  # fmt: skip
             shutil.copy(os.path.join(tmp, "rich." + ext), docs_path("lo." + ext))
+        hebrew = os.path.join(tmp, "hebrew.html")
+        with open(hebrew, "w", encoding="utf-8") as f:
+            f.write('<html dir="rtl"><meta charset="utf-8"><p>שלום עולם</p></html>')
+        run(
+            "soffice", "--headless", "--convert-to", "pdf:writer_web_pdf_Export",
+            "--outdir", DOCS, hebrew,
+        )  # fmt: skip
     finally:
         shutil.rmtree(tmp)
 

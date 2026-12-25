@@ -360,7 +360,7 @@ fn read_format(input: &[u8], from: &str, notes: &mut Vec<String>) -> Result<Doc,
         "docx" => docx::read(input, notes),
         "odt" => odt::read(input, notes),
         "rtf" => rtf::read(input, notes),
-        "pdf" => pdf_in::read(input),
+        "pdf" => pdf_in::read(input, notes),
         _ => Err(format!("Unsupported document format: {from}")),
     }
 }

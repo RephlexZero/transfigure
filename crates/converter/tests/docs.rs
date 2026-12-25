@@ -937,3 +937,13 @@ fn empty_and_mislabelled_files_get_a_plain_reason() {
         assert!(err.starts_with("This"), "{from}: {err}");
     }
 }
+
+#[test]
+fn right_to_left_text_from_a_pdf_comes_with_a_warning() {
+    let out = convert(&fixture("hebrew.pdf"), "pdf", "txt");
+    assert!(
+        out.notes.iter().any(|n| n.contains("Hebrew")),
+        "{:?}",
+        out.notes
+    );
+}
