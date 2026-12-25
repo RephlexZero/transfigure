@@ -4,7 +4,7 @@ use std::cell::{Cell as Flag, RefCell};
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use super::assemble::{Parts, is_empty, normalise, push_text};
+use super::assemble::{Parts, drop_dominant, is_empty, normalise, push_text};
 use super::model::{
     Align, Block, Cell, Dir, Doc, Inline, List, Marks, PageBox, Para, Shift, Style, Table,
 };
@@ -213,8 +213,9 @@ pub fn read(input: &[u8], report: &mut Report) -> Result<Doc, Fault> {
     let text = root
         .find("office:text")
         .ok_or_else(|| "ODT has no text body".to_string())?;
-    let blocks = blocks(text, &ctx, None, 0);
-    let parts = ctx.parts.take();
+    let mut blocks = blocks(text, &ctx, None, 0);
+    let mut parts = ctx.parts.take();
+    drop_dominant(&mut blocks, &mut parts.notes);
     parts.report(report);
     Ok(parts.finish(blocks))
 }

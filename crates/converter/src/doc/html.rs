@@ -41,7 +41,10 @@ pub fn read(html: &str, report: &mut Report) -> Doc {
             .filter(|l| !l.trim().is_empty());
     }
     parts.title = find(&tree, "title").map(|t| collapse(&descendant_text(&t)));
-    let mut reader = Reader { parts: &mut parts };
+    let mut reader = Reader {
+        parts: &mut parts,
+        loader: None,
+    };
     let ctx = Ctx::default();
     let mut blocks = reader.container(&tree, &ctx, 0);
     // The page's own direction, when it says one on its outermost elements.
@@ -59,9 +62,18 @@ pub fn read(html: &str, report: &mut Report) -> Doc {
 /// Blocks from a piece of HTML in the middle of another document, such as
 /// raw HTML in Markdown.
 pub fn read_fragment(html: &str, parts: &mut Parts) -> Vec<Block> {
+    read_with(html, parts, None)
+}
+
+/// Where a picture that is not in the page itself might be found, such as
+/// in the book a chapter belongs to.
+pub type Loader<'l> = &'l dyn Fn(&str) -> Option<Vec<u8>>;
+
+/// Blocks from a piece of HTML, with pictures looked up by `loader`.
+pub fn read_with(html: &str, parts: &mut Parts, loader: Option<Loader>) -> Vec<Block> {
     parts.scripts |= safe::runs_something(html);
     let tree = dom::parse(html);
-    let mut reader = Reader { parts };
+    let mut reader = Reader { parts, loader };
     reader.container(&tree, &Ctx::default(), 0)
 }
 
@@ -120,6 +132,7 @@ struct Ctx {
 
 struct Reader<'p> {
     parts: &'p mut Parts,
+    loader: Option<Loader<'p>>,
 }
 
 fn direction(value: &str) -> Option<Dir> {
@@ -478,7 +491,19 @@ impl Reader<'_> {
             }
             "img" => self.image(node, ctx, run),
             "svg" => {
-                *self.parts.objects.entry("inline drawing").or_default() += 1;
+                // A cover page is often a picture inside a drawing.
+                let held = find(node, "image")
+                    .and_then(|i| i.attr("href"))
+                    .and_then(|src| self.loader.and_then(|load| load(&src)).map(|b| (src, b)));
+                match held {
+                    Some((src, bytes)) => {
+                        let name = src.rsplit('/').next().unwrap_or(&src).to_string();
+                        if let Some(i) = self.parts.add_picture(bytes, "", &name, None) {
+                            run.push(Inline::Picture(i));
+                        }
+                    }
+                    None => *self.parts.objects.entry("inline drawing").or_default() += 1,
+                }
             }
             "math" => {
                 self.parts.equations += 1;
@@ -710,6 +735,13 @@ impl Reader<'_> {
                 } else {
                     alt
                 }),
+            }
+            return;
+        }
+        if let Some(bytes) = self.loader.and_then(|load| load(src)) {
+            let name = src.rsplit('/').next().unwrap_or(src).to_string();
+            if let Some(i) = self.parts.add_picture(bytes, &alt, &name, size) {
+                run.push(Inline::Picture(i));
             }
             return;
         }

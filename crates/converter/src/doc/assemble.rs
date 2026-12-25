@@ -350,3 +350,77 @@ pub fn title_unseen(doc: &Doc) -> bool {
                 .any(|b| matches!(b, Block::Heading { .. }) && block_text(b).trim() == t.trim())
     })
 }
+
+/// A document's own font and size are what most of its text is set in,
+/// whatever its defaults say (word processors often write them on every run
+/// instead). Only text that differs from that keeps a font or a size.
+pub fn drop_dominant(blocks: &mut [Block], notes: &mut [Vec<Block>]) {
+    use std::collections::HashMap;
+    let mut fonts: HashMap<Option<String>, usize> = HashMap::new();
+    let mut sizes: HashMap<Option<u32>, usize> = HashMap::new();
+    let mut count = |inline: &mut Inline| {
+        if let Inline::Text { text, style, .. } = inline
+            && !style.code
+        {
+            let n = text.chars().count();
+            *fonts
+                .entry(style.font.as_deref().map(str::to_string))
+                .or_default() += n;
+            *sizes.entry(style.size.map(f32::to_bits)).or_default() += n;
+        }
+    };
+    each_inline_mut(blocks, &mut count);
+    for note in notes.iter_mut() {
+        each_inline_mut(note, &mut count);
+    }
+    fn most<K: Clone>(counts: &HashMap<K, usize>) -> Option<K> {
+        counts
+            .iter()
+            .max_by_key(|(_, n)| **n)
+            .map(|(k, _)| k.clone())
+    }
+    let font = most(&fonts).flatten();
+    let size = most(&sizes).flatten();
+    if font.is_none() && size.is_none() {
+        return;
+    }
+    let mut strip = |inline: &mut Inline| {
+        if let Inline::Text { style, .. } = inline {
+            if font.is_some() && style.font.as_deref().map(str::to_string) == font {
+                style.font = None;
+            }
+            if size.is_some() && style.size.map(f32::to_bits) == size {
+                style.size = None;
+            }
+        }
+    };
+    each_inline_mut(blocks, &mut strip);
+    for note in notes.iter_mut() {
+        each_inline_mut(note, &mut strip);
+    }
+}
+
+/// Whether every word in a table's first row is set in bold, as the head of
+/// a table is, though the file never says it is.
+pub fn first_row_is_all_bold(table: &super::model::Table) -> bool {
+    let Some(row) = table.rows.first() else {
+        return false;
+    };
+    let mut any = false;
+    for cell in row {
+        let mut blocks = cell.blocks.clone();
+        let mut bold = true;
+        each_inline_mut(&mut blocks, &mut |inline| {
+            if let Inline::Text { text, style, .. } = inline
+                && !text.trim().is_empty()
+            {
+                any = true;
+                bold &= style.bold;
+            }
+        });
+        if !bold {
+            return false;
+        }
+    }
+    any
+}

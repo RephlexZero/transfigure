@@ -364,6 +364,65 @@ def corpus(tmp):
         json.dump(expected, f, indent=1)
 
 
+# ── A book ───────────────────────────────────────────────
+
+CONTAINER = """<?xml version="1.0"?>
+<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>"""
+
+OPF = """<?xml version="1.0" encoding="utf-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="id">
+<metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:identifier id="id">urn:test:book</dc:identifier><dc:title>The Short Book</dc:title><dc:language>en-GB</dc:language></metadata>
+<manifest>
+<item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+<item id="cover" href="text/cover.xhtml" media-type="application/xhtml+xml"/>
+<item id="c1" href="text/ch%201.xhtml" media-type="application/xhtml+xml"/>
+<item id="c2" href="text/ch2.xhtml" media-type="application/xhtml+xml"/>
+<item id="aside" href="text/aside.xhtml" media-type="application/xhtml+xml"/>
+<item id="img" href="images/pic%20one.png" media-type="image/png"/>
+</manifest>
+<spine><itemref idref="cover"/><itemref idref="c1"/><itemref idref="c2"/><itemref idref="aside" linear="no"/></spine>
+</package>"""
+
+
+def xhtml(body, title="x"):
+    return (
+        '<?xml version="1.0" encoding="utf-8"?><!DOCTYPE html>'
+        '<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops">'
+        f"<head><title>{title}</title></head><body>{body}</body></html>"
+    )
+
+
+def book():
+    with zipfile.ZipFile(path("book.epub"), "w") as z:
+        z.writestr("mimetype", "application/epub+zip", zipfile.ZIP_STORED)
+        z.writestr("META-INF/container.xml", CONTAINER, zipfile.ZIP_DEFLATED)
+        z.writestr("OEBPS/content.opf", OPF, zipfile.ZIP_DEFLATED)
+        z.writestr("OEBPS/nav.xhtml", xhtml("<nav><ol><li>Contents Zq98</li></ol></nav>"), zipfile.ZIP_DEFLATED)
+        z.writestr(
+            "OEBPS/text/cover.xhtml",
+            xhtml(
+                '<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 160 100">'
+                '<image width="160" height="100" xlink:href="../images/pic%20one.png"/></svg>'
+            ),
+            zipfile.ZIP_DEFLATED,
+        )
+        z.writestr(
+            "OEBPS/text/ch 1.xhtml",
+            xhtml(
+                "<h1>Chapter Zq41</h1><p>First words Zq42 with a <em>mark</em> and a picture "
+                '<img alt="Checker" src="../images/pic%20one.png"/> then Zq43.</p>'
+            ),
+            zipfile.ZIP_DEFLATED,
+        )
+        z.writestr(
+            "OEBPS/text/ch2.xhtml",
+            xhtml("<h1>Chapter Zq44</h1><p>Second chapter Zq45.</p><ul><li>Item Zq46</li></ul>"),
+            zipfile.ZIP_DEFLATED,
+        )
+        z.writestr("OEBPS/text/aside.xhtml", xhtml("<p>Not in the reading order Zq99.</p>"), zipfile.ZIP_DEFLATED)
+        z.write(path("pic.png"), "OEBPS/images/pic one.png", zipfile.ZIP_STORED)
+
+
 if __name__ == "__main__":
     tmp = tempfile.mkdtemp()
     try:
@@ -375,5 +434,6 @@ if __name__ == "__main__":
         rtl_docx()
         features(tmp)
         corpus(tmp)
+        book()
     finally:
         shutil.rmtree(tmp)

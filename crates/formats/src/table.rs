@@ -81,6 +81,7 @@ pub static FORMATS: &[Format] = &[
     f("txt", &["txt", "text"], "text/plain", Document, false),
     f("odt", &["odt"], "application/vnd.oasis.opendocument.text", Document, false),
     f("rtf", &["rtf"], "application/rtf", Document, false),
+    f("epub", &["epub"], "application/epub+zip", Document, false),
     f("xlsx", &["xlsx", "xlsm"], "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", Table, false),
     f("csv", &["csv"], "text/csv", Table, false),
     f("tsv", &["tsv", "tab"], "text/tab-separated-values", Table, false),

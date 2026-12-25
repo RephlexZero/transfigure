@@ -5,7 +5,9 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use super::assemble::{Parts, hyperlink_target, is_empty, normalise, para as para_of, push_text};
+use super::assemble::{
+    Parts, drop_dominant, hyperlink_target, is_empty, normalise, para as para_of, push_text,
+};
 use super::model::{
     Align, Block, Cell as TableCell, Dir, Inline, List, Marks, PageBox, Para, Shift, Style, Table,
 };
@@ -196,8 +198,9 @@ pub fn read(input: &[u8], report: &mut Report) -> Result<super::model::Doc, Faul
     };
     let mut items = Vec::new();
     body_items(body, &ctx, &mut items);
-    let blocks = group_lists(items);
-    let parts = ctx.parts.take();
+    let mut blocks = group_lists(items);
+    let mut parts = ctx.parts.take();
+    drop_dominant(&mut blocks, &mut parts.notes);
     parts.report(report);
     Ok(parts.finish(blocks))
 }

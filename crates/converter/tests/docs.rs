@@ -1025,6 +1025,35 @@ fn sec_13_no_output_carries_anything_that_runs() {
             "{from} to {to}: {:?}",
             out.notes
         );
+        // What a document or a Markdown file holds runs nothing either.
+        if to == "docx" {
+            // Text that looks like a link is only text; what counts is where
+            // the file's own links go.
+            let rels = String::from_utf8(zip_bytes(
+                &out.files[0].data,
+                "word/_rels/document.xml.rels",
+            ))
+            .unwrap()
+            .to_lowercase();
+            for bad in ["javascript:", "vbscript:", "data:text/html"] {
+                assert!(!rels.contains(bad), "{from} to docx: {bad} in {rels}");
+            }
+            let xml = all_xml(&out.files[0].data).to_lowercase();
+            assert!(
+                !xml.contains("<script") && !xml.contains("onerror=\""),
+                "{from} to docx: {xml}"
+            );
+        }
+        if to == "md" {
+            let text = text_of(&out).to_lowercase();
+            for bad in ["](javascript:", "](vbscript:", "](data:text/html"] {
+                // Typed out as text, with its brackets escaped, it is only words.
+                let live = text
+                    .match_indices(bad)
+                    .any(|(at, _)| !text[..at].ends_with('\\'));
+                assert!(!live, "{from} to md: {bad} in {text}");
+            }
+        }
         if to != "html" {
             continue;
         }
@@ -2190,4 +2219,75 @@ fn rtf_from_word_wordpad_textedit_and_libreoffice_keeps_its_paragraphs_and_no_pi
     let txt = txt_of(&fixture("lo.rtf"), "rtf");
     assert!(!txt.contains("89504e47") && !txt.contains("iVBOR"), "{txt}");
     assert!(txt.contains("😀"), "{txt}");
+}
+
+// ── Books ───────────────────────────────────────────────
+
+#[test]
+fn epub_chapters_come_in_reading_order_with_their_pictures_and_title() {
+    let book = fixture("book.epub");
+    let txt = txt_of(&book, "epub");
+    let tokens: Vec<String> = ["Zq41", "Zq42", "Zq43", "Zq44", "Zq45", "Zq46"]
+        .map(String::from)
+        .to_vec();
+    tokens_in_order(&txt, &tokens).unwrap_or_else(|why| panic!("{why}\n{txt}"));
+    // The page that is not in the reading order, and the contents page that
+    // is not in the spine, are not part of the text.
+    assert!(!txt.contains("Zq99") && !txt.contains("Zq98"), "{txt}");
+    let html = html_of(&book, "epub");
+    assert!(
+        html.contains("<title>The Short Book</title>") && html.contains("<html lang=\"en-GB\">"),
+        "{html}"
+    );
+    // The cover's picture inside a drawing, and the one in the text, even
+    // with a space in their file's name.
+    let pictures = data_pictures(&html);
+    assert_eq!(pictures.len(), 2, "{html}");
+    for (_, bytes) in &pictures {
+        assert_eq!(pixels(bytes), pixels(&fixture("pic.png")));
+    }
+    assert!(html.contains("alt=\"Checker\""), "{html}");
+    let docx = docx_of(&book, "epub");
+    assert_eq!(media(&docx).len(), 2);
+    assert!(convert_file(&book, "epub", "pdf").is_ok());
+}
+
+#[test]
+fn epub_with_copy_protection_is_refused_and_one_with_scrambled_fonts_is_not() {
+    let book = fixture("book.epub");
+    let with_encryption = |algorithm: &str| {
+        use std::io::Write;
+        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(book.clone())).unwrap();
+        let mut out = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        for i in 0..zip.len() {
+            let mut file = zip.by_index(i).unwrap();
+            let name = file.name().unwrap().to_string();
+            let mut bytes = Vec::new();
+            std::io::Read::read_to_end(&mut file, &mut bytes).unwrap();
+            out.start_file(name, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            out.write_all(&bytes).unwrap();
+        }
+        out.start_file(
+            "META-INF/encryption.xml",
+            zip::write::SimpleFileOptions::default(),
+        )
+        .unwrap();
+        let xml = format!(
+            "<encryption xmlns=\"urn:oasis:names:tc:opendocument:xmlns:container\" xmlns:enc=\"http://www.w3.org/2001/04/xmlenc#\"><enc:EncryptedData><enc:EncryptionMethod Algorithm=\"{algorithm}\"/><enc:CipherData><enc:CipherReference URI=\"OEBPS/text/ch2.xhtml\"/></enc:CipherData></enc:EncryptedData></encryption>"
+        );
+        out.write_all(xml.as_bytes()).unwrap();
+        out.finish().unwrap().into_inner()
+    };
+    let locked = with_encryption("http://www.w3.org/2001/04/xmlenc#aes128-cbc");
+    let reason = convert_file(&locked, "epub", "txt").unwrap_err();
+    assert!(reason.contains("copy protection"), "{reason}");
+    assert!(
+        convert_file(
+            &with_encryption("http://www.idpf.org/2008/embedding"),
+            "epub",
+            "txt"
+        )
+        .is_ok()
+    );
 }

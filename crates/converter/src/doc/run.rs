@@ -1,7 +1,8 @@
-use formats::{ABOUT, Fault, Hop, Job, Report};
+use formats::{ABOUT, Code, Fault, Hop, Job, Note, Report};
 
+use super::assemble::first_row_is_all_bold;
 use super::model::{self, Block, Doc};
-use super::{docx, docx_write, html, html_write, markdown, odt, rtf, safe, text};
+use super::{docx, docx_write, epub, html, html_write, markdown, odt, rtf, safe, text};
 use crate::io::{Input, Sink, all, only};
 
 pub fn run(inputs: Vec<Input>, hop: &Hop, _job: &Job, out: &mut dyn Sink) -> Result<Report, Fault> {
@@ -11,7 +12,20 @@ pub fn run(inputs: Vec<Input>, hop: &Hop, _job: &Job, out: &mut dyn Sink) -> Res
     let doc = read(&data, hop.from.as_str(), &mut report)?;
     let made = match hop.to.as_str() {
         ABOUT => return Ok(report),
-        "doc" => doc.write()?,
+        "doc" => {
+            // The document goes on to the PDF writer, which draws no pictures
+            // yet. Take this out when it does.
+            let names: Vec<String> = doc
+                .pictures
+                .iter()
+                .filter(|p| !p.bytes.is_empty())
+                .map(|p| p.alt.clone())
+                .collect();
+            if !names.is_empty() {
+                report.note(Note::of(Code::PicturesDropped, names.len(), names));
+            }
+            doc.write()?
+        }
         "md" => markdown::write(&doc, &mut report).into_bytes(),
         "html" => html_write::write(&doc, &mut report).into_bytes(),
         "txt" => text::write(&doc, &mut report).into_bytes(),
@@ -46,6 +60,11 @@ fn unbold(blocks: &mut [Block]) {
         match block {
             Block::Heading { para, .. } => plain(para),
             Block::Table(table) => {
+                // A first row set in bold is the head of the table, as a
+                // word processor's "Table Heading" style makes it.
+                if table.header_rows == 0 && table.rows.len() > 1 && first_row_is_all_bold(table) {
+                    table.header_rows = 1;
+                }
                 let header = table.header_rows;
                 for (r, row) in table.rows.iter_mut().enumerate() {
                     for cell in row {
@@ -84,6 +103,7 @@ fn read_format(input: &[u8], from: &str, report: &mut Report) -> Result<Doc, Fau
         "docx" => docx::read(input, report),
         "odt" => odt::read(input, report),
         "rtf" => rtf::read(input, report),
+        "epub" => epub::read(input, report),
         "doc" => model::Doc::read(input),
         _ => Err(format!("Unsupported document format: {from}").into()),
     }

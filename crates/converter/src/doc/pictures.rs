@@ -96,7 +96,7 @@ pub fn from_data_url(url: &str) -> Option<Vec<u8>> {
     }
 }
 
-fn percent_decode(text: &str) -> Vec<u8> {
+pub fn percent_decode(text: &str) -> Vec<u8> {
     let bytes = text.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;

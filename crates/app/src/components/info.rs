@@ -28,8 +28,8 @@ const FAMILIES: [Family; 6] = [
     },
     Family {
         name: "Documents",
-        note: "Headings, lists, links and tables survive, but pictures are left out. PDFs are read as text only.",
-        reads: &["docx", "odt", "rtf", "pdf", "md", "html", "txt"],
+        note: "Headings, lists, links, tables and pictures survive, except in PDFs, which are read as text only and written without pictures.",
+        reads: &["docx", "odt", "rtf", "epub", "pdf", "md", "html", "txt"],
     },
     Family {
         name: "Spreadsheets",

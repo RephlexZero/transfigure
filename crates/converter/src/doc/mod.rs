@@ -15,6 +15,8 @@ mod docx_write;
 #[cfg(feature = "doc")]
 mod dom;
 #[cfg(feature = "doc")]
+mod epub;
+#[cfg(feature = "doc")]
 mod html;
 #[cfg(feature = "doc")]
 mod html_write;

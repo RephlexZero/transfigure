@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use encoding_rs::{Encoding, WINDOWS_1252};
 use formats::{Fault, Report};
 
-use super::assemble::{Parts, hyperlink_target, is_empty, normalise, push_text};
+use super::assemble::{Parts, drop_dominant, hyperlink_target, is_empty, normalise, push_text};
 use super::docx::{Item, group_lists};
 use super::model::{Align, Block, Cell, Dir, Doc, Inline, Marks, Para, Shift, Style, Table};
 
@@ -1106,6 +1106,7 @@ impl Reader {
                 }
             });
         }
+        drop_dominant(&mut blocks, &mut self.parts.notes);
         self.parts.report(report);
         self.parts.finish(blocks)
     }
