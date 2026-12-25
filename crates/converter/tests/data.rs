@@ -501,6 +501,13 @@ fn strings_yaml_would_read_as_something_else_are_quoted() {
         "1_000",
         "2024-02-29",
         "2024-02-29 10:00:00",
+        "2024-01-01",
+        "2001-12-14t21:59:43.10-05:00",
+        "190:20:30",
+        "0o17",
+        "0b101",
+        "-.5",
+        ".nan",
         "=",
         "<<",
         "007",
@@ -846,40 +853,1043 @@ fn a_formula_with_a_saved_result_gives_the_result() {
     assert!(out.notes.is_empty(), "{:?}", out.notes);
 }
 
-const FLATTENED: [&str; 2] = [
-    "Formulas became their results.",
-    "Not kept: number formats, merged cells.",
+// ── What a spreadsheet keeps when it becomes one ────────
+
+fn open_xlsx(data: &[u8]) -> calamine::Xlsx<Cursor<Vec<u8>>> {
+    calamine::open_workbook_from_rs(Cursor::new(data.to_vec())).expect("an XLSX workbook")
+}
+
+/// A cell's position from its name: `B2` is row 1, column 1.
+fn at(name: &str) -> (u32, u32) {
+    let letters = name.trim_end_matches(|c: char| c.is_ascii_digit());
+    let column = letters
+        .bytes()
+        .fold(0, |n, b| n * 26 + u32::from(b - b'A' + 1));
+    (
+        name[letters.len()..].parse::<u32>().unwrap() - 1,
+        column - 1,
+    )
+}
+
+fn code_at(book: &mut calamine::Xlsx<Cursor<Vec<u8>>>, sheet: &str, cell: &str) -> String {
+    let styles = book.worksheet_style(sheet).expect("styles");
+    let format = styles.get(at(cell)).and_then(|s| s.number_format.clone());
+    // LibreOffice writes `yyyy\-mm\-dd`; both mean the same.
+    format.map_or("General".into(), |f| f.format_code.replace('\\', ""))
+}
+
+fn value_at(book: &mut calamine::Xlsx<Cursor<Vec<u8>>>, sheet: &str, cell: &str) -> Data {
+    let range = book.worksheet_range(sheet).expect("a sheet");
+    range.get_value(at(cell)).cloned().unwrap_or(Data::Empty)
+}
+
+fn serial(data: &Data) -> (f64, bool) {
+    match data {
+        Data::DateTime(d) => (d.as_f64(), d.is_duration()),
+        other => panic!("not a date or time: {other:?}"),
+    }
+}
+
+fn near(got: f64, expected: f64) {
+    assert!((got - expected).abs() < 1e-9, "{got} is not {expected}");
+}
+
+const SPREADSHEETS: [&str; 3] = ["typed.xlsx", "typed.xls", "typed.ods"];
+
+#[test]
+fn data_15_dates_survive_xls_to_xlsx() {
+    for name in SPREADSHEETS {
+        let out = convert_fixture(name, "xlsx");
+        let mut book = open_xlsx(&out.files[0].data);
+        let expected = [
+            ("B2", 45351.0, false),
+            ("B3", 45352.0 + 12.5 / 24.0, false),
+            ("B4", 45352.0 + 3723.456 / 86400.0, false),
+            ("B5", (8.0 * 3600.0 + 15.0 * 60.0 + 30.0) / 86400.0, false),
+            ("B6", (36.0 * 3600.0 + 5.0 * 60.0 + 7.0) / 86400.0, true),
+            ("B7", 1.0, true),
+        ];
+        for (cell, days, duration) in expected {
+            let (got, is_duration) = serial(&value_at(&mut book, "Types", cell));
+            near(got, days);
+            assert_eq!(is_duration, duration, "{name} {cell}");
+        }
+    }
+}
+
+#[test]
+fn data_15_dates_in_1904_workbooks_come_out_as_the_same_days() {
+    for name in ["typed1904.xlsx", "typed1904.xls"] {
+        let out = convert_fixture(name, "xlsx");
+        let mut book = open_xlsx(&out.files[0].data);
+        near(serial(&value_at(&mut book, "Sheet", "B2")).0, 45351.0);
+        near(
+            serial(&value_at(&mut book, "Sheet", "B3")).0,
+            45352.0 + 12.5 / 24.0 + 15.0 / 86400.0,
+        );
+        near(
+            serial(&value_at(&mut book, "Sheet", "B4")).0,
+            8.25833333333333 / 24.0,
+        );
+        assert!(serial(&value_at(&mut book, "Sheet", "B5")).1, "{name}");
+        let csv = convert_fixture(name, "csv");
+        assert_eq!(
+            text(&csv.files[0]),
+            "kind,value\ndate,2024-02-29\ndatetime,2024-03-01T12:30:15\ntime,08:15:30\nduration,36:05:07\n"
+        );
+    }
+}
+
+#[test]
+fn data_15_number_formats_survive() {
+    for name in SPREADSHEETS {
+        let out = convert_fixture(name, "xlsx");
+        let mut book = open_xlsx(&out.files[0].data);
+        for (cell, format) in [
+            ("B2", "yyyy-mm-dd"),
+            ("B3", "yyyy-mm-dd hh:mm:ss"),
+            ("B4", "yyyy-mm-dd hh:mm:ss.000"),
+            ("B5", "hh:mm:ss"),
+            ("B6", "[h]:mm:ss"),
+            ("B8", "0.0%"),
+            ("B9", "00000"),
+            ("B10", "#,##0.00"),
+            ("B11", "0.00E+00"),
+        ] {
+            assert_eq!(code_at(&mut book, "Types", cell), format, "{name} {cell}");
+        }
+        assert_eq!(value_at(&mut book, "Types", "B8"), Data::Float(0.125));
+        assert_eq!(value_at(&mut book, "Types", "B9"), Data::Float(420.0));
+        assert_eq!(code_at(&mut book, "Calc", "C2"), "0.00", "{name}");
+    }
+}
+
+#[test]
+fn data_15_merged_cells_and_column_widths_survive() {
+    for name in SPREADSHEETS {
+        let out = convert_fixture(name, "xlsx");
+        let mut book = open_xlsx(&out.files[0].data);
+        let merged = book.merge_cells_by_sheet_name("Calc").unwrap();
+        assert_eq!(merged.len(), 1, "{name}");
+        assert_eq!((merged[0].start, merged[0].end), ((3, 0), (3, 1)), "{name}");
+        let widths = [
+            ("xl/worksheets/sheet1.xml", 24.0),
+            ("xl/worksheets/sheet2.xml", 30.0),
+        ];
+        for (path, chars) in widths {
+            let xml = zip_text(&out.files[0].data, path);
+            let width: f64 = xml
+                .split("<col ")
+                .nth(1)
+                .and_then(|col| col.split("width=\"").nth(1))
+                .and_then(|w| w.split('"').next())
+                .and_then(|w| w.parse().ok())
+                .unwrap_or_else(|| panic!("{name} {path}: no column width in {xml}"));
+            // Excel adds a little padding to what the person asked for.
+            assert!((width - chars).abs() < 1.0, "{name} {path}: {width}");
+        }
+    }
+}
+
+fn zip_text(zip: &[u8], path: &str) -> String {
+    let mut zip = zip::ZipArchive::new(Cursor::new(zip)).expect("a zip");
+    let mut text = String::new();
+    std::io::Read::read_to_string(&mut zip.by_name(path).unwrap(), &mut text).unwrap();
+    text
+}
+
+#[test]
+fn data_15_formulas_travel_with_their_saved_results() {
+    for name in SPREADSHEETS {
+        let out = convert_fixture(name, "xlsx");
+        assert!(
+            out.notes.iter().all(|n| !n.contains("formula")),
+            "{name}: {:?}",
+            out.notes
+        );
+        let sheet = zip_text(&out.files[0].data, "xl/worksheets/sheet2.xml");
+        assert!(sheet.contains("<f>A2*B2</f><v>7</v>"), "{name}: {sheet}");
+        assert!(sheet.contains("<f>A3*B3</f><v>21</v>"), "{name}: {sheet}");
+        let mut book = open_xlsx(&out.files[0].data);
+        assert_eq!(
+            book.worksheet_formula("Calc")
+                .unwrap()
+                .get_value(at("C2"))
+                .unwrap(),
+            "A2*B2"
+        );
+    }
+}
+
+#[test]
+fn data_15_booleans_and_errors_survive() {
+    let out = convert_fixture("errors.xlsx", "xlsx");
+    let sheet = zip_text(&out.files[0].data, "xl/worksheets/sheet1.xml");
+    assert_eq!(sheet.matches("t=\"e\"").count(), 7, "{sheet}");
+    let mut book = open_xlsx(&out.files[0].data);
+    let name = book.sheet_names()[0].clone();
+    assert_eq!(value_at(&mut book, &name, "B2").to_string(), "#DIV/0!");
+    let flags = convert(br#"[{"ok":true,"no":false}]"#, "json", "xlsx").unwrap();
+    let sheet = zip_text(&flags.files[0].data, "xl/worksheets/sheet1.xml");
+    assert_eq!(sheet.matches("t=\"b\"").count(), 2, "{sheet}");
+}
+
+#[test]
+fn data_15_three_sheets_with_one_hidden_give_two_files_and_a_note() {
+    for name in SPREADSHEETS {
+        let out = convert_fixture(name, "csv");
+        assert_eq!(labels(&out), ["Types", "Calc"], "{name}");
+        assert_eq!(
+            out.notes,
+            ["1 hidden sheet was left out: Hidden."],
+            "{name}"
+        );
+        assert!(
+            !out.files.iter().any(|f| text(f).contains("SECRET")),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn data_15_zero_padding_formats_apply_to_csv() {
+    for name in SPREADSHEETS {
+        let out = convert_fixture(name, "csv");
+        let types = text(&out.files[0]);
+        assert!(types.contains("padded,00420\n"), "{name}: {types}");
+        assert!(types.contains("percent,0.125\n"), "{name}: {types}");
+        assert!(types.contains("money,1234.5\n"), "{name}: {types}");
+        assert!(types.contains("code,007\n"), "{name}: {types}");
+        assert_eq!(
+            text(&out.files[1]),
+            "qty,price,total\n2,3.5,7.00\n4,5.25,21.00\nmerged across two,,\n"
+        );
+        let as_json = json(&convert_fixture(name, "json"));
+        assert_eq!(as_json["Types"][7]["value"], "00420", "{name}");
+        // One zero-padded number makes the whole column text.
+        assert_eq!(as_json["Types"][6]["value"], "0.125", "{name}");
+    }
+}
+
+#[test]
+fn data_15_long_ids_keep_their_digits_wherever_the_source_has_them() {
+    // A number cell holds a double, so the digits are already gone from the
+    // file; the same ids in text cells are not.
+    let out = convert_fixture("ids.xlsx", "csv");
+    assert_eq!(
+        text(&out.files[0]),
+        "user,tweet_id,as text\nann,1234567890123457000,1234567890123456789\nbob,123456789012345700,123456789012345678\n"
+    );
+    let xlsx = convert_fixture("ids.xlsx", "xlsx");
+    let sheet = &workbook(&xlsx.files[0].data)[0].1;
+    assert_eq!(sheet[1][2], Data::String("1234567890123456789".into()));
+    assert_eq!(sheet[2][2], Data::String("123456789012345678".into()));
+    let big = convert(br#"[{"id":9007199254740993}]"#, "json", "xlsx").unwrap();
+    assert_eq!(
+        big.notes,
+        [
+            "Some numbers have more digits than the new format keeps, so they were written as text: 9007199254740993."
+        ]
+    );
+}
+
+#[test]
+fn data_15_what_cannot_be_carried_over_is_named() {
+    for name in ["styled.xlsx", "styled.ods", "styled.xls"] {
+        let out = convert_fixture(name, "xlsx");
+        assert_eq!(
+            out.notes,
+            ["Not kept: fonts, colours and borders."],
+            "{name}"
+        );
+    }
+    for name in [
+        "typed.xlsx",
+        "typed.xls",
+        "typed.ods",
+        "formulas-saved.xlsx",
+        "merged.xlsx",
+        "dates.xlsx",
+        "order.xlsx",
+    ] {
+        let out = convert_fixture(name, "xlsx");
+        assert!(
+            !out.notes
+                .iter()
+                .any(|n| n.contains("Not kept") || n.contains("became their results")),
+            "{name}: {:?}",
+            out.notes
+        );
+    }
+    let csv = convert_fixture("styled.xlsx", "csv");
+    assert!(csv.notes.is_empty(), "{:?}", csv.notes);
+}
+
+#[test]
+fn data_25_errors_and_truth_values_read_the_same_from_ods_and_xls() {
+    for name in ["calc.ods", "calc.xls"] {
+        let out = convert_fixture(name, "csv");
+        assert_eq!(
+            text(&out.files[0]),
+            "what,result\ndiv,#DIV/0!\nna,#N/A\nvalue,#VALUE!\nyes,true\nno,false\n",
+            "{name}"
+        );
+        let xlsx = convert_fixture(name, "xlsx");
+        let sheet = zip_text(&xlsx.files[0].data, "xl/worksheets/sheet1.xml");
+        assert_eq!(sheet.matches("t=\"e\"").count(), 3, "{name}: {sheet}");
+        assert_eq!(sheet.matches("t=\"b\"").count(), 2, "{name}: {sheet}");
+    }
+}
+
+#[test]
+fn data_16_formulas_without_a_saved_result_stay_text_in_xlsx_too() {
+    let out = convert_fixture("formulas.xlsx", "xlsx");
+    let sheet = &workbook(&out.files[0].data)[0].1;
+    assert_eq!(sheet[1][2], Data::String("=A2*B2".into()));
+    assert!(
+        out.notes.iter().any(|n| n.contains("no saved result")),
+        "{:?}",
+        out.notes
+    );
+}
+
+// ── JSON as APIs and log files write it ─────────────────
+
+#[test]
+fn data_20_an_object_with_one_list_becomes_that_lists_rows() {
+    let paged = br#"{"count":2,"next":null,"results":[{"id":1,"name":"a"},{"id":2,"name":"b"}]}"#;
+    let out = convert(paged, "json", "csv").unwrap();
+    assert_eq!(text(&out.files[0]), "id,name\n1,a\n2,b\n");
+    assert_eq!(out.notes, ["The rows come from the list “results”."]);
+    let wrapped = convert(br#"{"data":[{"x":1},{"x":2}]}"#, "json", "csv").unwrap();
+    assert_eq!(text(&wrapped.files[0]), "x\n1\n2\n");
+    assert_eq!(wrapped.notes, ["The rows come from the list “data”."]);
+}
+
+#[test]
+fn data_20_an_object_that_is_not_just_a_wrapper_stays_one_row() {
+    let two_lists = br#"{"a":[{"x":1}],"b":[{"y":2}]}"#;
+    let out = convert(two_lists, "json", "csv").unwrap();
+    assert_eq!(text(&out.files[0]).lines().count(), 2);
+    assert!(out.notes.is_empty(), "{:?}", out.notes);
+    let tags = br#"{"name":"n","tags":["a","b"]}"#;
+    let out = convert(tags, "json", "csv").unwrap();
+    assert_eq!(text(&out.files[0]), "name,tags\nn,a; b\n");
+    assert!(out.notes.is_empty(), "{:?}", out.notes);
+}
+
+#[test]
+fn data_20_json_lines_are_read_one_value_to_a_line() {
+    for lines in [
+        "{\"a\":1,\"b\":\"x\"}\n{\"a\":2,\"b\":\"y\"}\n",
+        "{\"a\":1,\"b\":\"x\"}\r\n\r\n{\"a\":2,\"b\":\"y\"}",
+        "{\"a\":1,\"b\":\"x\"}{\"a\":2,\"b\":\"y\"}",
+    ] {
+        let out = convert(lines.as_bytes(), "json", "csv").unwrap();
+        assert_eq!(text(&out.files[0]), "a,b\n1,x\n2,y\n", "{lines:?}");
+        let as_json = convert(lines.as_bytes(), "json", "json").unwrap();
+        assert_eq!(
+            json(&as_json),
+            serde_json::json!([{"a":1,"b":"x"},{"a":2,"b":"y"}])
+        );
+    }
+}
+
+#[test]
+fn data_20_a_broken_line_is_still_an_error_and_one_value_is_still_one_value() {
+    let err = convert(b"{\"a\":1}\n{oops\n", "json", "csv").unwrap_err();
+    assert!(err.starts_with("Invalid JSON"), "{err}");
+    let single = convert(b"{\"a\":1}\n", "json", "json").unwrap();
+    assert_eq!(json(&single), serde_json::json!({"a": 1}));
+}
+
+#[test]
+fn data_20_json_lines_files_are_recognised_by_their_endings() {
+    let rows = b"{\"a\":1}\n{\"a\":2}\n";
+    for name in ["rows.jsonl", "rows.ndjson", "ROWS.NDJSON"] {
+        let seen = formats::sniff(rows, rows, name);
+        assert_eq!(seen.id, Some("json"), "{name}");
+        assert!(seen.refuse.is_none(), "{name}");
+    }
+}
+
+// ── YAML tags ───────────────────────────────────────────
+
+#[test]
+fn data_23_cloudformation_short_tags_become_their_json_form() {
+    let yaml = "Resources:\n  Bucket:\n    Properties:\n      Name: !Ref Names\n      Arn: !GetAtt a.b\n      Other: !GetAtt [c, d]\n      Label: !Sub \"x-${Names}\"\n      Joined: !Join [\",\", [!Ref A, \"z\"]]\n      Env: !If [Prod, !Ref P, !Ref Q]\n      Gate: !Condition IsProd\n";
+    let out = convert(yaml.as_bytes(), "yaml", "json").unwrap();
+    assert!(out.notes.is_empty(), "{:?}", out.notes);
+    let properties = &json(&out)["Resources"]["Bucket"]["Properties"];
+    assert_eq!(properties["Name"], serde_json::json!({"Ref": "Names"}));
+    assert_eq!(
+        properties["Arn"],
+        serde_json::json!({"Fn::GetAtt": ["a", "b"]})
+    );
+    assert_eq!(
+        properties["Other"],
+        serde_json::json!({"Fn::GetAtt": ["c", "d"]})
+    );
+    assert_eq!(
+        properties["Label"],
+        serde_json::json!({"Fn::Sub": "x-${Names}"})
+    );
+    assert_eq!(
+        properties["Joined"],
+        serde_json::json!({"Fn::Join": [",", [{"Ref": "A"}, "z"]]})
+    );
+    assert_eq!(
+        properties["Env"],
+        serde_json::json!({"Fn::If": ["Prod", {"Ref": "P"}, {"Ref": "Q"}]})
+    );
+    assert_eq!(
+        properties["Gate"],
+        serde_json::json!({"Condition": "IsProd"})
+    );
+}
+
+#[test]
+fn data_23_any_other_tag_is_dropped_with_its_name_and_its_value_kept() {
+    let out = convert(
+        b"a: !Custom thing\nb: !!binary aGVsbG8=\nc: !Custom more\n",
+        "yaml",
+        "json",
+    )
+    .unwrap();
+    assert_eq!(
+        json(&out),
+        serde_json::json!({"a": "thing", "b": "aGVsbG8=", "c": "more"})
+    );
+    assert_eq!(out.notes.len(), 1, "{:?}", out.notes);
+    assert!(
+        out.notes[0]
+            .starts_with("YAML tags were left out and their values kept: !Custom, !!binary"),
+        "{:?}",
+        out.notes
+    );
+}
+
+// ── Keys and lists that flatten into the same thing ─────
+
+#[test]
+fn data_24_clashing_flattened_names_keep_apart_and_are_named() {
+    let out = convert(br#"[{"a.b":1,"a":{"b":2}}]"#, "json", "csv").unwrap();
+    assert_eq!(text(&out.files[0]), "a.b,a.b_2\n1,2\n");
+    assert_eq!(
+        out.notes,
+        ["Some names had to change to fit the new format: a.b_2."]
+    );
+}
+
+#[test]
+fn data_24_a_list_whose_item_holds_a_semicolon_is_written_as_json() {
+    let out = convert(
+        br#"[{"k":["a; b","c"]},{"k":["a","b; c"]},{"k":["a","b","c"]}]"#,
+        "json",
+        "csv",
+    )
+    .unwrap();
+    let rows: Vec<Vec<String>> = csv::Reader::from_reader(out.files[0].data.as_slice())
+        .records()
+        .map(|r| r.unwrap().iter().map(String::from).collect())
+        .collect();
+    assert_eq!(rows[0][0], r#"["a; b","c"]"#);
+    assert_eq!(rows[1][0], r#"["a","b; c"]"#);
+    assert_eq!(rows[2][0], "a; b; c");
+}
+
+#[test]
+fn data_24_repeated_and_blank_csv_headers_say_they_were_renamed() {
+    let out = convert(b"a,a,\n1,2,3\n", "csv", "json").unwrap();
+    assert_eq!(
+        json(&out),
+        serde_json::json!([{"a": 1, "a_2": 2, "column_3": 3}])
+    );
+    assert_eq!(
+        out.notes,
+        ["Some names had to change to fit the new format: a_2, column_3."]
+    );
+}
+
+// ── Text a spreadsheet would run ────────────────────────
+
+const RISKY: [&str; 6] = [
+    "=1+1",
+    "@SUM(A1)",
+    "+1-800-555-0100",
+    "-2+3",
+    "-SUM(A1)",
+    "\tx",
+];
+const SAFE: [&str; 6] = [
+    "-5",
+    "+5",
+    "-5.25",
+    "+44 20 7946 0958",
+    "+44 (0) 20 7946 0958",
+    "a=b",
 ];
 
 #[test]
-fn a_spreadsheet_that_loses_formulas_or_formatting_in_xlsx_says_so_once() {
-    for name in ["formulas-saved.xlsx", "merged.xlsx", "dates.xlsx"] {
-        let out = convert_fixture(name, "xlsx");
-        for said in FLATTENED {
-            assert_eq!(
-                out.notes.iter().filter(|n| *n == said).count(),
-                1,
-                "{name}: {:?}",
-                out.notes
+fn data_26_text_that_starts_like_a_formula_is_kept_exactly_and_counted() {
+    let rows: Vec<Value> = RISKY
+        .iter()
+        .chain(&SAFE)
+        .map(|v| serde_json::json!({ "v": v }))
+        .collect();
+    let source = serde_json::to_vec(&rows).unwrap();
+    for to in ["csv", "tsv"] {
+        let out = convert(&source, "json", to).unwrap();
+        let body = text(&out.files[0]);
+        for value in RISKY.iter().chain(&SAFE) {
+            let shown = if to == "tsv" {
+                value.replace('\t', " ")
+            } else {
+                (*value).to_string()
+            };
+            assert!(
+                body.contains(&shown),
+                "{to}: {value:?} is missing from {body:?}"
+            );
+        }
+        assert_eq!(out.notes.len(), 1, "{to}: {:?}", out.notes);
+        assert!(
+            out.notes[0].starts_with("Some text starts like a formula, and a spreadsheet program may run it when it opens this file: =1+1, @SUM(A1), +1-800-555-0100 and 3 more."),
+            "{to}: {:?}",
+            out.notes
+        );
+    }
+}
+
+#[test]
+fn data_26_numbers_and_phone_numbers_are_not_formulas() {
+    let numbers = convert(
+        br#"[{"n":-5,"p":"+44 20 7946 0958","q":"-12.5"}]"#,
+        "json",
+        "csv",
+    )
+    .unwrap();
+    assert!(numbers.notes.is_empty(), "{:?}", numbers.notes);
+    let from_csv = convert(b"a,b\n-5,+44 20 7946 0958\n", "csv", "csv").unwrap();
+    assert!(from_csv.notes.is_empty(), "{:?}", from_csv.notes);
+    let xlsx = convert(br#"[{"v":"=1+1"}]"#, "json", "xlsx").unwrap();
+    assert!(xlsx.notes.is_empty(), "{:?}", xlsx.notes);
+    let stored = &workbook(&xlsx.files[0].data)[0].1;
+    assert_eq!(stored[1][0], Data::String("=1+1".into()));
+}
+
+// ── Values through the other structured formats and back ─
+
+/// A fixed, small random number generator, so that a failure can be repeated.
+struct Rng(u64);
+
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+
+    fn below(&mut self, n: usize) -> usize {
+        (self.next() % n as u64) as usize
+    }
+
+    fn pick<'a>(&mut self, of: &[&'a str]) -> &'a str {
+        of[self.below(of.len())]
+    }
+}
+
+const WORDS: [&str; 34] = [
+    "alpha",
+    "beta",
+    "NO",
+    "yes",
+    "Null",
+    "~",
+    "1:20",
+    "0o17",
+    "1e3",
+    "2024-01-01",
+    "=",
+    "<<",
+    "007",
+    "a: b",
+    "# c",
+    "- x",
+    "x y",
+    "tab\there",
+    "two\nlines",
+    "quote\"s",
+    "it's",
+    "back\\slash",
+    "é",
+    "日本",
+    "<tag>",
+    "a&b",
+    "",
+    " padded",
+    "ends ",
+    "true",
+    "12",
+    "1.50",
+    "@home",
+    "{y}",
+];
+const KEYS: [&str; 18] = [
+    "a",
+    "b",
+    "name",
+    "id",
+    "first name",
+    "x-y",
+    "k.1",
+    "É",
+    "",
+    "1st",
+    "@attr",
+    "#text",
+    "no",
+    "y",
+    "a:b",
+    "_u",
+    "ns:tag",
+    "<<",
+];
+
+fn generate_string(rng: &mut Rng) -> String {
+    let mut text = rng.pick(&WORDS).to_string();
+    if rng.below(4) == 0 {
+        text.push_str(rng.pick(&WORDS));
+    }
+    text
+}
+
+fn generate_number(rng: &mut Rng) -> Value {
+    match rng.below(4) {
+        0 => Value::from(rng.next() as i64),
+        1 => Value::from(rng.below(2000) as i64 - 1000),
+        2 => {
+            let f = (rng.below(2_000_000) as f64 - 1e6) / 1000.0;
+            serde_json::Number::from_f64(f)
+                .filter(|_| f.fract() != 0.0)
+                .map_or(Value::from(1), Value::Number)
+        }
+        _ => serde_json::from_str("18446744073709551615").unwrap(),
+    }
+}
+
+fn generate(rng: &mut Rng, depth: usize) -> Value {
+    let kinds = if depth >= 4 { 5 } else { 8 };
+    match rng.below(kinds) {
+        0 => Value::Null,
+        1 => Value::Bool(rng.below(2) == 0),
+        2 | 3 => generate_number(rng),
+        4 => Value::String(generate_string(rng)),
+        5 | 6 => Value::Array(
+            (0..rng.below(4))
+                .map(|_| generate(rng, depth + 1))
+                .collect(),
+        ),
+        _ => {
+            let mut object = serde_json::Map::new();
+            for _ in 0..rng.below(4) {
+                object.insert(rng.pick(&KEYS).to_string(), generate(rng, depth + 1));
+            }
+            Value::Object(object)
+        }
+    }
+}
+
+fn through(value: &Value, from: &str, to: &str) -> Result<(Vec<u8>, Vec<String>), String> {
+    let out = convert(value.to_string().as_bytes(), from, to)?;
+    Ok((out.files[0].data.clone(), out.notes))
+}
+
+/// What a round trip through XML gives back when it can keep the shape: every
+/// scalar has become its text, and nothing else has changed.
+fn as_text(value: &Value) -> Value {
+    match value {
+        Value::Array(a) => Value::Array(a.iter().map(as_text).collect()),
+        Value::Object(o) => Value::Object(o.iter().map(|(k, v)| (k.clone(), as_text(v))).collect()),
+        Value::Bool(_) | Value::Number(_) => {
+            Value::String(value.to_string().trim_matches('"').to_string())
+        }
+        other => other.clone(),
+    }
+}
+
+fn xml_name(key: &str) -> bool {
+    key.chars()
+        .next()
+        .is_some_and(|c| c.is_alphabetic() || c == '_')
+        && key
+            .chars()
+            .all(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '.'))
+}
+
+/// One element holds the whole file; anything else goes under `<root>`.
+fn xml_root(value: &Value) -> bool {
+    value
+        .as_object()
+        .is_some_and(|o| o.len() == 1 && !o.values().any(Value::is_array))
+}
+
+fn xml_holds(value: &Value) -> bool {
+    match value {
+        // The key is the name of the one element, whatever it looks like.
+        Value::Object(o) if xml_root(value) => {
+            o.iter().all(|(k, v)| xml_name(k) && xml_holds_inside(v))
+        }
+        Value::Object(o) => !o.is_empty() && xml_children(o),
+        _ => false,
+    }
+}
+
+/// Keys are names, or `@name` with a text for an attribute, or `#text` for
+/// the text of an element that has attributes and nothing else.
+fn xml_children(o: &serde_json::Map<String, Value>) -> bool {
+    let only_attributes = o.keys().any(|k| k.starts_with('@'))
+        && o.keys().all(|k| k == "#text" || k.starts_with('@'));
+    o.iter()
+        .all(|(k, v)| match (k.as_str(), k.strip_prefix('@')) {
+            ("#text", _) => {
+                only_attributes
+                    && match v {
+                        Value::String(s) => !s.is_empty() && s.trim() == s && !s.contains('\r'),
+                        Value::Bool(_) | Value::Number(_) => true,
+                        _ => false,
+                    }
+            }
+            (_, Some(attribute)) => {
+                xml_name(attribute)
+                    && !attribute.contains(':')
+                    && matches!(v, Value::String(_) | Value::Bool(_) | Value::Number(_))
+            }
+            _ => xml_name(k) && xml_holds_inside(v),
+        })
+}
+
+fn xml_holds_inside(value: &Value) -> bool {
+    match value {
+        Value::String(s) => s.trim() == s && !s.contains('\r'),
+        Value::Array(items) => {
+            items.len() >= 2 && items.iter().all(|i| !i.is_array() && xml_holds_inside(i))
+        }
+        Value::Object(o) => !o.is_empty() && xml_children(o),
+        _ => true,
+    }
+}
+
+fn toml_holds(value: &Value) -> bool {
+    fn inside(value: &Value) -> bool {
+        match value {
+            Value::Null => false,
+            Value::Number(n) => n.as_i64().is_some() || n.to_string().contains('.'),
+            Value::Array(a) => a.iter().all(inside),
+            Value::Object(o) => o.values().all(inside),
+            _ => true,
+        }
+    }
+    value.is_object() && inside(value)
+}
+
+#[test]
+fn ten_thousand_generated_values_come_back_from_yaml_toml_and_xml_or_say_why_not() {
+    let mut rng = Rng(0x2545_f491_4f6c_dd1d);
+    let (mut held, mut noted) = ([0; 3], [0; 3]);
+    for case in 0..10_000 {
+        let mut value = generate(&mut rng, 0);
+        if rng.below(2) == 0 && !value.is_object() {
+            let mut wrapped = serde_json::Map::new();
+            wrapped.insert(rng.pick(&["root", "doc", "a"]).into(), value);
+            value = Value::Object(wrapped);
+        }
+        for (i, (to, holds)) in [
+            ("yaml", true),
+            ("toml", toml_holds(&value)),
+            ("xml", value.is_object() && xml_holds(&value)),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let (data, notes) =
+                through(&value, "json", to).unwrap_or_else(|e| panic!("{case} {to} {value}: {e}"));
+            if holds {
+                let (back, _) = through_bytes(&data, to);
+                let expected = match (to, xml_root(&value)) {
+                    ("xml", true) => as_text(&value),
+                    ("xml", false) => serde_json::json!({ "root": as_text(&value) }),
+                    _ => value.clone(),
+                };
+                assert_eq!(
+                    back,
+                    expected,
+                    "case {case}, {to}: {value}\n{}",
+                    String::from_utf8_lossy(&data)
+                );
+                held[i] += 1;
+            } else {
+                assert!(
+                    !notes.is_empty(),
+                    "case {case}: {to} changed {value} and said nothing:\n{}",
+                    String::from_utf8_lossy(&data)
+                );
+                noted[i] += 1;
+            }
+        }
+    }
+    assert!(
+        held.iter().all(|n| *n > 500),
+        "too few values could be held: {held:?}"
+    );
+    assert!(
+        noted[1] > 500 && noted[2] > 500,
+        "too few values were noted: {noted:?}"
+    );
+}
+
+fn through_bytes(data: &[u8], from: &str) -> (Value, Vec<String>) {
+    let out = convert(data, from, "json")
+        .unwrap_or_else(|e| panic!("{from}: {e}\n{}", String::from_utf8_lossy(data)));
+    (json(&out), out.notes)
+}
+
+#[test]
+fn the_namespaces_of_an_atom_feed_and_an_svg_survive_a_trip_through_json() {
+    let atom = r#"<feed xmlns="http://www.w3.org/2005/Atom" xmlns:media="http://search.yahoo.com/mrss/"><title>Log</title><entry><title>One</title><media:thumbnail url="a.png"/></entry><entry><title>Two</title></entry></feed>"#;
+    let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="10" height="10"><use xlink:href="#a"/><rect width="5" height="5"/></svg>"##;
+    for (source, declarations) in [
+        (
+            atom,
+            &[
+                r#"xmlns="http://www.w3.org/2005/Atom""#,
+                r#"xmlns:media="http://search.yahoo.com/mrss/""#,
+                "<media:thumbnail",
+            ][..],
+        ),
+        (
+            svg,
+            &[
+                r#"xmlns="http://www.w3.org/2000/svg""#,
+                r#"xmlns:xlink="http://www.w3.org/1999/xlink""#,
+                r##"xlink:href="#a""##,
+            ][..],
+        ),
+    ] {
+        let as_json = convert(source.as_bytes(), "xml", "json").unwrap();
+        let back = convert(&as_json.files[0].data, "json", "xml").unwrap();
+        let xml = text(&back.files[0]);
+        for expected in declarations {
+            assert!(xml.contains(expected), "{expected} is missing from {xml}");
+        }
+        assert!(back.notes.is_empty(), "{:?}", back.notes);
+    }
+}
+
+// ── Archives ────────────────────────────────────────────
+
+fn archive_of(files: &[(&str, Vec<u8>)], to: &str) -> (Vec<u8>, Vec<String>) {
+    let inputs = files
+        .iter()
+        .map(|(name, data)| converter::io::Input::new(*name, "txt", data.clone()))
+        .collect();
+    let hop = formats::Hop {
+        engine: formats::Engine::Archive,
+        from: "txt".into(),
+        to: to.into(),
+    };
+    let mut out = converter::io::Files::default();
+    let report = converter::run(inputs, &hop, &formats::Job::default(), &mut out).unwrap();
+    assert_eq!(out.files.len(), 1);
+    assert_eq!(out.files[0].0, format!("Transfigure.{to}"));
+    let notes = report.notes.iter().map(formats::Note::words).collect();
+    (out.files.remove(0).1, notes)
+}
+
+fn zip_names(zip: &[u8]) -> Vec<String> {
+    let archive = zip::ZipArchive::new(Cursor::new(zip)).expect("a zip");
+    archive
+        .file_names()
+        .flatten()
+        .map(|n| n.to_string())
+        .collect()
+}
+
+fn tar_names(tar: &[u8]) -> Vec<String> {
+    tar::Archive::new(tar)
+        .entries()
+        .unwrap()
+        .map(|e| e.unwrap().path().unwrap().to_string_lossy().into_owned())
+        .collect()
+}
+
+fn gunzip(data: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    std::io::Read::read_to_end(&mut flate2::read::GzDecoder::new(data), &mut out).unwrap();
+    out
+}
+
+fn unxz(data: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    std::io::Read::read_to_end(&mut lzma_rust2::XzReader::new(data, false), &mut out).unwrap();
+    out
+}
+
+const AWKWARD: [&str; 10] = [
+    "tree/a/b/IMG.png",
+    "..\\..\\evil.csv",
+    "C:\\Users\\Public\\x.csv",
+    "back:slash*name?.txt",
+    "trailing.",
+    "spaced ",
+    "CON.txt",
+    "Photo.JPG",
+    "photo.jpg",
+    "tree/a/b/IMG.png",
+];
+
+fn assert_safe_and_unique(names: &[String]) {
+    assert_eq!(names.len(), AWKWARD.len(), "{names:?}");
+    for name in names {
+        assert!(!name.contains(['\\', ':', '*', '?']), "{name}");
+        assert!(
+            !name.starts_with('/') && !name.split('/').any(|p| p == ".." || p == "."),
+            "{name}"
+        );
+        assert!(!name.split('/').any(|p| p.ends_with(['.', ' '])), "{name}");
+        assert!(!name.split('/').any(|p| p.starts_with("CON")), "{name}");
+    }
+    let mut lowered: Vec<String> = names.iter().map(|n| n.to_lowercase()).collect();
+    lowered.sort();
+    lowered.dedup();
+    assert_eq!(lowered.len(), names.len(), "{names:?}");
+}
+
+#[test]
+fn archives_keep_folders_and_clean_and_number_their_names() {
+    let files: Vec<(&str, Vec<u8>)> = AWKWARD
+        .iter()
+        .map(|n| (*n, n.as_bytes().to_vec()))
+        .collect();
+    for to in ["zip", "tar.gz", "tar.xz"] {
+        let (data, notes) = archive_of(&files, to);
+        let names = match to {
+            "zip" => zip_names(&data),
+            "tar.gz" => tar_names(&gunzip(&data)),
+            _ => tar_names(&unxz(&data)),
+        };
+        assert_safe_and_unique(&names);
+        assert_eq!(names[0], "tree/a/b/IMG.png", "{to}");
+        assert_eq!(names[9], "tree/a/b/IMG (2).png", "{to}");
+        assert!(
+            names.contains(&"photo (2).jpg".to_string())
+                || names.contains(&"Photo (2).JPG".to_string()),
+            "{names:?}"
+        );
+        assert!(names.contains(&"evil.csv".to_string()), "{names:?}");
+        assert_eq!(notes.len(), 1, "{to}: {notes:?}");
+        assert!(
+            notes[0].starts_with("Some files were renamed inside the archive"),
+            "{notes:?}"
+        );
+    }
+    let (sevenz, notes) = archive_of(&files, "7z");
+    assert_eq!(&sevenz[..6], b"7z\xbc\xaf\x27\x1c");
+    assert_eq!(notes.len(), 1);
+    let listed =
+        sevenz_rust2::Archive::read(&mut Cursor::new(&sevenz), &sevenz_rust2::Password::empty())
+            .unwrap();
+    let names: Vec<String> = listed.files.iter().map(|f| f.name.clone()).collect();
+    assert_safe_and_unique(&names);
+    assert_eq!(names[9], "tree/a/b/IMG (2).png");
+}
+
+#[test]
+fn zip_stores_what_is_packed_already_and_deflates_the_rest() {
+    let packed: Vec<u8> = (0..20_000u32)
+        .map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8)
+        .collect();
+    let text = "the same line, again and again\n".repeat(2000).into_bytes();
+    let files = [
+        ("photo.JPG", packed.clone()),
+        ("scan.pdf", packed.clone()),
+        ("book.xlsx", packed.clone()),
+        ("notes.txt", text.clone()),
+        ("data.csv", text.clone()),
+    ];
+    let (data, _) = archive_of(&files, "zip");
+    let mut archive = zip::ZipArchive::new(Cursor::new(&data)).unwrap();
+    for (i, (name, original)) in files.iter().enumerate() {
+        let mut entry = archive.by_index(i).unwrap();
+        let method = entry.compression();
+        let mut body = Vec::new();
+        std::io::Read::read_to_end(&mut entry, &mut body).unwrap();
+        assert_eq!(&body, original, "{name}");
+        let expected = if i < 3 {
+            zip::CompressionMethod::Stored
+        } else {
+            zip::CompressionMethod::Deflated
+        };
+        assert_eq!(method, expected, "{name}");
+        if i >= 3 {
+            assert!(
+                entry.compressed_size() * 10 < entry.size(),
+                "{name} was not deflated"
             );
         }
     }
 }
 
 #[test]
-fn no_flattening_note_when_nothing_was_flattened() {
-    for (name, to) in [
-        ("order.xlsx", "xlsx"),
-        ("formulas-saved.xlsx", "csv"),
-        ("merged.xlsx", "csv"),
-        ("dates.xlsx", "json"),
-    ] {
-        let out = convert_fixture(name, to);
-        assert!(
-            !out.notes.iter().any(|n| FLATTENED.contains(&n.as_str())),
-            "{name} to {to}"
-        );
+fn a_tar_xz_of_text_is_much_smaller_and_reads_back() {
+    let text: Vec<u8> = (0..40_000)
+        .flat_map(|i| format!("row {} of {}, value {}\n", i, i % 7, i % 13).into_bytes())
+        .collect();
+    let (xz, _) = archive_of(
+        &[("log.txt", text.clone()), ("again.txt", text.clone())],
+        "tar.xz",
+    );
+    assert!(
+        xz.len() * 100 < text.len() * 40 * 2,
+        "{} bytes for {}",
+        xz.len(),
+        text.len() * 2
+    );
+    let tarball = unxz(&xz);
+    let mut tar = tar::Archive::new(tarball.as_slice());
+    let mut bodies = Vec::new();
+    for entry in tar.entries().unwrap() {
+        let mut body = Vec::new();
+        std::io::Read::read_to_end(&mut entry.unwrap(), &mut body).unwrap();
+        bodies.push(body);
     }
-    let from_csv = convert(b"a,b\n1,2\n", "csv", "xlsx").unwrap();
-    assert!(from_csv.notes.is_empty());
+    assert_eq!(bodies, [text.clone(), text]);
+    let (gz, _) = archive_of(&[("a.txt", b"hello".to_vec())], "tar.gz");
+    let tarball = gunzip(&gz);
+    let mut tar = tar::Archive::new(tarball.as_slice());
+    let mut body = String::new();
+    std::io::Read::read_to_string(
+        &mut tar.entries().unwrap().next().unwrap().unwrap(),
+        &mut body,
+    )
+    .unwrap();
+    assert_eq!(body, "hello");
+}
+
+#[test]
+fn a_zip_of_more_than_65535_files_is_a_zip64_that_reads_back() {
+    let files: Vec<(String, Vec<u8>)> = (0..66_000)
+        .map(|i| (format!("d{}/f{i}.jpg", i % 50), vec![b'x'; 3]))
+        .collect();
+    let borrowed: Vec<(&str, Vec<u8>)> =
+        files.iter().map(|(n, d)| (n.as_str(), d.clone())).collect();
+    let (data, notes) = archive_of(&borrowed, "zip");
+    assert!(notes.is_empty(), "{notes:?}");
+    let archive = zip::ZipArchive::new(Cursor::new(&data)).unwrap();
+    assert_eq!(archive.len(), 66_000);
+    assert!(
+        data.windows(4).any(|w| w == b"PK\x06\x06"),
+        "no ZIP64 end of central directory"
+    );
 }

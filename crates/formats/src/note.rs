@@ -55,6 +55,8 @@ pub enum Code {
     PasswordRemoved,
     FieldsRenamed,
     BookmarksDropped,
+    NullsDropped,
+    ShapeChanged,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -297,6 +299,13 @@ impl Note {
             Code::PasswordRemoved => "The copy has no password.".into(),
             Code::FieldsRenamed => with("Form fields with the same name were renamed"),
             Code::BookmarksDropped => left_out("bookmark", "bookmarks"),
+            Code::NullsDropped => {
+                with("This format has no empty value, so the keys that held one were left out")
+            }
+            Code::ShapeChanged => with(
+                "Some lists, empty values or spaces can’t be kept exactly in this format, so they \
+                 came out a little different",
+            ),
         }
     }
 }
