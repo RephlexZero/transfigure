@@ -17,24 +17,36 @@ pub fn run(inputs: Vec<Input>, hop: &Hop, _job: &Job, out: &mut dyn Sink) -> Res
     {
         let label = (from == "xml").then(|| text::declared(&data)).flatten();
         let (text, guess) = text::decode(&data, label.as_deref())?;
-        let (made, lost) = write_noted(&read(&text, from)?, to)?;
+        let (value, kept) = read_noted(&text, from)?;
+        let (made, lost) = write_noted(&value, to)?;
         out.file(&names::output(&input.name, to), made.as_bytes())?;
         return Ok(Report::from(
-            guess.into_iter().chain(lost).collect::<Vec<_>>(),
+            guess
+                .into_iter()
+                .chain(kept)
+                .chain(lost)
+                .collect::<Vec<_>>(),
         ));
     }
     table::convert(&data, &input.name, from, to, out)
 }
 
+#[cfg(test)]
 fn read(text: &str, from: &str) -> Result<Value, Fault> {
+    read_noted(text, from).map(|(value, _)| value)
+}
+
+/// The value, and a note for anything the file said that JSON's model drops.
+fn read_noted(text: &str, from: &str) -> Result<(Value, Vec<Note>), Fault> {
+    let plain = |value| (value, Vec::new());
     match from {
-        "json" => table::parse_json(text),
+        "json" => table::parse_json(text).map(plain),
         "yaml" => read_yaml(text),
         "toml" => {
             let v: toml::Value = toml::from_str(text).map_err(|e| format!("Invalid TOML: {e}"))?;
-            Ok(from_toml(v))
+            Ok(plain(from_toml(v)))
         }
-        "xml" => Ok(from_xml(&xml::parse_strict(text)?)),
+        "xml" => Ok(plain(from_xml(&xml::parse_strict(text)?))),
         _ => Err(format!("Unsupported data format: {from}").into()),
     }
 }
@@ -62,26 +74,100 @@ fn write_noted(value: &Value, to: &str) -> Result<(String, Vec<Note>), Fault> {
 
 // ── YAML ────────────────────────────────────────────────
 
-fn read_yaml(text: &str) -> Result<Value, Fault> {
+fn read_yaml(text: &str) -> Result<(Value, Vec<Note>), Fault> {
     use serde::Deserialize;
     let mut docs = Vec::new();
+    let mut dropped = Vec::new();
     for doc in serde_yaml_ng::Deserializer::from_str(text) {
         let mut v =
             serde_yaml_ng::Value::deserialize(doc).map_err(|e| format!("Invalid YAML: {e}"))?;
         v.apply_merge().map_err(|_| {
             "This YAML file has a merge key (<<) that doesn’t point to a mapping.".to_string()
         })?;
-        docs.push(from_yaml(v));
+        docs.push(from_yaml(v, &mut dropped));
     }
-    Ok(match docs.len() {
+    let value = match docs.len() {
         0 => Value::Null,
         1 => docs.pop().expect("one"),
         // A multi-document stream becomes an array of documents.
         _ => Value::Array(docs),
-    })
+    };
+    dropped.extend(standard_tags(text));
+    let notes = if dropped.is_empty() {
+        Vec::new()
+    } else {
+        vec![Note::of(Code::YamlTagsDropped, dropped.len(), dropped)]
+    };
+    Ok((value, notes))
 }
 
-fn from_yaml(v: serde_yaml_ng::Value) -> Value {
+/// The tags CloudFormation writes in short form, which stand for a key.
+const FUNCTIONS: [&str; 18] = [
+    "And",
+    "Base64",
+    "Cidr",
+    "Equals",
+    "FindInMap",
+    "GetAtt",
+    "GetAZs",
+    "If",
+    "ImportValue",
+    "Join",
+    "Length",
+    "Not",
+    "Or",
+    "Select",
+    "Split",
+    "Sub",
+    "ToJsonString",
+    "Transform",
+];
+
+/// A CloudFormation short tag as the JSON form of the same call, or `None`
+/// for any other tag.
+fn cloudformation(tag: &str, value: &Value) -> Option<Value> {
+    let name = tag.strip_prefix('!')?;
+    let key = match name {
+        "Ref" | "Condition" => name.to_string(),
+        _ if FUNCTIONS.contains(&name) => format!("Fn::{name}"),
+        _ => return None,
+    };
+    let inner = match (name, value) {
+        ("GetAtt", Value::String(s)) => {
+            Value::Array(s.splitn(2, '.').map(|p| Value::String(p.into())).collect())
+        }
+        _ => value.clone(),
+    };
+    Some(Value::Object(Map::from_iter([(key, inner)])))
+}
+
+/// Tags of YAML's own that the reader hands over as plain values, though they
+/// say the value is binary data or a set: found in the text, outside quotes.
+fn standard_tags(text: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    for line in text.lines() {
+        for (at, _) in line.match_indices("!!") {
+            let before = &line[..at];
+            let word: String = line[at + 2..]
+                .chars()
+                .take_while(char::is_ascii_alphabetic)
+                .collect();
+            let quoted = |q: char| before.matches(q).count() % 2 == 1;
+            let starts_token =
+                at == 0 || before.ends_with(|c: char| c.is_whitespace() || c == '[' || c == ',');
+            if starts_token
+                && !quoted('"')
+                && !quoted('\'')
+                && ["binary", "set", "omap", "pairs"].contains(&word.as_str())
+            {
+                found.push(format!("!!{word}"));
+            }
+        }
+    }
+    found
+}
+
+fn from_yaml(v: serde_yaml_ng::Value, dropped: &mut Vec<String>) -> Value {
     use serde_yaml_ng::Value as Y;
     match v {
         Y::Null => Value::Null,
@@ -99,20 +185,27 @@ fn from_yaml(v: serde_yaml_ng::Value) -> Value {
             }
         }
         Y::String(s) => Value::String(s),
-        Y::Sequence(seq) => Value::Array(seq.into_iter().map(from_yaml).collect()),
+        Y::Sequence(seq) => Value::Array(seq.into_iter().map(|x| from_yaml(x, dropped)).collect()),
         Y::Mapping(m) => {
             let mut out = Map::new();
             for (k, v) in m {
-                let key = match from_yaml(k) {
+                let key = match from_yaml(k, dropped) {
                     Value::String(s) => s,
                     Value::Null => "null".to_string(),
                     other => other.to_string(),
                 };
-                out.insert(key, from_yaml(v));
+                out.insert(key, from_yaml(v, dropped));
             }
             Value::Object(out)
         }
-        Y::Tagged(t) => from_yaml(t.value),
+        Y::Tagged(t) => {
+            let tag = t.tag.to_string();
+            let value = from_yaml(t.value, dropped);
+            cloudformation(&tag, &value).unwrap_or_else(|| {
+                dropped.push(tag);
+                value
+            })
+        }
     }
 }
 

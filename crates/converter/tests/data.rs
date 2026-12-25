@@ -501,6 +501,13 @@ fn strings_yaml_would_read_as_something_else_are_quoted() {
         "1_000",
         "2024-02-29",
         "2024-02-29 10:00:00",
+        "2024-01-01",
+        "2001-12-14t21:59:43.10-05:00",
+        "190:20:30",
+        "0o17",
+        "0b101",
+        "-.5",
+        ".nan",
         "=",
         "<<",
         "007",
@@ -1122,4 +1129,229 @@ fn data_16_formulas_without_a_saved_result_stay_text_in_xlsx_too() {
         "{:?}",
         out.notes
     );
+}
+
+// ── JSON as APIs and log files write it ─────────────────
+
+#[test]
+fn data_20_an_object_with_one_list_becomes_that_lists_rows() {
+    let paged = br#"{"count":2,"next":null,"results":[{"id":1,"name":"a"},{"id":2,"name":"b"}]}"#;
+    let out = convert(paged, "json", "csv").unwrap();
+    assert_eq!(text(&out.files[0]), "id,name\n1,a\n2,b\n");
+    assert_eq!(out.notes, ["The rows come from the list “results”."]);
+    let wrapped = convert(br#"{"data":[{"x":1},{"x":2}]}"#, "json", "csv").unwrap();
+    assert_eq!(text(&wrapped.files[0]), "x\n1\n2\n");
+    assert_eq!(wrapped.notes, ["The rows come from the list “data”."]);
+}
+
+#[test]
+fn data_20_an_object_that_is_not_just_a_wrapper_stays_one_row() {
+    let two_lists = br#"{"a":[{"x":1}],"b":[{"y":2}]}"#;
+    let out = convert(two_lists, "json", "csv").unwrap();
+    assert_eq!(text(&out.files[0]).lines().count(), 2);
+    assert!(out.notes.is_empty(), "{:?}", out.notes);
+    let tags = br#"{"name":"n","tags":["a","b"]}"#;
+    let out = convert(tags, "json", "csv").unwrap();
+    assert_eq!(text(&out.files[0]), "name,tags\nn,a; b\n");
+    assert!(out.notes.is_empty(), "{:?}", out.notes);
+}
+
+#[test]
+fn data_20_json_lines_are_read_one_value_to_a_line() {
+    for lines in [
+        "{\"a\":1,\"b\":\"x\"}\n{\"a\":2,\"b\":\"y\"}\n",
+        "{\"a\":1,\"b\":\"x\"}\r\n\r\n{\"a\":2,\"b\":\"y\"}",
+        "{\"a\":1,\"b\":\"x\"}{\"a\":2,\"b\":\"y\"}",
+    ] {
+        let out = convert(lines.as_bytes(), "json", "csv").unwrap();
+        assert_eq!(text(&out.files[0]), "a,b\n1,x\n2,y\n", "{lines:?}");
+        let as_json = convert(lines.as_bytes(), "json", "json").unwrap();
+        assert_eq!(
+            json(&as_json),
+            serde_json::json!([{"a":1,"b":"x"},{"a":2,"b":"y"}])
+        );
+    }
+}
+
+#[test]
+fn data_20_a_broken_line_is_still_an_error_and_one_value_is_still_one_value() {
+    let err = convert(b"{\"a\":1}\n{oops\n", "json", "csv").unwrap_err();
+    assert!(err.starts_with("Invalid JSON"), "{err}");
+    let single = convert(b"{\"a\":1}\n", "json", "json").unwrap();
+    assert_eq!(json(&single), serde_json::json!({"a": 1}));
+}
+
+#[test]
+fn data_20_json_lines_files_are_recognised_by_their_endings() {
+    let rows = b"{\"a\":1}\n{\"a\":2}\n";
+    for name in ["rows.jsonl", "rows.ndjson", "ROWS.NDJSON"] {
+        let seen = formats::sniff(rows, rows, name);
+        assert_eq!(seen.id, Some("json"), "{name}");
+        assert!(seen.refuse.is_none(), "{name}");
+    }
+}
+
+// ── YAML tags ───────────────────────────────────────────
+
+#[test]
+fn data_23_cloudformation_short_tags_become_their_json_form() {
+    let yaml = "Resources:\n  Bucket:\n    Properties:\n      Name: !Ref Names\n      Arn: !GetAtt a.b\n      Other: !GetAtt [c, d]\n      Label: !Sub \"x-${Names}\"\n      Joined: !Join [\",\", [!Ref A, \"z\"]]\n      Env: !If [Prod, !Ref P, !Ref Q]\n      Gate: !Condition IsProd\n";
+    let out = convert(yaml.as_bytes(), "yaml", "json").unwrap();
+    assert!(out.notes.is_empty(), "{:?}", out.notes);
+    let properties = &json(&out)["Resources"]["Bucket"]["Properties"];
+    assert_eq!(properties["Name"], serde_json::json!({"Ref": "Names"}));
+    assert_eq!(
+        properties["Arn"],
+        serde_json::json!({"Fn::GetAtt": ["a", "b"]})
+    );
+    assert_eq!(
+        properties["Other"],
+        serde_json::json!({"Fn::GetAtt": ["c", "d"]})
+    );
+    assert_eq!(
+        properties["Label"],
+        serde_json::json!({"Fn::Sub": "x-${Names}"})
+    );
+    assert_eq!(
+        properties["Joined"],
+        serde_json::json!({"Fn::Join": [",", [{"Ref": "A"}, "z"]]})
+    );
+    assert_eq!(
+        properties["Env"],
+        serde_json::json!({"Fn::If": ["Prod", {"Ref": "P"}, {"Ref": "Q"}]})
+    );
+    assert_eq!(
+        properties["Gate"],
+        serde_json::json!({"Condition": "IsProd"})
+    );
+}
+
+#[test]
+fn data_23_any_other_tag_is_dropped_with_its_name_and_its_value_kept() {
+    let out = convert(
+        b"a: !Custom thing\nb: !!binary aGVsbG8=\nc: !Custom more\n",
+        "yaml",
+        "json",
+    )
+    .unwrap();
+    assert_eq!(
+        json(&out),
+        serde_json::json!({"a": "thing", "b": "aGVsbG8=", "c": "more"})
+    );
+    assert_eq!(out.notes.len(), 1, "{:?}", out.notes);
+    assert!(
+        out.notes[0]
+            .starts_with("YAML tags were left out and their values kept: !Custom, !!binary"),
+        "{:?}",
+        out.notes
+    );
+}
+
+// ── Keys and lists that flatten into the same thing ─────
+
+#[test]
+fn data_24_clashing_flattened_names_keep_apart_and_are_named() {
+    let out = convert(br#"[{"a.b":1,"a":{"b":2}}]"#, "json", "csv").unwrap();
+    assert_eq!(text(&out.files[0]), "a.b,a.b_2\n1,2\n");
+    assert_eq!(
+        out.notes,
+        ["Some names had to change to fit the new format: a.b_2."]
+    );
+}
+
+#[test]
+fn data_24_a_list_whose_item_holds_a_semicolon_is_written_as_json() {
+    let out = convert(
+        br#"[{"k":["a; b","c"]},{"k":["a","b; c"]},{"k":["a","b","c"]}]"#,
+        "json",
+        "csv",
+    )
+    .unwrap();
+    let rows: Vec<Vec<String>> = csv::Reader::from_reader(out.files[0].data.as_slice())
+        .records()
+        .map(|r| r.unwrap().iter().map(String::from).collect())
+        .collect();
+    assert_eq!(rows[0][0], r#"["a; b","c"]"#);
+    assert_eq!(rows[1][0], r#"["a","b; c"]"#);
+    assert_eq!(rows[2][0], "a; b; c");
+}
+
+#[test]
+fn data_24_repeated_and_blank_csv_headers_say_they_were_renamed() {
+    let out = convert(b"a,a,\n1,2,3\n", "csv", "json").unwrap();
+    assert_eq!(
+        json(&out),
+        serde_json::json!([{"a": 1, "a_2": 2, "column_3": 3}])
+    );
+    assert_eq!(
+        out.notes,
+        ["Some names had to change to fit the new format: a_2, column_3."]
+    );
+}
+
+// ── Text a spreadsheet would run ────────────────────────
+
+const RISKY: [&str; 6] = [
+    "=1+1",
+    "@SUM(A1)",
+    "+1-800-555-0100",
+    "-2+3",
+    "-SUM(A1)",
+    "\tx",
+];
+const SAFE: [&str; 6] = [
+    "-5",
+    "+5",
+    "-5.25",
+    "+44 20 7946 0958",
+    "+44 (0) 20 7946 0958",
+    "a=b",
+];
+
+#[test]
+fn data_26_text_that_starts_like_a_formula_is_kept_exactly_and_counted() {
+    let rows: Vec<Value> = RISKY
+        .iter()
+        .chain(&SAFE)
+        .map(|v| serde_json::json!({ "v": v }))
+        .collect();
+    let source = serde_json::to_vec(&rows).unwrap();
+    for to in ["csv", "tsv"] {
+        let out = convert(&source, "json", to).unwrap();
+        let body = text(&out.files[0]);
+        for value in RISKY.iter().chain(&SAFE) {
+            let shown = if to == "tsv" {
+                value.replace('\t', " ")
+            } else {
+                (*value).to_string()
+            };
+            assert!(
+                body.contains(&shown),
+                "{to}: {value:?} is missing from {body:?}"
+            );
+        }
+        assert_eq!(out.notes.len(), 1, "{to}: {:?}", out.notes);
+        assert!(
+            out.notes[0].starts_with("Some text starts like a formula, and a spreadsheet program may run it when it opens this file: =1+1, @SUM(A1), +1-800-555-0100 and 3 more."),
+            "{to}: {:?}",
+            out.notes
+        );
+    }
+}
+
+#[test]
+fn data_26_numbers_and_phone_numbers_are_not_formulas() {
+    let numbers = convert(
+        br#"[{"n":-5,"p":"+44 20 7946 0958","q":"-12.5"}]"#,
+        "json",
+        "csv",
+    )
+    .unwrap();
+    assert!(numbers.notes.is_empty(), "{:?}", numbers.notes);
+    let from_csv = convert(b"a,b\n-5,+44 20 7946 0958\n", "csv", "csv").unwrap();
+    assert!(from_csv.notes.is_empty(), "{:?}", from_csv.notes);
+    let xlsx = convert(br#"[{"v":"=1+1"}]"#, "json", "xlsx").unwrap();
+    assert!(xlsx.notes.is_empty(), "{:?}", xlsx.notes);
+    let stored = &workbook(&xlsx.files[0].data)[0].1;
+    assert_eq!(stored[1][0], Data::String("=1+1".into()));
 }
