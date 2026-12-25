@@ -196,7 +196,7 @@ fn zipped(b: &[u8], tail: &[u8], named: Option<Id>) -> Seen {
         (b"opendocument.text", Seen::Is("odt")),
         (b"opendocument.spreadsheet", Seen::Is("ods")),
         (b"opendocument.presentation", Seen::Refuse("a presentation")),
-        (b"application/epub+zip", Seen::Refuse("an EPUB book")),
+        (b"application/epub+zip", Seen::Is("epub")),
         (b"word/document.xml", Seen::Is("docx")),
         (b"xl/workbook.bin", Seen::Refuse("a binary Excel workbook")),
         (b"xl/workbook.xml", Seen::Is("xlsx")),
@@ -211,7 +211,7 @@ fn zipped(b: &[u8], tail: &[u8], named: Option<Id>) -> Seen {
     }
     match named {
         // Its list can be longer than the part we were shown.
-        Some("docx" | "xlsx" | "odt" | "ods") => Seen::Unsure,
+        Some("docx" | "xlsx" | "odt" | "ods" | "epub") => Seen::Unsure,
         _ => Seen::Refuse("a zip archive"),
     }
 }

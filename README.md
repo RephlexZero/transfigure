@@ -23,12 +23,12 @@ This is a structural privacy guarantee, not a policy one. There is no server rec
 |-----------------|----------------------------------------------------|------------------------------------------------|
 | Images          | HEIC/HEIF, JPG, PNG, WebP, GIF, BMP, TIFF, ICO, SVG, QOI, TGA, DDS (BC1–BC7), HDR, EXR | JPG, PNG, WebP, AVIF, PDF, GIF, BMP, TIFF, ICO, QOI, TGA |
 | Audio           | MP3, M4A (AAC/ALAC), AAC, WAV, FLAC, OGG, AIFF, CAF | MP3, WAV, FLAC                                 |
-| Documents       | DOCX, ODT, RTF, PDF (text), Markdown, HTML, TXT    | PDF, DOCX, HTML, Markdown, TXT                 |
+| Documents       | DOCX, ODT, RTF, EPUB, PDF (text), Markdown, HTML, TXT | PDF, DOCX, HTML, Markdown, TXT                 |
 | Spreadsheets    | XLSX, XLS, ODS, CSV, TSV, JSON records             | XLSX, CSV, JSON, TSV                           |
 | Structured data | JSON, YAML, TOML, XML                              | JSON, YAML, TOML, XML                          |
 | Encoding        | Any file / Base64                                  | Base64 / original bytes                        |
 
-Documents go through one shared model (headings, emphasis, links, lists, quotes, code, tables), so every document input converts to every document output. Pictures in documents are left out, and PDFs can only be written in the Latin alphabet.
+Documents go through one shared model (headings, emphasis, links, lists, quotes, code, tables, pictures, footnotes, merged cells, fonts, colours and the direction of the text), so every document input converts to every document output. Pictures travel as the files they are: inside a DOCX or an HTML file, or in a small Markdown file; a PDF can't hold them yet, and can only be written in the Latin alphabet.
 
 Photos are turned the right way up and their colours converted to sRGB. JPG, PNG, WebP and AVIF results keep the date, camera and exposure; the location, owner, serial numbers and thumbnail are dropped. Lossless audio keeps its bit depth. The quality slider sets JPG and AVIF quality, WebP quality for photos (other pictures become lossless WebP) and MP3 bitrate.
 
@@ -48,7 +48,7 @@ Batch conversion is supported — drop multiple files or whole folders at once a
 | Conversion | Pure Rust compiled to WebAssembly via `wasm-bindgen`         |
 | Images     | [`image`](https://github.com/image-rs/image), [`heic`](https://github.com/imazen/heic) (HEIC), [`resvg`](https://github.com/linebender/resvg) (SVG), [`bcdec_rs`](https://crates.io/crates/bcdec_rs) (DDS), [`zenwebp`](https://github.com/imazen/zenwebp) (lossy WebP), [`moxcms`](https://crates.io/crates/moxcms) (colour profiles) |
 | Audio      | [`symphonia`](https://github.com/pdeljanov/Symphonia) (decode), [`rusty_mp3`](https://crates.io/crates/rusty_mp3) (MP3), and built-in WAV and FLAC writers |
-| Documents  | [`comrak`](https://github.com/kivikakk/comrak), [`htmd`](https://github.com/letmutex/htmd), [`lopdf`](https://github.com/J-F-Liu/lopdf), and built-in DOCX and PDF writers |
+| Documents  | [`comrak`](https://github.com/kivikakk/comrak), [`html5ever`](https://github.com/servo/html5ever), [`lopdf`](https://github.com/J-F-Liu/lopdf), and built-in DOCX and PDF writers |
 | Data       | [`calamine`](https://github.com/tafia/calamine), [`rust_xlsxwriter`](https://github.com/jmcnamara/rust_xlsxwriter), [`serde_yaml_ng`](https://github.com/acatton/serde-yaml-ng), [`toml`](https://github.com/toml-rs/toml), [`quick-xml`](https://github.com/tafia/quick-xml) |
 | Hosting    | [Cloudflare Pages](https://pages.cloudflare.com/)            |
 | CI/CD      | GitHub Actions                                               |

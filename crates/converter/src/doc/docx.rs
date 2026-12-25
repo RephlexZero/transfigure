@@ -1,43 +1,92 @@
-//! DOCX (Office Open XML) reading and writing.
+//! DOCX (Office Open XML) reading. The writer is in `docx_write.rs`.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
+use std::rc::Rc;
+use std::sync::Arc;
 
-use super::old::{
-    Block, Doc, Inlines, NoteList, Omitted, Span, Style, hyperlink_target, normalize_inlines,
-    push_text,
+use super::assemble::{
+    Parts, drop_dominant, hyperlink_target, is_empty, normalise, para as para_of, push_text,
 };
+use super::model::{
+    Align, Block, Cell as TableCell, Dir, Inline, List, Marks, PageBox, Para, Shift, Style, Table,
+};
+use super::package::{Package, resolve};
 use crate::xml::{self, Element};
-use crate::zipped;
-use formats::{Code, Fault, Note, Report};
+use formats::{Fault, Report};
 
-// ── Reader ──────────────────────────────────────────────
+const MAX_TABLE_DEPTH: usize = 24;
+/// Spans beyond this are damage, not tables.
+const MAX_SPAN: usize = 64;
+const EMU_PER_POINT: f32 = 12700.0;
+const TWIPS_PER_POINT: f32 = 20.0;
+
+// ── Properties ──────────────────────────────────────────
+
+/// What a run or a style says about text, where it says anything.
+#[derive(Clone, Default)]
+struct RunProps {
+    bold: Option<bool>,
+    italic: Option<bool>,
+    strike: Option<bool>,
+    underline: Option<bool>,
+    mark: Option<bool>,
+    shift: Option<Shift>,
+    font: Option<Arc<str>>,
+    size: Option<f32>,
+    /// `Some(None)` is "automatic", which puts the colour back.
+    colour: Option<Option<[u8; 3]>>,
+    code: bool,
+}
+
+#[derive(Clone, Default)]
+struct ParaProps {
+    align: Option<Align>,
+    dir: Option<Dir>,
+    indent: Option<f32>,
+    space: [Option<f32>; 2],
+    line: Option<f32>,
+}
 
 #[derive(Default)]
 struct StyleInfo {
     name: String,
     based_on: Option<String>,
-    bold: Option<bool>,
-    italic: Option<bool>,
     outline: Option<u8>,
     /// The list (numId) and level the style puts its paragraphs in.
     numbering: Option<(String, u8)>,
+    run: RunProps,
+    para: ParaProps,
 }
 
-/// ilvl → (ordered, start)
-type Levels = HashMap<u8, (bool, u32)>;
+#[derive(Clone, Copy)]
+struct Level {
+    marks: Marks,
+    start: u32,
+}
 
-struct Ctx {
-    rels: HashMap<String, String>,
+type Levels = HashMap<u8, Level>;
+
+#[derive(Default)]
+struct Rels {
+    targets: HashMap<String, (String, bool)>,
+}
+
+struct Ctx<'a> {
+    package: &'a Package<'a>,
+    rels: RefCell<Rc<Rels>>,
     styles: HashMap<String, StyleInfo>,
-    /// numId → its levels
+    default_style: Option<String>,
+    /// The text every paragraph starts from: the document's defaults.
+    base: RunProps,
+    /// numId to its levels.
     numbering: HashMap<String, Levels>,
     footnotes: HashMap<String, Element>,
     endnotes: HashMap<String, Element>,
-    notes: RefCell<NoteList>,
+    note_rels: [Rc<Rels>; 2],
+    parts: RefCell<Parts>,
     reading_a_note: Cell<bool>,
-    omitted: RefCell<Omitted>,
-    equations_kept_as_text: Cell<usize>,
+    depth: Cell<usize>,
     /// The number each list level has reached, by numId, so that a list
     /// broken by other paragraphs carries on counting.
     counters: RefCell<HashMap<(String, u8), u32>>,
@@ -47,8 +96,9 @@ struct Ctx {
 #[derive(Default)]
 struct ParaState {
     /// Text boxes anchored in the paragraph, one entry per paragraph in them.
-    boxes: Vec<Inlines>,
+    boxes: Vec<Vec<Inline>>,
     fields: Vec<Field>,
+    page_breaks: usize,
 }
 
 #[derive(Default)]
@@ -99,47 +149,98 @@ pub(super) enum Item {
         /// Which list, as the file numbers them.
         list: String,
         level: u8,
-        ordered: bool,
+        marks: Marks,
         start: u32,
-        inlines: Inlines,
+        para: Para,
     },
 }
 
-pub fn read(input: &[u8], report: &mut Report) -> Result<Doc, Fault> {
-    let document = zipped::part(input, "word/document.xml")?
+pub fn read(input: &[u8], report: &mut Report) -> Result<super::model::Doc, Fault> {
+    let package = Package::open(input)?;
+    let document = package
+        .text("word/document.xml")?
         .ok_or_else(|| "word/document.xml not found — is this a Word document?".to_string())?;
-    let ctx = Ctx {
-        rels: read_rels(input)?,
-        styles: read_styles(input)?,
-        numbering: read_numbering(input)?,
-        footnotes: read_notes(input, "footnotes", "w:footnote")?,
-        endnotes: read_notes(input, "endnotes", "w:endnote")?,
-        notes: RefCell::default(),
-        reading_a_note: Cell::new(false),
-        omitted: RefCell::default(),
-        equations_kept_as_text: Cell::new(0),
-        counters: RefCell::default(),
+    let (styles, default_style, base, language) = read_styles(&package)?;
+    let mut parts = Parts {
+        language,
+        title: read_title(&package),
+        ..Parts::default()
     };
     let root = xml::parse(&document)?;
     let body = root
         .find("w:body")
         .ok_or_else(|| "DOCX has no document body".to_string())?;
+    parts.page = body
+        .elements()
+        .filter(|e| e.name == "w:sectPr")
+        .last()
+        .and_then(page_box);
+    let ctx = Ctx {
+        rels: RefCell::new(Rc::new(read_rels(
+            &package,
+            "word/_rels/document.xml.rels",
+        )?)),
+        note_rels: [
+            Rc::new(read_rels(&package, "word/_rels/footnotes.xml.rels")?),
+            Rc::new(read_rels(&package, "word/_rels/endnotes.xml.rels")?),
+        ],
+        package: &package,
+        styles,
+        default_style,
+        base,
+        numbering: read_numbering(&package)?,
+        footnotes: read_notes(&package, "footnotes", "w:footnote")?,
+        endnotes: read_notes(&package, "endnotes", "w:endnote")?,
+        parts: RefCell::new(parts),
+        reading_a_note: Cell::new(false),
+        depth: Cell::new(0),
+        counters: RefCell::default(),
+    };
     let mut items = Vec::new();
     body_items(body, &ctx, &mut items);
     let mut blocks = group_lists(items);
-    ctx.notes.take().append_to(&mut blocks);
-    let equations = ctx.equations_kept_as_text.get();
-    if equations > 0 {
-        report.note(Note::of(Code::EquationsFlattened, equations, [""]));
-    }
-    ctx.omitted.take().report(report);
-    Ok(Doc { blocks })
+    let mut parts = ctx.parts.take();
+    drop_dominant(&mut blocks, &mut parts.notes);
+    parts.report(report);
+    Ok(parts.finish(blocks))
+}
+
+fn read_title(package: &Package) -> Option<String> {
+    let core = xml::parse(&package.text("docProps/core.xml").ok()??).ok()?;
+    let title = core.find("dc:title")?.text();
+    (!title.trim().is_empty()).then(|| title.trim().to_string())
+}
+
+fn page_box(sect: &Element) -> Option<PageBox> {
+    let size = sect.child("w:pgSz")?;
+    let twips = |el: &Element, name: &str| el.attr(name)?.parse::<f32>().ok();
+    let (width, height) = (twips(size, "w:w")?, twips(size, "w:h")?);
+    let margins = sect.child("w:pgMar");
+    let margin = |name: &str| {
+        margins
+            .and_then(|m| twips(m, name))
+            .map_or(72.0, |t| t / TWIPS_PER_POINT)
+    };
+    (width > 0.0 && height > 0.0).then(|| PageBox {
+        width: width / TWIPS_PER_POINT,
+        height: height / TWIPS_PER_POINT,
+        margins: [
+            margin("w:top"),
+            margin("w:right"),
+            margin("w:bottom"),
+            margin("w:left"),
+        ],
+    })
 }
 
 /// The bodies of footnotes or endnotes by id, leaving out the separators.
-fn read_notes(input: &[u8], part: &str, element: &str) -> Result<HashMap<String, Element>, Fault> {
+fn read_notes(
+    package: &Package,
+    part: &str,
+    element: &str,
+) -> Result<HashMap<String, Element>, Fault> {
     let mut map = HashMap::new();
-    if let Some(x) = zipped::part(input, &format!("word/{part}.xml"))? {
+    if let Some(x) = package.text(&format!("word/{part}.xml"))? {
         let root = xml::parse(&x)?;
         for note in root.elements().filter(|e| e.name == element) {
             let separator = note.attr("w:type").is_some_and(|t| t != "normal");
@@ -151,37 +252,165 @@ fn read_notes(input: &[u8], part: &str, element: &str) -> Result<HashMap<String,
     Ok(map)
 }
 
-fn read_rels(input: &[u8]) -> Result<HashMap<String, String>, Fault> {
-    let mut map = HashMap::new();
-    if let Some(x) = zipped::part(input, "word/_rels/document.xml.rels")? {
+fn read_rels(package: &Package, path: &str) -> Result<Rels, Fault> {
+    let mut rels = Rels::default();
+    if let Some(x) = package.text(path)? {
         let root = xml::parse(&x)?;
         for r in root.elements() {
             if let (Some(id), Some(target)) = (r.attr("Id"), r.attr("Target")) {
-                map.insert(id.to_string(), target.to_string());
+                let external = r.attr("TargetMode") == Some("External");
+                rels.targets
+                    .insert(id.to_string(), (target.to_string(), external));
             }
         }
     }
-    Ok(map)
+    Ok(rels)
 }
 
 fn on(el: Option<&Element>) -> bool {
     el.is_some_and(|e| !matches!(e.attr("w:val"), Some("0" | "false" | "none" | "off")))
 }
 
-fn read_styles(input: &[u8]) -> Result<HashMap<String, StyleInfo>, Fault> {
+fn switch(el: Option<&Element>) -> Option<bool> {
+    el.map(|e| on(Some(e)))
+}
+
+const MONO_FONTS: &[&str] = &[
+    "courier",
+    "consolas",
+    "menlo",
+    "monaco",
+    "mono",
+    "source code",
+    "lucida console",
+];
+
+fn is_mono(font: &str) -> bool {
+    let f = font.to_lowercase();
+    MONO_FONTS.iter().any(|m| f.contains(m))
+}
+
+fn hex_colour(value: &str) -> Option<[u8; 3]> {
+    let v = value.trim_start_matches('#');
+    if v.len() != 6 {
+        return None;
+    }
+    let n = u32::from_str_radix(v, 16).ok()?;
+    Some([(n >> 16) as u8, (n >> 8) as u8, n as u8])
+}
+
+fn read_rpr(rpr: Option<&Element>) -> RunProps {
+    let Some(rpr) = rpr else {
+        return RunProps::default();
+    };
+    let mut props = RunProps {
+        bold: switch(rpr.child("w:b")),
+        italic: switch(rpr.child("w:i")),
+        underline: switch(rpr.child("w:u")),
+        mark: rpr
+            .child("w:highlight")
+            .map(|h| !matches!(h.attr("w:val"), Some("none"))),
+        ..RunProps::default()
+    };
+    if rpr.child("w:strike").is_some() || rpr.child("w:dstrike").is_some() {
+        props.strike = Some(on(rpr.child("w:strike")) || on(rpr.child("w:dstrike")));
+    }
+    if let Some(align) = rpr.child("w:vertAlign").and_then(|v| v.attr("w:val")) {
+        props.shift = Some(match align {
+            "superscript" => Shift::Super,
+            "subscript" => Shift::Sub,
+            _ => Shift::None,
+        });
+    }
+    if let Some(fonts) = rpr.child("w:rFonts") {
+        let name = ["w:ascii", "w:hAnsi", "w:eastAsia", "w:cs"]
+            .iter()
+            .find_map(|a| fonts.attr(a).filter(|f| !f.is_empty()));
+        if let Some(name) = name {
+            props.code = is_mono(name);
+            props.font = Some(Arc::from(name));
+        }
+    }
+    props.size = rpr
+        .child("w:sz")
+        .and_then(|s| s.attr("w:val")?.parse::<f32>().ok())
+        .map(|half| half / 2.0)
+        .filter(|s| *s > 0.0);
+    props.colour = rpr.child("w:color").and_then(|c| {
+        let value = c.attr("w:val")?;
+        Some(hex_colour(value))
+    });
+    props
+}
+
+fn read_ppr(ppr: Option<&Element>) -> ParaProps {
+    let Some(ppr) = ppr else {
+        return ParaProps::default();
+    };
+    let twips = |el: Option<&Element>, name: &str| {
+        el.and_then(|e| e.attr(name)?.parse::<f32>().ok())
+            .map(|t| t / TWIPS_PER_POINT)
+    };
+    let ind = ppr.child("w:ind");
+    let spacing = ppr.child("w:spacing");
+    ParaProps {
+        align: ppr.child("w:jc").and_then(|j| match j.attr("w:val")? {
+            "left" | "start" => Some(Align::Start),
+            "center" => Some(Align::Centre),
+            "right" | "end" => Some(Align::End),
+            "both" | "distribute" | "justify" => Some(Align::Justify),
+            _ => None,
+        }),
+        dir: ppr
+            .child("w:bidi")
+            .filter(|b| on(Some(b)))
+            .map(|_| Dir::Rtl),
+        indent: twips(ind, "w:left").or_else(|| twips(ind, "w:start")),
+        space: [twips(spacing, "w:before"), twips(spacing, "w:after")],
+        line: spacing
+            .filter(|s| matches!(s.attr("w:lineRule"), None | Some("auto")))
+            .and_then(|s| s.attr("w:line")?.parse::<f32>().ok())
+            .map(|l| l / 240.0)
+            .filter(|l| *l > 0.0 && *l < 10.0),
+    }
+}
+
+type Styles = (
+    HashMap<String, StyleInfo>,
+    Option<String>,
+    RunProps,
+    Option<String>,
+);
+
+fn read_styles(package: &Package) -> Result<Styles, Fault> {
     let mut map = HashMap::new();
-    if let Some(x) = zipped::part(input, "word/styles.xml")? {
+    let mut default_style = None;
+    let mut base = RunProps::default();
+    let mut language = None;
+    if let Some(x) = package.text("word/styles.xml")? {
         let root = xml::parse(&x)?;
+        if let Some(defaults) = root.child("w:docDefaults") {
+            let rpr = defaults
+                .child("w:rPrDefault")
+                .and_then(|d| d.child("w:rPr"));
+            base = read_rpr(rpr);
+            language = rpr
+                .and_then(|r| r.child("w:lang"))
+                .and_then(|l| l.attr("w:val"))
+                .map(str::to_string);
+        }
         for s in root.elements().filter(|e| e.name == "w:style") {
             let Some(id) = s.attr("w:styleId") else {
                 continue;
             };
+            if s.attr("w:type") == Some("paragraph") && s.attr("w:default") == Some("1") {
+                default_style = Some(id.to_string());
+            }
             let name = s
                 .child("w:name")
                 .and_then(|n| n.attr("w:val"))
                 .unwrap_or(id)
                 .to_lowercase();
-            let rpr = s.child("w:rPr");
             let ppr = s.child("w:pPr");
             let outline = ppr
                 .and_then(|p| p.child("w:outlineLvl"))
@@ -196,18 +425,21 @@ fn read_styles(input: &[u8]) -> Result<HashMap<String, StyleInfo>, Fault> {
                     .unwrap_or(0);
                 Some((id, level))
             });
-            let switch = |tag: &str, named: bool| {
-                rpr.and_then(|r| r.child(tag))
-                    .map(|e| on(Some(e)))
-                    .or(named.then_some(true))
-            };
+            let mut run = read_rpr(s.child("w:rPr"));
+            // The names Word gives emphasis even when its style says nothing.
+            if name == "strong" {
+                run.bold.get_or_insert(true);
+            }
+            if name == "emphasis" {
+                run.italic.get_or_insert(true);
+            }
             map.insert(
                 id.to_string(),
                 StyleInfo {
-                    bold: switch("w:b", name == "strong"),
-                    italic: switch("w:i", name == "emphasis"),
                     outline,
                     numbering,
+                    run,
+                    para: read_ppr(ppr),
                     based_on: s
                         .child("w:basedOn")
                         .and_then(|b| b.attr("w:val"))
@@ -217,12 +449,45 @@ fn read_styles(input: &[u8]) -> Result<HashMap<String, StyleInfo>, Fault> {
             );
         }
     }
-    Ok(map)
+    if let Some(normal) = default_style.as_ref().and_then(|id| map.get(id)) {
+        base = merged(&base, &normal.run);
+    }
+    Ok((map, default_style, base, language))
 }
 
-fn read_numbering(input: &[u8]) -> Result<HashMap<String, Levels>, Fault> {
+fn merged(under: &RunProps, over: &RunProps) -> RunProps {
+    RunProps {
+        bold: over.bold.or(under.bold),
+        italic: over.italic.or(under.italic),
+        strike: over.strike.or(under.strike),
+        underline: over.underline.or(under.underline),
+        mark: over.mark.or(under.mark),
+        shift: over.shift.or(under.shift),
+        font: over.font.clone().or_else(|| under.font.clone()),
+        size: over.size.or(under.size),
+        colour: over.colour.or(under.colour),
+        code: if over.font.is_some() {
+            over.code
+        } else {
+            under.code
+        },
+    }
+}
+
+fn numbering_marks(format: &str) -> Marks {
+    match format {
+        "bullet" | "none" => Marks::Bullet,
+        "lowerLetter" => Marks::LowerLetter,
+        "upperLetter" => Marks::UpperLetter,
+        "lowerRoman" => Marks::LowerRoman,
+        "upperRoman" => Marks::UpperRoman,
+        _ => Marks::Decimal,
+    }
+}
+
+fn read_numbering(package: &Package) -> Result<HashMap<String, Levels>, Fault> {
     let mut out = HashMap::new();
-    let Some(x) = zipped::part(input, "word/numbering.xml")? else {
+    let Some(x) = package.text("word/numbering.xml")? else {
         return Ok(out);
     };
     let root = xml::parse(&x)?;
@@ -243,7 +508,13 @@ fn read_numbering(input: &[u8]) -> Result<HashMap<String, Levels>, Fault> {
                 .and_then(|s| s.attr("w:val"))
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(1);
-            levels.insert(ilvl, (!matches!(fmt, "bullet" | "none"), start));
+            levels.insert(
+                ilvl,
+                Level {
+                    marks: numbering_marks(fmt),
+                    start,
+                },
+            );
         }
         abstracts.insert(id.to_string(), levels);
     }
@@ -263,7 +534,13 @@ fn read_numbering(input: &[u8]) -> Result<HashMap<String, Levels>, Fault> {
                     .and_then(|v| v.parse().ok());
                 let ilvl = o.attr("w:ilvl").and_then(|v| v.parse().ok());
                 if let (Some(start), Some(ilvl)) = (start, ilvl) {
-                    levels.entry(ilvl).or_insert((true, start)).1 = start;
+                    levels
+                        .entry(ilvl)
+                        .or_insert(Level {
+                            marks: Marks::Decimal,
+                            start,
+                        })
+                        .start = start;
                 }
             }
             out.insert(id.to_string(), levels);
@@ -272,11 +549,17 @@ fn read_numbering(input: &[u8]) -> Result<HashMap<String, Levels>, Fault> {
     Ok(out)
 }
 
+// ── The body ────────────────────────────────────────────
+
 fn body_items(parent: &Element, ctx: &Ctx, out: &mut Vec<Item>) {
     for el in parent.elements() {
         match el.name.as_str() {
             "w:p" => paragraph(el, ctx, out),
-            "w:tbl" => out.push(Item::Block(table(el, ctx))),
+            "w:tbl" => {
+                if let Some(table) = table(el, ctx) {
+                    out.push(Item::Block(Block::Table(table)));
+                }
+            }
             "w:sdt" => {
                 if let Some(content) = el.child("w:sdtContent") {
                     body_items(content, ctx, out);
@@ -290,7 +573,11 @@ fn body_items(parent: &Element, ctx: &Ctx, out: &mut Vec<Item>) {
 fn paragraph(p: &Element, ctx: &Ctx, out: &mut Vec<Item>) {
     let mut boxes = Vec::new();
     paragraph_item(p, ctx, out, &mut boxes);
-    out.extend(boxes.into_iter().map(|b| Item::Block(Block::Para(b))));
+    out.extend(
+        boxes
+            .into_iter()
+            .map(|b| Item::Block(Block::Para(para_of(b)))),
+    );
 }
 
 /// A paragraph style and the styles it is based on, nearest first.
@@ -331,11 +618,20 @@ fn has_style_named(chain: &[&StyleInfo], is: impl Fn(&str) -> bool) -> bool {
     chain.iter().any(|style| is(&style.name))
 }
 
-fn paragraph_item(p: &Element, ctx: &Ctx, out: &mut Vec<Item>, boxes: &mut Vec<Inlines>) {
+/// What the styles say about the text of a paragraph, farthest first.
+fn style_run(chain: &[&StyleInfo], base: &RunProps) -> RunProps {
+    chain
+        .iter()
+        .rev()
+        .fold(base.clone(), |props, style| merged(&props, &style.run))
+}
+
+fn paragraph_item(p: &Element, ctx: &Ctx, out: &mut Vec<Item>, boxes: &mut Vec<Vec<Inline>>) {
     let ppr = p.child("w:pPr");
     let style_id = ppr
         .and_then(|x| x.child("w:pStyle"))
         .and_then(|s| s.attr("w:val"))
+        .or(ctx.default_style.as_deref())
         .unwrap_or("");
     let chain = style_chain(ctx, style_id);
 
@@ -347,54 +643,90 @@ fn paragraph_item(p: &Element, ctx: &Ctx, out: &mut Vec<Item>, boxes: &mut Vec<I
             .filter(|l| *l < 9)
             .map(|l| l + 1)
     });
-    // Headings are bold by being headings; their style's emphasis is not
-    // the text's.
+    // Headings are bold, large and coloured by being headings; their
+    // style's looks are not the text's.
     let from_style = if heading.is_some() {
-        Style::default()
+        ctx.base.clone()
     } else {
-        Style {
-            bold: inherited(&chain, |s| s.bold).unwrap_or(false),
-            italic: inherited(&chain, |s| s.italic).unwrap_or(false),
-            ..Style::default()
-        }
+        style_run(&chain, &ctx.base)
     };
-    let mut inl = Vec::new();
+    let mut inlines = Vec::new();
     let mut state = ParaState::default();
-    runs(p, ctx, from_style, None, &mut inl, &mut state);
-    boxes.extend(state.boxes);
+    runs(p, ctx, &from_style, None, &mut inlines, &mut state);
+    boxes.extend(std::mem::take(&mut state.boxes));
+
+    let direct = read_ppr(ppr);
+    let mut props = ParaProps::default();
+    for style in chain.iter().rev() {
+        props = ParaProps {
+            align: style.para.align.or(props.align),
+            dir: style.para.dir.or(props.dir),
+            ..props
+        };
+    }
+    let props = ParaProps {
+        align: direct.align.or(props.align),
+        dir: direct.dir.or(props.dir),
+        ..direct
+    };
+    let page_before = on(ppr.and_then(|x| x.child("w:pageBreakBefore")));
+    if page_before {
+        out.push(Item::Block(Block::PageBreak));
+    }
 
     let code_style = has_style_named(&chain, |name| {
         name.contains("preformatted") || name.contains("code") || name == "source text"
     });
     if code_style {
-        let text: String = inl.iter().map(|s| s.text.as_str()).collect();
+        let text = inlines
+            .iter()
+            .map(|i| match i {
+                Inline::Text { text, .. } => text.as_str(),
+                Inline::Break => "\n",
+                _ => "",
+            })
+            .collect::<String>();
         // Consecutive code paragraphs merge into one block.
-        if let Some(Item::Block(Block::Code(prev))) = out.last_mut() {
+        if let Some(Item::Block(Block::Code { text: prev, .. })) = out.last_mut() {
             prev.push('\n');
             prev.push_str(&text);
         } else {
-            out.push(Item::Block(Block::Code(text)));
+            out.push(Item::Block(Block::Code {
+                language: None,
+                text,
+            }));
         }
+        page_breaks(out, state.page_breaks);
         return;
     }
 
-    let inl = normalize_inlines(inl);
+    let inlines = normalise(inlines);
+    let mut para = Para {
+        inlines,
+        align: props.align.unwrap_or_default(),
+        dir: props.dir.unwrap_or_default(),
+        ..Para::default()
+    };
 
     if let Some(level) = heading {
-        if !inl.is_empty() {
-            out.push(Item::Block(Block::Heading(level.min(6), inl)));
+        if !is_empty(&para.inlines) {
+            out.push(Item::Block(Block::Heading {
+                level: level.min(6),
+                para,
+            }));
         }
+        page_breaks(out, state.page_breaks);
         return;
     }
 
-    let direct = ppr.and_then(|x| x.child("w:numPr"));
+    let direct_numbering = ppr.and_then(|x| x.child("w:numPr"));
     let from_numbering = inherited(&chain, |s| s.numbering.clone());
-    let num_id = direct
+    let num_id = direct_numbering
         .and_then(|n| n.child("w:numId"))
         .and_then(|n| n.attr("w:val"))
         .map(str::to_string)
         .or_else(|| from_numbering.as_ref().map(|(id, _)| id.clone()));
-    let level: u8 = direct
+    let level: u8 = direct_numbering
         .and_then(|n| n.child("w:ilvl"))
         .and_then(|n| n.attr("w:val"))
         .and_then(|v| v.parse().ok())
@@ -402,24 +734,28 @@ fn paragraph_item(p: &Element, ctx: &Ctx, out: &mut Vec<Item>, boxes: &mut Vec<I
         .unwrap_or(0);
     // numId 0 means "numbering removed".
     if let Some(num_id) = num_id.filter(|id| id != "0") {
-        let (ordered, start) = ctx
+        let found = ctx
             .numbering
             .get(&num_id)
             .and_then(|l| l.get(&level))
             .copied()
-            .unwrap_or((false, 1));
-        let number = if ordered {
-            count_item(ctx, &num_id, level, start)
+            .unwrap_or(Level {
+                marks: Marks::Bullet,
+                start: 1,
+            });
+        let number = if found.marks == Marks::Bullet {
+            1
         } else {
-            start
+            count_item(ctx, &num_id, level, found.start)
         };
         out.push(Item::ListPara {
             list: num_id,
             level,
-            ordered,
+            marks: found.marks,
             start: number,
-            inlines: inl,
+            para,
         });
+        page_breaks(out, state.page_breaks);
         return;
     }
 
@@ -427,14 +763,21 @@ fn paragraph_item(p: &Element, ctx: &Ctx, out: &mut Vec<Item>, boxes: &mut Vec<I
         matches!(name, "quote" | "intense quote" | "quotations")
     });
     if quoted {
-        if !inl.is_empty() {
-            out.push(Item::Block(Block::Quote(vec![Block::Para(inl)])));
+        if !is_empty(&para.inlines) {
+            match out.last_mut() {
+                Some(Item::Block(Block::Quote(inner))) => inner.push(Block::Para(para)),
+                _ => out.push(Item::Block(Block::Quote(vec![Block::Para(para)]))),
+            }
         }
+        page_breaks(out, state.page_breaks);
         return;
     }
 
-    if !inl.is_empty() {
-        out.push(Item::Block(Block::Para(inl)));
+    para.indent = props.indent.unwrap_or(0.0);
+    para.space = [props.space[0].unwrap_or(0.0), props.space[1].unwrap_or(0.0)];
+    para.line = props.line;
+    if !is_empty(&para.inlines) || para.inlines.iter().any(|i| !matches!(i, Inline::Break)) {
+        out.push(Item::Block(Block::Para(para)));
     } else if ppr
         .and_then(|x| x.child("w:pBdr"))
         .and_then(|b| b.child("w:bottom"))
@@ -442,6 +785,13 @@ fn paragraph_item(p: &Element, ctx: &Ctx, out: &mut Vec<Item>, boxes: &mut Vec<I
     {
         // An empty paragraph with only a bottom border is a horizontal rule.
         out.push(Item::Block(Block::Rule));
+    }
+    page_breaks(out, state.page_breaks);
+}
+
+fn page_breaks(out: &mut Vec<Item>, count: usize) {
+    for _ in 0..count.min(1) {
+        out.push(Item::Block(Block::PageBreak));
     }
 }
 
@@ -456,33 +806,26 @@ fn count_item(ctx: &Ctx, num_id: &str, level: u8, start: u32) -> u32 {
     number
 }
 
-const MONO_FONTS: &[&str] = &[
-    "courier",
-    "consolas",
-    "menlo",
-    "monaco",
-    "mono",
-    "source code",
-    "lucida console",
-];
+// ── Runs ────────────────────────────────────────────────
 
 fn runs(
     parent: &Element,
     ctx: &Ctx,
-    style: Style,
+    style: &RunProps,
     link: Option<&str>,
-    out: &mut Inlines,
+    out: &mut Vec<Inline>,
     state: &mut ParaState,
 ) {
     for el in parent.elements() {
         match el.name.as_str() {
             "w:r" => run(el, ctx, style, link, out, state),
             "w:hyperlink" => {
-                let target = el
-                    .attr("r:id")
-                    .and_then(|id| ctx.rels.get(id))
-                    .map(String::as_str);
-                runs(el, ctx, style, target.or(link), out, state);
+                let target = el.attr("r:id").and_then(|id| {
+                    let rels = ctx.rels.borrow();
+                    rels.targets.get(id).map(|(t, _)| t.clone())
+                });
+                let target = target.or_else(|| el.attr("w:anchor").map(|a| format!("#{a}")));
+                runs(el, ctx, style, target.as_deref().or(link), out, state);
             }
             "w:fldSimple" => {
                 let target = el.attr("w:instr").and_then(hyperlink_target);
@@ -499,9 +842,8 @@ fn runs(
                 }
             }
             "m:oMath" | "m:oMathPara" => {
-                ctx.equations_kept_as_text
-                    .set(ctx.equations_kept_as_text.get() + 1);
-                push_text(out, &math_text(el), style, state.link(link));
+                ctx.parts.borrow_mut().equations += 1;
+                out.push(Inline::Maths(math_text(el)));
             }
             "mc:AlternateContent" => {
                 if let Some(chosen) = alternative(el) {
@@ -521,73 +863,109 @@ fn alternative(content: &Element) -> Option<&Element> {
         .or_else(|| content.child("mc:Fallback"))
 }
 
-fn run_style(el: &Element, ctx: &Ctx, base: Style) -> Style {
-    let mut st = base;
-    let Some(rpr) = el.child("w:rPr") else {
-        return st;
+/// What a run looks like, set against what the document looks like
+/// everywhere: only the differences are kept.
+fn style_of(props: &RunProps, base: &RunProps) -> Style {
+    let mut style = Style {
+        bold: props.bold.unwrap_or(false),
+        italic: props.italic.unwrap_or(false),
+        strike: props.strike.unwrap_or(false),
+        underline: props.underline.unwrap_or(false),
+        mark: props.mark.unwrap_or(false),
+        shift: props.shift.unwrap_or_default(),
+        code: props.code,
+        ..Style::default()
     };
-    if let Some(s) = rpr
-        .child("w:rStyle")
-        .and_then(|s| s.attr("w:val"))
-        .and_then(|id| ctx.styles.get(id))
-    {
-        st.bold |= s.bold.unwrap_or(false);
-        st.italic |= s.italic.unwrap_or(false);
-        st.code |= s.name.contains("code") || s.name == "source text";
+    if !props.code && props.font != base.font {
+        style.font = props.font.clone();
     }
-    if rpr.child("w:b").is_some() {
-        st.bold = on(rpr.child("w:b"));
+    if props.size != base.size {
+        style.size = props.size;
     }
-    if rpr.child("w:i").is_some() {
-        st.italic = on(rpr.child("w:i"));
+    let colour = props.colour.flatten();
+    if colour != base.colour.flatten() {
+        style.colour = colour;
     }
-    st.strike |= on(rpr.child("w:strike")) || on(rpr.child("w:dstrike"));
-    if let Some(align) = rpr.child("w:vertAlign").and_then(|v| v.attr("w:val")) {
-        st.sup = align == "superscript";
-        st.sub = align == "subscript";
-    }
-    if let Some(font) = rpr.child("w:rFonts").and_then(|f| f.attr("w:ascii")) {
-        let f = font.to_lowercase();
-        st.code |= MONO_FONTS.iter().any(|m| f.contains(m));
-    }
-    st
+    style
 }
 
 fn run(
     el: &Element,
     ctx: &Ctx,
-    style: Style,
+    outer: &RunProps,
     link: Option<&str>,
-    out: &mut Inlines,
+    out: &mut Vec<Inline>,
     state: &mut ParaState,
 ) {
-    let hidden = on(el.child("w:rPr").and_then(|r| r.child("w:vanish")));
-    let st = run_style(el, ctx, style);
-    run_content(el, ctx, st, link, hidden, out, state);
+    let rpr = el.child("w:rPr");
+    let hidden = on(rpr.and_then(|r| r.child("w:vanish")));
+    let mut props = outer.clone();
+    if let Some(chain) = rpr
+        .and_then(|r| r.child("w:rStyle"))
+        .and_then(|s| s.attr("w:val"))
+    {
+        let chain = style_chain(ctx, chain);
+        for style in chain.iter().rev() {
+            // A link's own blue and underline are the link's, not the text's.
+            let link_style = style.name.contains("hyperlink");
+            let mut run = style.run.clone();
+            if link_style {
+                run.colour = None;
+                run.underline = None;
+            }
+            props = merged(&props, &run);
+            if style.name == "source text" || style.name.contains("code") {
+                props.code = true;
+            }
+        }
+    }
+    props = merged(&props, &read_rpr(rpr));
+    let style = style_of(&props, &ctx.base);
+    run_content(el, ctx, &style, link, hidden, out, state);
 }
 
 fn run_content(
     container: &Element,
     ctx: &Ctx,
-    st: Style,
+    st: &Style,
     link: Option<&str>,
     hidden: bool,
-    out: &mut Inlines,
+    out: &mut Vec<Inline>,
     state: &mut ParaState,
 ) {
     for c in container.elements() {
         match c.name.as_str() {
             "w:fldChar" => state.field_char(c.attr("w:fldCharType").unwrap_or("")),
             "w:instrText" => state.instruction(&c.text()),
-            _ if hidden => {}
+            "w:t"
+            | "w:tab"
+            | "w:ptab"
+            | "w:br"
+            | "w:cr"
+            | "w:sym"
+            | "w:noBreakHyphen"
+            | "w:drawing"
+            | "w:pict"
+            | "w:object"
+            | "w:footnoteReference"
+            | "w:endnoteReference"
+            | "mc:AlternateContent"
+                if hidden =>
+            {
+                if c.name == "w:t" && !c.text().trim().is_empty() {
+                    ctx.parts.borrow_mut().hidden_text = true;
+                }
+            }
             "w:t" => {
                 let link = state.link(link).map(str::to_string);
                 push_text(out, &c.text(), st, link.as_deref());
             }
             "w:tab" | "w:ptab" => push_text(out, "\t", st, state.link(link)),
             "w:br" | "w:cr" => {
-                if c.attr("w:type") != Some("page") {
-                    out.push(Span::line_break());
+                if c.attr("w:type") == Some("page") {
+                    state.page_breaks += 1;
+                } else {
+                    out.push(Inline::Break);
                 }
             }
             "w:noBreakHyphen" => push_text(out, "-", st, state.link(link)),
@@ -597,11 +975,18 @@ fn run_content(
                 }
             }
             "w:footnoteReference" | "w:endnoteReference" => {
-                let marker = note_marker(c, ctx);
-                push_text(out, &marker, st, None);
+                if let Some(note) = note_reference(c, ctx) {
+                    out.push(Inline::Note(note));
+                }
             }
-            "w:drawing" | "w:pict" => picture_or_box(c, ctx, state),
-            "w:object" => ctx.omitted.borrow_mut().objects += 1,
+            "w:drawing" | "w:pict" => drawing(c, ctx, st, link, out, state),
+            "w:object" => {
+                *ctx.parts
+                    .borrow_mut()
+                    .objects
+                    .entry("embedded object")
+                    .or_default() += 1;
+            }
             "mc:AlternateContent" => {
                 if let Some(chosen) = alternative(c) {
                     run_content(chosen, ctx, st, link, hidden, out, state);
@@ -623,47 +1008,133 @@ fn descendants<'a>(el: &'a Element, name: &str, found: &mut Vec<&'a Element>) {
 }
 
 /// A drawing or old-style picture holds a picture, the text of a text box,
-/// or both. The text is kept after the paragraph; pictures are counted.
-fn picture_or_box(drawing: &Element, ctx: &Ctx, state: &mut ParaState) {
+/// or both. The text is kept after the paragraph; pictures stay where they are.
+fn drawing(
+    drawing: &Element,
+    ctx: &Ctx,
+    st: &Style,
+    link: Option<&str>,
+    out: &mut Vec<Inline>,
+    state: &mut ParaState,
+) {
     let mut boxes = Vec::new();
     descendants(drawing, "w:txbxContent", &mut boxes);
     for content in &boxes {
         for p in content.elements().filter(|e| e.name == "w:p") {
             let mut inl = Vec::new();
             let mut inner = ParaState::default();
-            runs(p, ctx, Style::default(), None, &mut inl, &mut inner);
-            let inl = normalize_inlines(inl);
-            if !inl.is_empty() {
+            runs(p, ctx, &ctx.base, None, &mut inl, &mut inner);
+            let inl = normalise(inl);
+            if !is_empty(&inl) {
                 state.boxes.push(inl);
             }
             state.boxes.append(&mut inner.boxes);
         }
     }
-    let mut pictures = Vec::new();
-    descendants(drawing, "a:blip", &mut pictures);
-    descendants(drawing, "v:imagedata", &mut pictures);
-    if !pictures.is_empty() && boxes.is_empty() {
-        ctx.omitted.borrow_mut().pictures += 1;
+    let mut blips = Vec::new();
+    descendants(drawing, "a:blip", &mut blips);
+    descendants(drawing, "v:imagedata", &mut blips);
+    // A picture inside a text box belongs to the box's own paragraphs.
+    if !boxes.is_empty() {
+        return;
+    }
+    let alt = descendants_attr(drawing, "wp:docPr", "descr")
+        .or_else(|| descendants_attr(drawing, "pic:cNvPr", "descr"))
+        .or_else(|| descendants_attr(drawing, "v:imagedata", "o:title"))
+        .or_else(|| descendants_attr(drawing, "v:shape", "alt"))
+        .unwrap_or_default();
+    let size = picture_size(drawing);
+    for blip in blips {
+        let id = blip
+            .attr("r:embed")
+            .or_else(|| blip.attr("r:id"))
+            .or_else(|| blip.attr("r:link"));
+        let Some(id) = id else { continue };
+        let rels = ctx.rels.borrow().clone();
+        let Some((target, external)) = rels.targets.get(id) else {
+            continue;
+        };
+        if *external {
+            let mut parts = ctx.parts.borrow_mut();
+            parts.outside.push(target.clone());
+            let label = if alt.trim().is_empty() { target } else { &alt };
+            drop(parts);
+            let mut linked = Vec::new();
+            push_text(&mut linked, label, st, link.or(Some(target)));
+            out.extend(linked);
+            continue;
+        }
+        let path = resolve("word", target);
+        let name = path.rsplit('/').next().unwrap_or(&path).to_string();
+        let Some(bytes) = ctx.package.picture(&path) else {
+            ctx.parts.borrow_mut().dropped.push(name);
+            continue;
+        };
+        if let Some(index) = ctx.parts.borrow_mut().add_picture(bytes, &alt, &name, size) {
+            out.push(Inline::Picture(index));
+        }
     }
 }
 
-/// The marker for a footnote or endnote, whose text goes in the Notes list.
-fn note_marker(reference: &Element, ctx: &Ctx) -> String {
-    let notes = if reference.name == "w:footnoteReference" {
-        &ctx.footnotes
-    } else {
-        &ctx.endnotes
-    };
-    let Some(note) = reference.attr("w:id").and_then(|id| notes.get(id)) else {
-        return String::new();
-    };
-    if ctx.reading_a_note.replace(true) {
-        return String::new();
+fn descendants_attr(el: &Element, name: &str, attr: &str) -> Option<String> {
+    let mut found = Vec::new();
+    descendants(el, name, &mut found);
+    found
+        .iter()
+        .find_map(|e| e.attr(attr).filter(|v| !v.trim().is_empty()))
+        .map(str::to_string)
+}
+
+/// How large the document shows a picture, in points.
+fn picture_size(drawing: &Element) -> Option<[f32; 2]> {
+    let mut extents = Vec::new();
+    descendants(drawing, "wp:extent", &mut extents);
+    if let Some(extent) = extents.first() {
+        let cx: f32 = extent.attr("cx")?.parse().ok()?;
+        let cy: f32 = extent.attr("cy")?.parse().ok()?;
+        return Some([cx / EMU_PER_POINT, cy / EMU_PER_POINT]);
     }
+    let mut shapes = Vec::new();
+    descendants(drawing, "v:shape", &mut shapes);
+    let style = shapes.first()?.attr("style")?;
+    let length = |name: &str| -> Option<f32> {
+        let value = style
+            .split(';')
+            .find_map(|part| part.trim().strip_prefix(name)?.trim().strip_prefix(':'))?
+            .trim();
+        let (number, unit) = value.split_at(value.find(|c: char| c.is_alphabetic())?);
+        let n: f32 = number.parse().ok()?;
+        Some(match unit {
+            "pt" => n,
+            "in" => n * 72.0,
+            "cm" => n * 72.0 / 2.54,
+            "mm" => n * 72.0 / 25.4,
+            "px" => n * 0.75,
+            _ => return None,
+        })
+    };
+    Some([length("width")?, length("height")?])
+}
+
+/// The note a footnote or endnote reference points to, whose text goes to
+/// the document's notes.
+fn note_reference(reference: &Element, ctx: &Ctx) -> Option<usize> {
+    let (notes, rels) = if reference.name == "w:footnoteReference" {
+        (&ctx.footnotes, &ctx.note_rels[0])
+    } else {
+        (&ctx.endnotes, &ctx.note_rels[1])
+    };
+    let note = reference.attr("w:id").and_then(|id| notes.get(id))?;
+    if ctx.reading_a_note.replace(true) {
+        return None;
+    }
+    let saved = ctx.rels.replace(rels.clone());
     let mut items = Vec::new();
     body_items(note, ctx, &mut items);
+    ctx.rels.replace(saved);
     ctx.reading_a_note.set(false);
-    ctx.notes.borrow_mut().add(group_lists(items))
+    let body = group_lists(items);
+    Some(ctx.parts.borrow_mut().add_note(body))
 }
 
 /// An equation as the plain text a person would type.
@@ -718,94 +1189,141 @@ fn symbol_font_char(code: u8) -> Option<char> {
     }
 }
 
-/// The text of a cell: its paragraphs one under another, and a table inside
-/// it as one line per row.
-fn cell_inlines(tc: &Element, ctx: &Ctx) -> Inlines {
-    let mut cell: Inlines = Vec::new();
-    let mut add = |inl: Inlines| {
-        if !inl.is_empty() {
-            if !cell.is_empty() {
-                cell.push(Span::line_break());
-            }
-            cell.extend(inl);
-        }
-    };
-    for child in tc.elements() {
-        match child.name.as_str() {
-            "w:p" => {
-                let mut inl = Vec::new();
-                let mut state = ParaState::default();
-                runs(child, ctx, Style::default(), None, &mut inl, &mut state);
-                add(normalize_inlines(inl));
-                for line in state.boxes {
-                    add(line);
-                }
-            }
-            "w:tbl" => {
-                for tr in child.elements().filter(|e| e.name == "w:tr") {
-                    let mut line: Inlines = Vec::new();
-                    for (i, nested) in tr.elements().filter(|e| e.name == "w:tc").enumerate() {
-                        if i > 0 {
-                            line.push(Span::plain(" | "));
-                        }
-                        line.extend(cell_inlines(nested, ctx));
-                    }
-                    add(line);
-                }
-            }
-            _ => {}
-        }
-    }
-    cell
+// ── Tables ──────────────────────────────────────────────
+
+fn cell_blocks(tc: &Element, ctx: &Ctx) -> Vec<Block> {
+    let mut items = Vec::new();
+    body_items(tc, ctx, &mut items);
+    group_lists(items)
 }
 
-fn table(tbl: &Element, ctx: &Ctx) -> Block {
-    let mut rows = Vec::new();
+fn table(tbl: &Element, ctx: &Ctx) -> Option<Table> {
+    if ctx.depth.get() >= MAX_TABLE_DEPTH {
+        let text = tbl.text();
+        let text = text.trim();
+        return (!text.is_empty()).then(|| Table {
+            rows: vec![vec![TableCell {
+                blocks: vec![super::assemble::plain_para(text)],
+                ..TableCell::default()
+            }]],
+            ..Table::default()
+        });
+    }
+    ctx.depth.set(ctx.depth.get() + 1);
+    let widths: Vec<f32> = tbl
+        .child("w:tblGrid")
+        .map(|g| {
+            g.elements()
+                .filter(|c| c.name == "w:gridCol")
+                .map(|c| {
+                    c.attr("w:w")
+                        .and_then(|w| w.parse::<f32>().ok())
+                        .map_or(0.0, |w| w / TWIPS_PER_POINT)
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let widths = if widths.iter().any(|w| *w <= 0.0) {
+        Vec::new()
+    } else {
+        widths
+    };
+    let mut rows: Vec<Vec<TableCell>> = Vec::new();
+    // For each grid column, the cell above that a merge down would extend.
+    let mut above: Vec<Option<(usize, usize)>> = Vec::new();
+    let mut header_rows = 0;
+    let mut in_header = true;
     for tr in tbl.elements().filter(|e| e.name == "w:tr") {
-        let mut row: Vec<Inlines> = Vec::new();
+        let trpr = tr.child("w:trPr");
+        if in_header && trpr.is_some_and(|p| p.child("w:tblHeader").is_some()) {
+            header_rows += 1;
+        } else {
+            in_header = false;
+        }
+        let r = rows.len();
+        let mut row: Vec<TableCell> = Vec::new();
+        let mut column = 0;
         // Grid columns before the first cell, which a row can leave empty.
-        let before = tr
-            .child("w:trPr")
+        let before = trpr
             .and_then(|p| p.child("w:gridBefore"))
             .and_then(|g| g.attr("w:val"))
             .and_then(|v| v.parse::<usize>().ok())
-            .unwrap_or(0);
-        row.resize(before.min(MAX_SPAN), Vec::new());
+            .unwrap_or(0)
+            .min(MAX_SPAN);
+        if before > 0 {
+            row.push(TableCell {
+                across: before as u32,
+                ..TableCell::default()
+            });
+            column = before;
+        }
         for tc in tr.elements().filter(|e| e.name == "w:tc") {
-            row.push(cell_inlines(tc, ctx));
-            // A cell across several columns is followed by empty ones, so
-            // that the cells after it stay in their own columns.
-            let span = tc
-                .child("w:tcPr")
+            let tcpr = tc.child("w:tcPr");
+            let span = tcpr
                 .and_then(|p| p.child("w:gridSpan"))
                 .and_then(|g| g.attr("w:val"))
                 .and_then(|v| v.parse::<usize>().ok())
-                .unwrap_or(1);
-            row.resize(row.len() + span.clamp(1, MAX_SPAN) - 1, Vec::new());
+                .unwrap_or(1)
+                .clamp(1, MAX_SPAN);
+            let merge = tcpr.and_then(|p| p.child("w:vMerge"));
+            let continues = merge.is_some_and(|m| m.attr("w:val") != Some("restart"));
+            if continues
+                && let Some(Some((from_row, from_cell))) = above.get(column).copied()
+                && from_row < r
+            {
+                rows[from_row][from_cell].down += 1;
+                column += span;
+                continue;
+            }
+            // The grey that header cells are given is the table's, not a
+            // colour somebody chose for the cell.
+            let fill = tcpr
+                .and_then(|p| p.child("w:shd"))
+                .and_then(|s| s.attr("w:fill"))
+                .and_then(hex_colour)
+                .filter(|f| !(header_rows > r && *f == [0xf2, 0xf2, 0xf2]));
+            row.push(TableCell {
+                blocks: cell_blocks(tc, ctx),
+                across: span as u32,
+                down: 1,
+                fill,
+            });
+            if above.len() < column + span {
+                above.resize(column + span, None);
+            }
+            for slot in &mut above[column..column + span] {
+                *slot = Some((r, row.len() - 1));
+            }
+            column += span;
         }
         rows.push(row);
     }
-    Block::Table(rows)
+    ctx.depth.set(ctx.depth.get() - 1);
+    rows.retain(|r| !r.is_empty());
+    (!rows.is_empty()).then_some(Table {
+        widths,
+        header_rows,
+        rows,
+    })
 }
 
-/// Spans beyond this are damage, not tables.
-const MAX_SPAN: usize = 64;
+// ── Lists ───────────────────────────────────────────────
 
 /// Turn flat numbered paragraphs into nested lists. A paragraph at the top
 /// level that belongs to another list than the one before it starts a new
 /// list, as it does on the page.
 pub(super) fn group_lists(items: Vec<Item>) -> Vec<Block> {
     let mut out = Vec::new();
-    let mut run: Vec<(u8, bool, u32, Inlines)> = Vec::new();
+    let mut run: Vec<(u8, Marks, u32, Para)> = Vec::new();
     let mut run_list = String::new();
     for item in items {
         match item {
             Item::ListPara {
                 list,
                 level,
-                ordered,
+                marks,
                 start,
-                inlines,
+                para,
             } => {
                 if level == 0 && !run.is_empty() && list != run_list {
                     out.extend(build_list(&run, 0));
@@ -814,7 +1332,7 @@ pub(super) fn group_lists(items: Vec<Item>) -> Vec<Block> {
                 if level == 0 {
                     run_list = list;
                 }
-                run.push((level, ordered, start, inlines));
+                run.push((level, marks, start, para));
             }
             Item::Block(b) => {
                 if !run.is_empty() {
@@ -831,16 +1349,16 @@ pub(super) fn group_lists(items: Vec<Item>) -> Vec<Block> {
     out
 }
 
-pub(super) fn build_list(items: &[(u8, bool, u32, Inlines)], base: u8) -> Vec<Block> {
+pub(super) fn build_list(items: &[(u8, Marks, u32, Para)], base: u8) -> Vec<Block> {
     let mut blocks = Vec::new();
     let mut i = 0;
     while i < items.len() {
-        let (_, ordered, start, _) = items[i];
+        let (_, marks, start, _) = items[i];
         let mut list_items: Vec<Vec<Block>> = Vec::new();
         while i < items.len() {
-            let (level, ord, _, inl) = &items[i];
+            let (level, kind, _, para) = &items[i];
             if *level > base && !list_items.is_empty() {
-                // Deeper items, of either list type, nest under the previous item.
+                // Deeper items, of either kind, nest under the previous item.
                 let mut j = i;
                 while j < items.len() && items[j].0 > base {
                     j += 1;
@@ -850,376 +1368,58 @@ pub(super) fn build_list(items: &[(u8, bool, u32, Inlines)], base: u8) -> Vec<Bl
                 i = j;
                 continue;
             }
-            // A different list type at the same level starts a new list.
-            if *ord != ordered && !list_items.is_empty() {
+            // A different kind of list at the same level starts a new list.
+            if *kind != marks && !list_items.is_empty() {
                 break;
             }
-            list_items.push(vec![Block::Para(inl.clone())]);
+            list_items.push(vec![Block::Para(para.clone())]);
             i += 1;
         }
-        blocks.push(Block::List {
-            ordered,
+        blocks.push(Block::List(List {
+            marks,
             start,
             items: list_items,
-        });
+            checks: Vec::new(),
+        }));
     }
     blocks
-}
-
-// ── Writer ──────────────────────────────────────────────
-
-const BULLET_NUM: usize = 1;
-const FIRST_ORDERED_NUM: usize = 2;
-const MONO: &str = r#"<w:rFonts w:ascii="Consolas" w:hAnsi="Consolas" w:cs="Consolas"/>"#;
-const GREY: &str = r#"<w:shd w:val="clear" w:color="auto" w:fill="F2F2F2"/>"#;
-const HEAD: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#;
-const W_NS: &str = r#"xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main""#;
-const R_NS: &str =
-    r#"xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships""#;
-const REL: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
-const OOXML: &str = "application/vnd.openxmlformats-officedocument.wordprocessingml";
-
-#[derive(Default)]
-struct Writer {
-    body: String,
-    links: Vec<String>,
-    /// (level, first number) of each ordered list, in order.
-    ordered: Vec<(usize, u32)>,
-}
-
-pub fn write(doc: &Doc) -> Result<Vec<u8>, Fault> {
-    let mut w = Writer::default();
-    for b in &doc.blocks {
-        w.block(b, 0, None);
-    }
-    let document = format!(
-        r#"{HEAD}<w:document {W_NS} {R_NS}><w:body>{}<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="708" w:footer="708" w:gutter="0"/></w:sectPr></w:body></w:document>"#,
-        w.body
-    );
-    zipped::write(&[
-        ("[Content_Types].xml", content_types()),
-        (
-            "_rels/.rels",
-            format!(
-                r#"{HEAD}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="{REL}/officeDocument" Target="word/document.xml"/></Relationships>"#
-            ),
-        ),
-        ("word/document.xml", document),
-        ("word/_rels/document.xml.rels", w.rels()),
-        ("word/styles.xml", styles()),
-        ("word/numbering.xml", w.numbering()),
-    ])
-}
-
-fn content_types() -> String {
-    let parts: String = [
-        ("document", "document.main"),
-        ("styles", "styles"),
-        ("numbering", "numbering"),
-    ]
-    .iter()
-    .map(|(part, kind)| {
-        format!(r#"<Override PartName="/word/{part}.xml" ContentType="{OOXML}.{kind}+xml"/>"#)
-    })
-    .collect();
-    format!(
-        r#"{HEAD}<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/>{parts}</Types>"#
-    )
-}
-
-fn styles() -> String {
-    let headings: String = [40, 32, 26, 24, 22, 22]
-        .iter()
-        .enumerate()
-        .map(|(i, size)| {
-            let n = i + 1;
-            let before = if n == 1 { 360 } else { 240 };
-            let italic = if n == 6 { "<w:i/>" } else { "" };
-            format!(
-                r#"<w:style w:type="paragraph" w:styleId="Heading{n}"><w:name w:val="heading {n}"/><w:basedOn w:val="Normal"/><w:next w:val="Normal"/><w:qFormat/><w:pPr><w:keepNext/><w:spacing w:before="{before}" w:after="120"/><w:outlineLvl w:val="{i}"/></w:pPr><w:rPr><w:b/>{italic}<w:sz w:val="{size}"/></w:rPr></w:style>"#
-            )
-        })
-        .collect();
-    format!(
-        r#"{HEAD}<w:styles {W_NS}><w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="Calibri" w:eastAsia="Calibri" w:hAnsi="Calibri" w:cs="Calibri"/><w:sz w:val="22"/></w:rPr></w:rPrDefault></w:docDefaults><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/><w:qFormat/></w:style>{headings}<w:style w:type="character" w:styleId="Hyperlink"><w:name w:val="Hyperlink"/><w:rPr><w:color w:val="0563C1"/><w:u w:val="single"/></w:rPr></w:style><w:style w:type="paragraph" w:styleId="Quote"><w:name w:val="Quote"/><w:basedOn w:val="Normal"/><w:pPr><w:ind w:left="720"/></w:pPr><w:rPr><w:i/><w:color w:val="57534E"/></w:rPr></w:style><w:style w:type="paragraph" w:styleId="SourceCode"><w:name w:val="Source Code"/><w:basedOn w:val="Normal"/><w:pPr><w:spacing w:before="0" w:after="0"/></w:pPr><w:rPr>{MONO}<w:sz w:val="19"/></w:rPr></w:style></w:styles>"#
-    )
-}
-
-fn levels_xml(format: impl Fn(usize) -> (&'static str, String)) -> String {
-    (0..9)
-        .map(|l| {
-            let (kind, text) = format(l);
-            let left = 720 * (l + 1);
-            format!(
-                r#"<w:lvl w:ilvl="{l}"><w:start w:val="1"/><w:numFmt w:val="{kind}"/><w:lvlText w:val="{text}"/><w:lvlJc w:val="left"/><w:pPr><w:ind w:left="{left}" w:hanging="360"/></w:pPr></w:lvl>"#
-            )
-        })
-        .collect()
-}
-
-/// Text for an XML part: escaped, without the control characters XML bans.
-fn safe(s: &str) -> String {
-    let kept: String = s
-        .chars()
-        .filter(|&c| c >= ' ' && !matches!(c, '\u{fffe}' | '\u{ffff}'))
-        .collect();
-    xml::escape(&kept)
-}
-
-fn p_xml(props: &str, runs: &str) -> String {
-    format!("<w:p><w:pPr>{props}</w:pPr>{runs}</w:p>")
-}
-
-fn styled(style: &str) -> String {
-    format!(r#"<w:pStyle w:val="{style}"/>"#)
-}
-
-impl Writer {
-    fn rels(&self) -> String {
-        let links: String = self
-            .links
-            .iter()
-            .enumerate()
-            .map(|(i, url)| {
-                format!(
-                    r#"<Relationship Id="link{i}" Type="{REL}/hyperlink" Target="{}" TargetMode="External"/>"#,
-                    safe(url)
-                )
-            })
-            .collect();
-        format!(
-            r#"{HEAD}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="{REL}/styles" Target="styles.xml"/><Relationship Id="rId2" Type="{REL}/numbering" Target="numbering.xml"/>{links}</Relationships>"#
-        )
-    }
-
-    fn numbering(&self) -> String {
-        let bullets = levels_xml(|l| {
-            (
-                "bullet",
-                ["\u{2022}", "\u{25e6}", "\u{25aa}"][l % 3].to_string(),
-            )
-        });
-        let numbers = levels_xml(|l| {
-            (
-                ["decimal", "lowerLetter", "lowerRoman"][l % 3],
-                format!("%{}.", l + 1),
-            )
-        });
-        let ordered: String = self
-            .ordered
-            .iter()
-            .enumerate()
-            .map(|(i, &(depth, start))| {
-                let starts: String = (0..9)
-                    .map(|l| {
-                        let first = if l == depth { start } else { 1 };
-                        format!(
-                            r#"<w:lvlOverride w:ilvl="{l}"><w:startOverride w:val="{first}"/></w:lvlOverride>"#
-                        )
-                    })
-                    .collect();
-                format!(
-                    r#"<w:num w:numId="{}"><w:abstractNumId w:val="1"/>{starts}</w:num>"#,
-                    i + FIRST_ORDERED_NUM
-                )
-            })
-            .collect();
-        format!(
-            r#"{HEAD}<w:numbering {W_NS}><w:abstractNum w:abstractNumId="0"><w:multiLevelType w:val="hybridMultilevel"/>{bullets}</w:abstractNum><w:abstractNum w:abstractNumId="1"><w:multiLevelType w:val="multilevel"/>{numbers}</w:abstractNum><w:num w:numId="{BULLET_NUM}"><w:abstractNumId w:val="0"/></w:num>{ordered}</w:numbering>"#
-        )
-    }
-
-    fn para(&mut self, props: &str, inl: &[Span]) {
-        let runs = self.inlines(inl);
-        self.body.push_str(&p_xml(props, &runs));
-    }
-
-    /// `list` is the numbering to apply to the first paragraph of a list item.
-    fn block(&mut self, b: &Block, depth: usize, list: Option<(usize, usize)>) {
-        match b {
-            Block::Heading(level, inl) => {
-                self.para(&styled(&format!("Heading{}", (*level).clamp(1, 6))), inl);
-            }
-            Block::Para(inl) => {
-                let props = match list {
-                    Some((num, level)) => format!(
-                        r#"<w:numPr><w:ilvl w:val="{level}"/><w:numId w:val="{num}"/></w:numPr><w:spacing w:after="40"/>"#
-                    ),
-                    None if depth > 0 => format!(
-                        r#"<w:spacing w:after="120"/><w:ind w:left="{}"/>"#,
-                        720 * depth
-                    ),
-                    None => r#"<w:spacing w:after="120"/>"#.to_string(),
-                };
-                self.para(&props, inl);
-            }
-            Block::List {
-                ordered,
-                start,
-                items,
-            } => {
-                let num = if *ordered {
-                    self.ordered.push((depth.min(8), *start));
-                    self.ordered.len() - 1 + FIRST_ORDERED_NUM
-                } else {
-                    BULLET_NUM
-                };
-                for item in items {
-                    for (i, child) in item.iter().enumerate() {
-                        let numbering = (i == 0).then_some((num, depth.min(8)));
-                        match child {
-                            Block::List { .. } => self.block(child, depth + 1, None),
-                            _ => self.block(child, depth + 1, numbering),
-                        }
-                    }
-                }
-            }
-            Block::Quote(inner) => {
-                for child in inner {
-                    match child {
-                        Block::Para(inl) => self.para(&styled("Quote"), inl),
-                        other => self.block(other, depth + 1, None),
-                    }
-                }
-            }
-            Block::Code(code) => {
-                let lines: Vec<String> = code.lines().map(run_text).collect();
-                self.body.push_str(&p_xml(
-                    &format!(r#"{}<w:spacing w:after="160"/>"#, styled("SourceCode")),
-                    &format!(
-                        "<w:r><w:rPr>{GREY}</w:rPr>{}</w:r>",
-                        lines.join("<w:br/>")
-                    ),
-                ));
-            }
-            Block::Table(rows) => self.table(rows),
-            Block::Rule => self.body.push_str(&p_xml(
-                r#"<w:pBdr><w:bottom w:val="single" w:sz="6" w:space="1" w:color="BFBFBF"/></w:pBdr>"#,
-                "",
-            )),
-        }
-    }
-
-    fn table(&mut self, rows: &[Vec<Inlines>]) {
-        let cols = rows.iter().map(Vec::len).max().unwrap_or(0);
-        if cols == 0 {
-            return;
-        }
-        let borders: String = ["top", "left", "bottom", "right", "insideH", "insideV"]
-            .iter()
-            .map(|side| {
-                format!(r#"<w:{side} w:val="single" w:sz="4" w:space="0" w:color="auto"/>"#)
-            })
-            .collect();
-        let grid = format!(r#"<w:gridCol w:w="{}"/>"#, 9026 / cols).repeat(cols);
-        self.body.push_str(&format!(
-            r#"<w:tbl><w:tblPr><w:tblW w:w="5000" w:type="pct"/><w:tblBorders>{borders}</w:tblBorders></w:tblPr><w:tblGrid>{grid}</w:tblGrid>"#
-        ));
-        for (r, row) in rows.iter().enumerate() {
-            let header = "<w:trPr><w:tblHeader/></w:trPr>";
-            self.body.push_str("<w:tr>");
-            self.body.push_str(if r == 0 { header } else { "" });
-            for c in 0..cols {
-                let runs = match row.get(c) {
-                    Some(inl) => self.inlines(inl),
-                    None => String::new(),
-                };
-                let fill = if r == 0 { GREY } else { "" };
-                self.body.push_str(&format!(
-                    "<w:tc><w:tcPr>{fill}</w:tcPr><w:p>{runs}</w:p></w:tc>"
-                ));
-            }
-            self.body.push_str("</w:tr>");
-        }
-        self.body.push_str("</w:tbl><w:p/>");
-    }
-
-    fn inlines(&mut self, inl: &[Span]) -> String {
-        let mut out = String::new();
-        let mut i = 0;
-        while i < inl.len() {
-            let span = &inl[i];
-            if span.is_break() {
-                out.push_str("<w:r><w:br/></w:r>");
-                i += 1;
-            } else if let Some(url) = &span.link {
-                let id = self.links.len();
-                self.links.push(url.clone());
-                out.push_str(&format!(r#"<w:hyperlink r:id="link{id}">"#));
-                while i < inl.len() && inl[i].link.as_ref() == Some(url) {
-                    out.push_str(&r_xml(&inl[i], r#"<w:rStyle w:val="Hyperlink"/>"#));
-                    i += 1;
-                }
-                out.push_str("</w:hyperlink>");
-            } else {
-                out.push_str(&r_xml(span, ""));
-                i += 1;
-            }
-        }
-        out
-    }
-}
-
-fn run_text(text: &str) -> String {
-    text.split('\t')
-        .map(|part| match part {
-            "" => String::new(),
-            _ => format!(r#"<w:t xml:space="preserve">{}</w:t>"#, safe(part)),
-        })
-        .collect::<Vec<_>>()
-        .join("<w:tab/>")
-}
-
-fn r_xml(span: &Span, style: &str) -> String {
-    let st = span.style;
-    let mut props = style.to_string();
-    if st.code {
-        props.push_str(MONO);
-    }
-    for (on, tag) in [
-        (st.bold, "<w:b/>"),
-        (st.italic, "<w:i/>"),
-        (st.strike, "<w:strike/>"),
-        (st.code, r#"<w:sz w:val="20"/>"#),
-        (st.code, GREY),
-        (st.sup, r#"<w:vertAlign w:val="superscript"/>"#),
-        (st.sub, r#"<w:vertAlign w:val="subscript"/>"#),
-    ] {
-        if on {
-            props.push_str(tag);
-        }
-    }
-    format!("<w:r><w:rPr>{props}</w:rPr>{}</w:r>", run_text(&span.text))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::doc::assemble::plain_text;
+
+    fn item(level: u8, marks: Marks, text: &str) -> (u8, Marks, u32, Para) {
+        (
+            level,
+            marks,
+            1,
+            para_of(vec![crate::doc::assemble::text(text, &Style::default())]),
+        )
+    }
 
     #[test]
     fn nested_lists_group_by_level() {
         let items = vec![
-            (0, false, 1, vec![Span::plain("a")]),
-            (1, true, 1, vec![Span::plain("a.1")]),
-            (0, false, 1, vec![Span::plain("b")]),
+            item(0, Marks::Bullet, "a"),
+            item(1, Marks::Decimal, "a.1"),
+            item(0, Marks::Bullet, "b"),
         ];
         let blocks = build_list(&items, 0);
         assert_eq!(blocks.len(), 1);
-        let Block::List { items, ordered, .. } = &blocks[0] else {
+        let Block::List(list) = &blocks[0] else {
             panic!()
         };
-        assert!(!ordered);
-        assert_eq!(items.len(), 2);
-        assert!(matches!(items[0][1], Block::List { ordered: true, .. }));
-    }
-
-    #[test]
-    fn write_then_read_roundtrip() {
-        let doc = crate::doc::markdown::read(
-            "# Title\n\nSome **bold** and *italic* with a [link](https://example.com).\n\n- one\n- two\n  1. nested\n\n| a | b |\n| --- | --- |\n| 1 | 2 |\n",
-        );
-        let bytes = write(&doc).unwrap();
-        let back = read(&bytes, &mut Report::default()).unwrap();
-        assert_eq!(back, doc);
+        assert_eq!(list.marks, Marks::Bullet);
+        assert_eq!(list.items.len(), 2);
+        let Block::List(nested) = &list.items[0][1] else {
+            panic!()
+        };
+        assert_eq!(nested.marks, Marks::Decimal);
+        let Block::Para(p) = &list.items[0][0] else {
+            panic!()
+        };
+        assert_eq!(plain_text(&p.inlines), "a");
     }
 }

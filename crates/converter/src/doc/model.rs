@@ -156,10 +156,15 @@ pub enum Marks {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct List {
     pub marks: Marks,
     pub start: u32,
     pub items: Vec<Vec<Block>>,
+    /// Task lists: for each item, whether its box is ticked. Empty when the
+    /// list has no boxes.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub checks: Vec<Option<bool>>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -168,6 +173,58 @@ pub struct Table {
     pub widths: Vec<f32>,
     pub header_rows: usize,
     pub rows: Vec<Vec<Cell>>,
+}
+
+impl Table {
+    /// A table as the rows of a plain grid: a merged cell is in the place where
+    /// it starts, and the places it covers are empty.
+    pub fn grid(&self) -> Vec<Vec<Option<&Cell>>> {
+        // For each column: rows an earlier cell still reaches into it.
+        let mut covered: Vec<u32> = Vec::new();
+        let mut rows = Vec::new();
+        for row in &self.rows {
+            let mut cells: Vec<Option<&Cell>> = Vec::new();
+            let mut at = 0;
+            let mut next = row.iter();
+            loop {
+                if covered.len() <= at {
+                    covered.resize(at + 1, 0);
+                }
+                if covered[at] > 0 {
+                    covered[at] -= 1;
+                    cells.push(None);
+                    at += 1;
+                    continue;
+                }
+                let Some(cell) = next.next() else {
+                    if covered[at..].iter().any(|c| *c > 0) {
+                        cells.push(None);
+                        at += 1;
+                        continue;
+                    }
+                    break;
+                };
+                let across = (cell.across.max(1) as usize).min(256);
+                if covered.len() < at + across {
+                    covered.resize(at + across, 0);
+                }
+                if cell.down > 1 {
+                    for slot in &mut covered[at..at + across] {
+                        *slot = cell.down - 1;
+                    }
+                }
+                cells.push(Some(cell));
+                cells.extend(std::iter::repeat_n(None, across - 1));
+                at += across;
+            }
+            rows.push(cells);
+        }
+        let width = rows.iter().map(Vec::len).max().unwrap_or(0);
+        for row in &mut rows {
+            row.resize(width, None);
+        }
+        rows
+    }
 }
 
 /// A merged cell appears once, in its first row; the places it covers are
@@ -238,5 +295,71 @@ impl Doc {
             Some(packed.doc)
         };
         parse().ok_or(Fault::Damaged)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cell(across: u32, down: u32) -> Cell {
+        Cell {
+            across,
+            down,
+            ..Cell::default()
+        }
+    }
+
+    #[test]
+    fn a_document_travels_between_engines_whole() {
+        let doc = Doc {
+            blocks: vec![Block::List(List {
+                marks: Marks::LowerRoman,
+                start: 3,
+                items: vec![vec![Block::Rule], vec![Block::PageBreak]],
+                checks: vec![Some(true), None],
+            })],
+            notes: vec![vec![Block::Rule]],
+            pictures: vec![Picture {
+                id: "png".into(),
+                bytes: vec![1, 2, 3, 255],
+                alt: "alt".into(),
+                size: Some([10.0, 5.5]),
+            }],
+            page: Some(PageBox {
+                width: 100.0,
+                height: 200.0,
+                margins: [1.0, 2.0, 3.0, 4.0],
+            }),
+            title: Some("Title".into()),
+            language: Some("en-GB".into()),
+        };
+        assert_eq!(Doc::read(&doc.write().unwrap()).unwrap(), doc);
+        assert!(Doc::read(b"not a document").is_err());
+    }
+
+    #[test]
+    fn merged_cells_sit_where_they_start_and_leave_empty_places_under_them() {
+        let table = Table {
+            rows: vec![
+                vec![cell(2, 1), cell(1, 2)],
+                vec![cell(1, 1), cell(1, 1)],
+                vec![cell(3, 1)],
+            ],
+            ..Table::default()
+        };
+        let places: Vec<Vec<bool>> = table
+            .grid()
+            .iter()
+            .map(|row| row.iter().map(Option::is_some).collect())
+            .collect();
+        assert_eq!(
+            places,
+            [
+                [true, false, true],
+                [true, true, false],
+                [true, false, false]
+            ]
+        );
     }
 }

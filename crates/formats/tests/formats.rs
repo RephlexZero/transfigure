@@ -227,17 +227,24 @@ fn ui_01_bytes_that_are_not_text_are_never_read_as_text() {
 }
 
 #[test]
+fn an_epub_book_is_a_document() {
+    assert_eq!(
+        id("a.epub", b"PK\x03\x04mimetypeapplication/epub+zip"),
+        Some("epub")
+    );
+    assert_eq!(
+        formats::find("epub").map(|f| f.kind),
+        Some(formats::Kind::Document)
+    );
+}
+
+#[test]
 fn files_we_know_but_do_not_read_are_named() {
     for (name, bytes, what) in [
         ("a.avi", &b"RIFF....AVI LIST"[..], "an AVI video"),
         ("a.jxl", b"\xff\x0a\x7f\x02", "a JPEG XL picture"),
         ("a.psd", b"8BPS\0\x01", "a Photoshop file"),
         ("a.zip", b"PK\x03\x04........readme.txt", "a zip archive"),
-        (
-            "a.epub",
-            b"PK\x03\x04mimetypeapplication/epub+zip",
-            "an EPUB book",
-        ),
         (
             "a.nef",
             b"MM\0*\0\0\0\x08....NIKON CORP",
