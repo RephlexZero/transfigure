@@ -1355,3 +1355,312 @@ fn data_26_numbers_and_phone_numbers_are_not_formulas() {
     let stored = &workbook(&xlsx.files[0].data)[0].1;
     assert_eq!(stored[1][0], Data::String("=1+1".into()));
 }
+
+// ── Values through the other structured formats and back ─
+
+/// A fixed, small random number generator, so that a failure can be repeated.
+struct Rng(u64);
+
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+
+    fn below(&mut self, n: usize) -> usize {
+        (self.next() % n as u64) as usize
+    }
+
+    fn pick<'a>(&mut self, of: &[&'a str]) -> &'a str {
+        of[self.below(of.len())]
+    }
+}
+
+const WORDS: [&str; 34] = [
+    "alpha",
+    "beta",
+    "NO",
+    "yes",
+    "Null",
+    "~",
+    "1:20",
+    "0o17",
+    "1e3",
+    "2024-01-01",
+    "=",
+    "<<",
+    "007",
+    "a: b",
+    "# c",
+    "- x",
+    "x y",
+    "tab\there",
+    "two\nlines",
+    "quote\"s",
+    "it's",
+    "back\\slash",
+    "é",
+    "日本",
+    "<tag>",
+    "a&b",
+    "",
+    " padded",
+    "ends ",
+    "true",
+    "12",
+    "1.50",
+    "@home",
+    "{y}",
+];
+const KEYS: [&str; 18] = [
+    "a",
+    "b",
+    "name",
+    "id",
+    "first name",
+    "x-y",
+    "k.1",
+    "É",
+    "",
+    "1st",
+    "@attr",
+    "#text",
+    "no",
+    "y",
+    "a:b",
+    "_u",
+    "ns:tag",
+    "<<",
+];
+
+fn generate_string(rng: &mut Rng) -> String {
+    let mut text = rng.pick(&WORDS).to_string();
+    if rng.below(4) == 0 {
+        text.push_str(rng.pick(&WORDS));
+    }
+    text
+}
+
+fn generate_number(rng: &mut Rng) -> Value {
+    match rng.below(4) {
+        0 => Value::from(rng.next() as i64),
+        1 => Value::from(rng.below(2000) as i64 - 1000),
+        2 => {
+            let f = (rng.below(2_000_000) as f64 - 1e6) / 1000.0;
+            serde_json::Number::from_f64(f)
+                .filter(|_| f.fract() != 0.0)
+                .map_or(Value::from(1), Value::Number)
+        }
+        _ => serde_json::from_str("18446744073709551615").unwrap(),
+    }
+}
+
+fn generate(rng: &mut Rng, depth: usize) -> Value {
+    let kinds = if depth >= 4 { 5 } else { 8 };
+    match rng.below(kinds) {
+        0 => Value::Null,
+        1 => Value::Bool(rng.below(2) == 0),
+        2 | 3 => generate_number(rng),
+        4 => Value::String(generate_string(rng)),
+        5 | 6 => Value::Array(
+            (0..rng.below(4))
+                .map(|_| generate(rng, depth + 1))
+                .collect(),
+        ),
+        _ => {
+            let mut object = serde_json::Map::new();
+            for _ in 0..rng.below(4) {
+                object.insert(rng.pick(&KEYS).to_string(), generate(rng, depth + 1));
+            }
+            Value::Object(object)
+        }
+    }
+}
+
+fn through(value: &Value, from: &str, to: &str) -> Result<(Vec<u8>, Vec<String>), String> {
+    let out = convert(value.to_string().as_bytes(), from, to)?;
+    Ok((out.files[0].data.clone(), out.notes))
+}
+
+/// What a round trip through XML gives back when it can keep the shape: every
+/// scalar has become its text, and nothing else has changed.
+fn as_text(value: &Value) -> Value {
+    match value {
+        Value::Array(a) => Value::Array(a.iter().map(as_text).collect()),
+        Value::Object(o) => Value::Object(o.iter().map(|(k, v)| (k.clone(), as_text(v))).collect()),
+        Value::Bool(_) | Value::Number(_) => {
+            Value::String(value.to_string().trim_matches('"').to_string())
+        }
+        other => other.clone(),
+    }
+}
+
+fn xml_name(key: &str) -> bool {
+    key.chars()
+        .next()
+        .is_some_and(|c| c.is_alphabetic() || c == '_')
+        && key
+            .chars()
+            .all(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '.'))
+}
+
+/// One element holds the whole file; anything else goes under `<root>`.
+fn xml_root(value: &Value) -> bool {
+    value
+        .as_object()
+        .is_some_and(|o| o.len() == 1 && !o.values().any(Value::is_array))
+}
+
+fn xml_holds(value: &Value) -> bool {
+    match value {
+        // The key is the name of the one element, whatever it looks like.
+        Value::Object(o) if xml_root(value) => {
+            o.iter().all(|(k, v)| xml_name(k) && xml_holds_inside(v))
+        }
+        Value::Object(o) => !o.is_empty() && xml_children(o),
+        _ => false,
+    }
+}
+
+/// Keys are names, or `@name` with a text for an attribute, or `#text` for
+/// the text of an element that has attributes and nothing else.
+fn xml_children(o: &serde_json::Map<String, Value>) -> bool {
+    let only_attributes = o.keys().any(|k| k.starts_with('@'))
+        && o.keys().all(|k| k == "#text" || k.starts_with('@'));
+    o.iter()
+        .all(|(k, v)| match (k.as_str(), k.strip_prefix('@')) {
+            ("#text", _) => {
+                only_attributes
+                    && match v {
+                        Value::String(s) => !s.is_empty() && s.trim() == s && !s.contains('\r'),
+                        Value::Bool(_) | Value::Number(_) => true,
+                        _ => false,
+                    }
+            }
+            (_, Some(attribute)) => {
+                xml_name(attribute)
+                    && !attribute.contains(':')
+                    && matches!(v, Value::String(_) | Value::Bool(_) | Value::Number(_))
+            }
+            _ => xml_name(k) && xml_holds_inside(v),
+        })
+}
+
+fn xml_holds_inside(value: &Value) -> bool {
+    match value {
+        Value::String(s) => s.trim() == s && !s.contains('\r'),
+        Value::Array(items) => {
+            items.len() >= 2 && items.iter().all(|i| !i.is_array() && xml_holds_inside(i))
+        }
+        Value::Object(o) => !o.is_empty() && xml_children(o),
+        _ => true,
+    }
+}
+
+fn toml_holds(value: &Value) -> bool {
+    fn inside(value: &Value) -> bool {
+        match value {
+            Value::Null => false,
+            Value::Number(n) => n.as_i64().is_some() || n.to_string().contains('.'),
+            Value::Array(a) => a.iter().all(inside),
+            Value::Object(o) => o.values().all(inside),
+            _ => true,
+        }
+    }
+    value.is_object() && inside(value)
+}
+
+#[test]
+fn ten_thousand_generated_values_come_back_from_yaml_toml_and_xml_or_say_why_not() {
+    let mut rng = Rng(0x2545_f491_4f6c_dd1d);
+    let (mut held, mut noted) = ([0; 3], [0; 3]);
+    for case in 0..10_000 {
+        let mut value = generate(&mut rng, 0);
+        if rng.below(2) == 0 && !value.is_object() {
+            let mut wrapped = serde_json::Map::new();
+            wrapped.insert(rng.pick(&["root", "doc", "a"]).into(), value);
+            value = Value::Object(wrapped);
+        }
+        for (i, (to, holds)) in [
+            ("yaml", true),
+            ("toml", toml_holds(&value)),
+            ("xml", value.is_object() && xml_holds(&value)),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let (data, notes) =
+                through(&value, "json", to).unwrap_or_else(|e| panic!("{case} {to} {value}: {e}"));
+            if holds {
+                let (back, _) = through_bytes(&data, to);
+                let expected = match (to, xml_root(&value)) {
+                    ("xml", true) => as_text(&value),
+                    ("xml", false) => serde_json::json!({ "root": as_text(&value) }),
+                    _ => value.clone(),
+                };
+                assert_eq!(
+                    back,
+                    expected,
+                    "case {case}, {to}: {value}\n{}",
+                    String::from_utf8_lossy(&data)
+                );
+                held[i] += 1;
+            } else {
+                assert!(
+                    !notes.is_empty(),
+                    "case {case}: {to} changed {value} and said nothing:\n{}",
+                    String::from_utf8_lossy(&data)
+                );
+                noted[i] += 1;
+            }
+        }
+    }
+    assert!(
+        held.iter().all(|n| *n > 500),
+        "too few values could be held: {held:?}"
+    );
+    assert!(
+        noted[1] > 500 && noted[2] > 500,
+        "too few values were noted: {noted:?}"
+    );
+}
+
+fn through_bytes(data: &[u8], from: &str) -> (Value, Vec<String>) {
+    let out = convert(data, from, "json")
+        .unwrap_or_else(|e| panic!("{from}: {e}\n{}", String::from_utf8_lossy(data)));
+    (json(&out), out.notes)
+}
+
+#[test]
+fn the_namespaces_of_an_atom_feed_and_an_svg_survive_a_trip_through_json() {
+    let atom = r#"<feed xmlns="http://www.w3.org/2005/Atom" xmlns:media="http://search.yahoo.com/mrss/"><title>Log</title><entry><title>One</title><media:thumbnail url="a.png"/></entry><entry><title>Two</title></entry></feed>"#;
+    let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="10" height="10"><use xlink:href="#a"/><rect width="5" height="5"/></svg>"##;
+    for (source, declarations) in [
+        (
+            atom,
+            &[
+                r#"xmlns="http://www.w3.org/2005/Atom""#,
+                r#"xmlns:media="http://search.yahoo.com/mrss/""#,
+                "<media:thumbnail",
+            ][..],
+        ),
+        (
+            svg,
+            &[
+                r#"xmlns="http://www.w3.org/2000/svg""#,
+                r#"xmlns:xlink="http://www.w3.org/1999/xlink""#,
+                r##"xlink:href="#a""##,
+            ][..],
+        ),
+    ] {
+        let as_json = convert(source.as_bytes(), "xml", "json").unwrap();
+        let back = convert(&as_json.files[0].data, "json", "xml").unwrap();
+        let xml = text(&back.files[0]);
+        for expected in declarations {
+            assert!(xml.contains(expected), "{expected} is missing from {xml}");
+        }
+        assert!(back.notes.is_empty(), "{:?}", back.notes);
+    }
+}

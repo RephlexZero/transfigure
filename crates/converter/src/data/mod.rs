@@ -78,12 +78,15 @@ fn read_yaml(text: &str) -> Result<(Value, Vec<Note>), Fault> {
     use serde::Deserialize;
     let mut docs = Vec::new();
     let mut dropped = Vec::new();
+    let merges = has_merge_key(text);
     for doc in serde_yaml_ng::Deserializer::from_str(text) {
         let mut v =
             serde_yaml_ng::Value::deserialize(doc).map_err(|e| format!("Invalid YAML: {e}"))?;
-        v.apply_merge().map_err(|_| {
-            "This YAML file has a merge key (<<) that doesn’t point to a mapping.".to_string()
-        })?;
+        if merges {
+            v.apply_merge().map_err(|_| {
+                "This YAML file has a merge key (<<) that doesn’t point to a mapping.".to_string()
+            })?;
+        }
         docs.push(from_yaml(v, &mut dropped));
     }
     let value = match docs.len() {
@@ -139,6 +142,16 @@ fn cloudformation(tag: &str, value: &Value) -> Option<Value> {
         _ => value.clone(),
     };
     Some(Value::Object(Map::from_iter([(key, inner)])))
+}
+
+/// A merge key is `<<` written plain. A quoted `"<<"` is an ordinary key,
+/// which the reader cannot tell apart once it has read it.
+fn has_merge_key(text: &str) -> bool {
+    text.match_indices("<<").any(|(at, _)| {
+        let before = text[..at].chars().next_back();
+        let after = text[at + 2..].trim_start_matches([' ', '\t']);
+        before.is_none_or(|c| c.is_whitespace() || c == '{' || c == ',') && after.starts_with(':')
+    })
 }
 
 /// Tags of YAML's own that the reader hands over as plain values, though they
@@ -332,11 +345,22 @@ fn from_toml(v: toml::Value) -> Value {
     }
 }
 
-/// TOML has no null, so null values are left out. Numbers a TOML integer or
-/// float cannot hold exactly are written as text, and `inexact` says so.
-fn to_toml(v: &Value, inexact: &mut bool) -> Option<toml::Value> {
+/// What TOML could not hold of a value.
+#[derive(Default)]
+struct TomlLoss {
+    /// Numbers a TOML integer or float cannot hold exactly are written as
+    /// text.
+    inexact: bool,
+    /// TOML has no null, so those keys are left out.
+    nulls: Vec<String>,
+}
+
+fn to_toml(v: &Value, name: &str, lost: &mut TomlLoss) -> Option<toml::Value> {
     Some(match v {
-        Value::Null => return None,
+        Value::Null => {
+            lost.nulls.push(name.to_string());
+            return None;
+        }
         Value::Bool(b) => toml::Value::Boolean(*b),
         Value::Number(n) => {
             let token = n.to_string();
@@ -345,32 +369,41 @@ fn to_toml(v: &Value, inexact: &mut bool) -> Option<toml::Value> {
             } else if let Some(f) = table::exact_float(&token) {
                 toml::Value::Float(f)
             } else {
-                *inexact = true;
+                lost.inexact = true;
                 toml::Value::String(token)
             }
         }
         Value::String(s) => toml::Value::String(s.clone()),
         Value::Array(a) => {
-            toml::Value::Array(a.iter().filter_map(|x| to_toml(x, inexact)).collect())
+            toml::Value::Array(a.iter().filter_map(|x| to_toml(x, name, lost)).collect())
         }
         Value::Object(o) => toml::Value::Table(
             o.iter()
-                .filter_map(|(k, v)| to_toml(v, inexact).map(|v| (k.clone(), v)))
+                .filter_map(|(k, v)| to_toml(v, k, lost).map(|v| (k.clone(), v)))
                 .collect(),
         ),
     })
 }
 
 fn write_toml(value: &Value, notes: &mut Vec<Note>) -> Result<String, Fault> {
-    let mut inexact = false;
-    let cleaned = to_toml(value, &mut inexact).unwrap_or(toml::Value::Table(toml::Table::new()));
+    let mut lost = TomlLoss::default();
+    let cleaned = to_toml(value, "", &mut lost).unwrap_or(toml::Value::Table(toml::Table::new()));
     // TOML documents are tables; wrap anything else.
     let root = match cleaned {
         toml::Value::Table(_) => cleaned,
-        other => toml::Value::Table([("items".to_string(), other)].into_iter().collect()),
+        other => {
+            notes.push(Note::about(
+                Code::ShapeChanged,
+                "the whole file, put under “items”",
+            ));
+            toml::Value::Table([("items".to_string(), other)].into_iter().collect())
+        }
     };
-    if inexact {
+    if lost.inexact {
         notes.push(Note::new(Code::DigitsAsText));
+    }
+    if !lost.nulls.is_empty() {
+        notes.push(Note::of(Code::NullsDropped, lost.nulls.len(), lost.nulls));
     }
     toml::to_string_pretty(&root).map_err(|e| format!("Cannot express as TOML: {e}").into())
 }
@@ -709,10 +742,146 @@ impl XmlWriter {
     }
 }
 
+/// Where writing a value as XML changes what it says, found by walking it as
+/// the writer will: names that had to change, and shapes XML has no way to
+/// tell apart on the way back.
+#[derive(Default)]
+struct XmlLoss {
+    renamed: Vec<String>,
+    shape: Vec<String>,
+    prefixes: Vec<String>,
+}
+
+impl XmlLoss {
+    fn name(&mut self, key: &str) {
+        let prefix_unknown = key.split_once(':').is_some_and(|(prefix, _)| {
+            !matches!(prefix, "xml" | "xmlns") && !self.prefixes.iter().any(|p| p == prefix)
+        });
+        if prefix_unknown || xml_name(key) != key {
+            self.renamed.push(key.to_string());
+        }
+    }
+
+    fn names<'a>(&mut self, keys: impl Iterator<Item = &'a str> + Clone) {
+        let given: Vec<String> = unique_names(keys.clone());
+        for (key, name) in keys.zip(given) {
+            if name != xml_name(key) {
+                self.renamed.push(key.to_string());
+            }
+            self.name(key);
+        }
+    }
+
+    fn element(&mut self, key: &str, v: &Value) {
+        match v {
+            Value::Array(items) if items.len() < 2 => self.shape.push(key.to_string()),
+            Value::Array(items) => {
+                for item in items {
+                    match item {
+                        Value::Array(_) => self.shape.push(key.to_string()),
+                        other => self.element(key, other),
+                    }
+                }
+            }
+            Value::Object(o) => self.object(key, o),
+            Value::String(s) if s.trim() != s || s.contains('\r') => {
+                self.shape.push(key.to_string());
+            }
+            _ => {}
+        }
+    }
+
+    fn object(&mut self, key: &str, o: &Map<String, Value>) {
+        if o.is_empty() {
+            self.shape.push(key.to_string());
+        }
+        let declared = self.prefixes.len();
+        self.prefixes.extend(
+            o.keys()
+                .filter_map(|k| k.strip_prefix("@xmlns:"))
+                .map(str::to_string),
+        );
+        let attributes = o.keys().filter(|k| k.starts_with('@')).map(|k| &k[1..]);
+        self.names(attributes);
+        let only_attributes = o.keys().any(|k| k.starts_with('@'))
+            && o.keys().all(|k| k == "#text" || k.starts_with('@'));
+        for (k, v) in o {
+            let plain_text = match v {
+                Value::String(s) => !s.is_empty() && s.trim() == s && !s.contains('\r'),
+                Value::Bool(_) | Value::Number(_) => true,
+                _ => false,
+            };
+            let bad_attribute =
+                k.starts_with('@') && matches!(v, Value::Null | Value::Array(_) | Value::Object(_));
+            let bad_text = k == "#text" && !(plain_text && only_attributes);
+            if bad_attribute || bad_text {
+                self.shape.push(k.clone());
+            } else if k == "#content" {
+                let Value::Array(pieces) = v else {
+                    self.shape.push(k.clone());
+                    continue;
+                };
+                for piece in pieces {
+                    if let Value::Object(one) = piece {
+                        for (name, inner) in one {
+                            self.name(name);
+                            self.element(name, inner);
+                        }
+                    }
+                }
+            }
+        }
+        let children: Vec<&str> = o
+            .keys()
+            .filter(|k| !is_markup_key(k))
+            .map(String::as_str)
+            .collect();
+        self.names(children.iter().copied());
+        for child in children {
+            self.element(child, &o[child]);
+        }
+        self.prefixes.truncate(declared);
+    }
+}
+
+fn xml_notes(value: &Value, notes: &mut Vec<Note>) {
+    let mut loss = XmlLoss::default();
+    match value {
+        Value::Object(o) if o.len() == 1 && !o.values().next().is_some_and(Value::is_array) => {
+            let (key, v) = o.iter().next().expect("one");
+            loss.name(key);
+            loss.element(key, v);
+        }
+        Value::Object(o) => loss.object("root", o),
+        other => {
+            loss.shape.push("the top level".into());
+            match other {
+                Value::Array(items) => {
+                    for item in items {
+                        loss.element("item", item);
+                    }
+                }
+                other => loss.element("root", other),
+            }
+        }
+    }
+    if !loss.renamed.is_empty() {
+        notes.push(Note::of(
+            Code::KeysRenamed,
+            loss.renamed.len(),
+            loss.renamed,
+        ));
+    }
+    if !loss.shape.is_empty() {
+        notes.push(Note::of(Code::ShapeChanged, loss.shape.len(), loss.shape));
+    }
+}
+
 fn write_xml(value: &Value, notes: &mut Vec<Note>) -> String {
     if has_invalid_xml_char(value) {
         notes.push(Note::new(Code::CharactersDropped));
     }
+    xml_notes(value, notes);
     let mut writer = XmlWriter {
         out: String::from("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"),
         prefixes: Vec::new(),
