@@ -30,7 +30,7 @@ This is a structural privacy guarantee, not a policy one. There is no server rec
 
 Documents go through one shared model (headings, emphasis, links, lists, quotes, code, tables, pictures, footnotes, merged cells, fonts, colours and the direction of the text), so every document input converts to every document output. Pictures travel as the files they are: inside a DOCX, an HTML file or a PDF, or in a small Markdown file.
 
-PDFs are laid out here, with the fonts in `packs/`: Liberation and Carlito, whose letters are as wide as those of Arial, Times New Roman, Courier New and Calibri, and Noto for every other script. The page fetches a font from its own address when a document first needs it. The PDFs have bookmarks, working links and the structure that screen readers need.
+PDFs are laid out here, with the fonts in `packs/`: Liberation and Carlito, whose letters are as wide as those of Arial, Times New Roman, Courier New and Calibri, IBM Plex, slightly changed, for Arabic and Noto for every other script. The page fetches a font from its own address when a document first needs it. The PDFs have bookmarks, working links and the structure that screen readers need.
 
 Photos are turned the right way up and their colours converted to sRGB. JPG, PNG, WebP and AVIF results keep the date, camera and exposure; the location, owner, serial numbers and thumbnail are dropped. Lossless audio keeps its bit depth. The quality slider sets JPG and AVIF quality, WebP quality for photos (other pictures become lossless WebP) and MP3 bitrate.
 

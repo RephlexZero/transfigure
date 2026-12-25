@@ -316,10 +316,11 @@ fn stroke_or_fill(surface: &mut Surface, draw: Draw, shaper: &Shaper, images: &[
                 width: size * 0.03,
                 ..Stroke::default()
             }));
-            let piece = &text[range.clone()];
-            let glyphs = drawn(&glyphs, range.start, piece.len(), size);
+            let mut piece = text[range.clone()].to_string();
+            let mut glyphs = drawn(&glyphs, range.start, piece.len(), size);
+            join(&mut glyphs, &mut piece);
             let font = shaper.faces.all[face].font.clone();
-            surface.draw_glyphs(Point::from_xy(x, y), &glyphs, font, piece, size, false);
+            surface.draw_glyphs(Point::from_xy(x, y), &glyphs, font, &piece, size, false);
         }
         Draw::Rect {
             area: [x, y, w, h],
@@ -353,6 +354,23 @@ fn stroke_or_fill(surface: &mut Surface, draw: Draw, shaper: &Shaper, images: &[
             surface.reset_location();
         }
         Draw::Link { .. } => {}
+    }
+}
+
+/// Lam with alef is one glyph, and readers that turn a line of Arabic round
+/// turn the two letters round as well, unless they are given as one.
+fn join(glyphs: &mut [KrillaGlyph], text: &mut String) {
+    for glyph in glyphs {
+        let one = match &text[glyph.text_range.clone()] {
+            "\u{644}\u{622}" => '\u{fef5}',
+            "\u{644}\u{623}" => '\u{fef7}',
+            "\u{644}\u{625}" => '\u{fef9}',
+            "\u{644}\u{627}" => '\u{fefb}',
+            _ => continue,
+        };
+        let at = text.len();
+        text.push(one);
+        glyph.text_range = at..text.len();
     }
 }
 

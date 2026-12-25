@@ -348,6 +348,16 @@ fn text_from_left_to_right_comes_out_as_it_went_in() {
 }
 
 #[test]
+fn arabic_is_one_glyph_a_letter_so_that_readers_turn_it_round_right() {
+    let mut glyphs = pdf("السلام في الإسلام").glyphs;
+    glyphs.retain(|g| ![" ", "1"].contains(&g.text.as_str()));
+    glyphs.sort_by(|a, b| b.x.total_cmp(&a.x));
+    let read: Vec<&str> = glyphs.iter().map(|g| g.text.as_str()).collect();
+    let letters = "ا|ل|س|\u{fefb}|م|ف|ي|ا|ل|\u{fef9}|س|\u{fefb}|م";
+    assert_eq!(read.join("|"), letters);
+}
+
+#[test]
 fn a_script_is_found_wherever_it_is() {
     for md in [
         "| a | b |\n|---|---|\n| x | Привет |\n",

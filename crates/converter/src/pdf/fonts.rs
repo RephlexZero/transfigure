@@ -88,6 +88,10 @@ pub fn face(font: Option<&str>, style: &Style) -> Pack {
     family[usize::from(style.bold) + 2 * usize::from(style.italic)]
 }
 
+/// The first draws each letter whole. The second has more letters, but draws
+/// their dots on their own, and PDF readers then find gaps between letters.
+const ARABIC: [Pack; 2] = ["TransfigureArabic-Regular", "NotoSansArabic-Regular"];
+
 /// Whose forms the characters shared by Chinese, Japanese and Korean take.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Han {
@@ -110,9 +114,8 @@ impl Han {
 fn script(c: char) -> Option<Pack> {
     Some(match c as u32 {
         0x0530..=0x058f | 0xfb13..=0xfb17 => "NotoSansArmenian-Regular",
-        0x0600..=0x06ff | 0x0750..=0x077f | 0x0870..=0x08ff | 0xfb50..=0xfdff | 0xfe70..=0xfefe => {
-            "NotoSansArabic-Regular"
-        }
+        0x0600..=0x06ff | 0x0750..=0x077f | 0xfe70..=0xfefe => ARABIC[0],
+        0x0870..=0x08ff | 0xfb50..=0xfdff => ARABIC[1],
         0x0900..=0x097f | 0x1cd0..=0x1cff | 0xa8e0..=0xa8ff => "NotoSansDevanagari-Regular",
         0x0980..=0x09ff => "NotoSansBengali-Regular",
         0x0a00..=0x0a7f => "NotoSansGurmukhi-Regular",
@@ -159,7 +162,11 @@ fn others(c: char, main: Pack, han: Han) -> Vec<Pack> {
         SANS[0]
     };
     if let Some(own) = script(c) {
-        return vec![own, plain];
+        return if ARABIC.contains(&own) {
+            vec![own, ARABIC[1], plain]
+        } else {
+            vec![own, plain]
+        };
     }
     if is_han(c) {
         return han.packs().to_vec();

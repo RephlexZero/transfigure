@@ -19,7 +19,7 @@ try {
     const [plain] = await convert(page, [md("plain.md", "Hello.\n")], "pdf");
     check(is_pdf(plain) && fonts().join() === "LiberationSans", `plain text needs one font: ${fonts()}`);
     const [arabic] = await convert(page, [md("arabic.md", "# مرحبا\n\nHello, наш мир.\n")], "pdf");
-    check(is_pdf(arabic) && fonts().includes("NotoSansArabic"), `another script fetches its own: ${fonts()}`);
+    check(is_pdf(arabic) && fonts().includes("TransfigureArabic"), `another script fetches its own: ${fonts()}`);
     check(said.length === 0, `no console errors ${said.join(" | ")}`);
     await context.close();
   }
