@@ -20,11 +20,15 @@ by uv:
 Lint and type-check with `ruff check`, `ruff format` and `ty check`.
 """
 
+import base64
 import json
 import os
 import shutil
+import struct
 import subprocess
+import sys
 import tempfile
+import zlib
 
 import openpyxl
 import pillow_heif
@@ -365,14 +369,382 @@ port = 8002
     finally:
         shutil.rmtree(tmp)
 
-    import base64
-
     write("data.base64", base64.b64encode(MARKER.encode()).decode() + "\n")
 
 
+# ── Documents with the awkward parts ─────────────────────
+#
+# These go in a subfolder so the every-conversion matrix, which reads the
+# files next to this script, does not run them. `tests/docs.rs` does.
+
+DOCS = os.path.join(HERE, "docs")
+
+
+def docs_path(name):
+    return os.path.join(DOCS, name)
+
+
+def checker_png():
+    def chunk(kind, data):
+        crc = zlib.crc32(kind + data)
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", crc)
+
+    rows = b""
+    for y in range(100):
+        row = b"\0"
+        for x in range(160):
+            row += bytes((220, 40, 40) if (x // 20 + y // 20) % 2 else (40, 60, 200))
+        rows += row
+    header = struct.pack(">IIBBBBB", 160, 100, 8, 2, 0, 0, 0)
+    return (
+        b"\x89PNG\r\n\x1a\n"
+        + chunk(b"IHDR", header)
+        + chunk(b"IDAT", zlib.compress(rows))
+        + chunk(b"IEND", b"")
+    )
+
+
+RICH_FODT = """<?xml version="1.0" encoding="UTF-8"?>
+<office:document xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0" xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0" xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0" xmlns:fo="urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0" xmlns:xlink="http://www.w3.org/1999/xlink" xmlns:svg="urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0" office:version="1.2" office:mimetype="application/vnd.oasis.opendocument.text">
+<office:styles>
+<style:style style:name="Standard" style:family="paragraph"/>
+<style:style style:name="Heading_20_1" style:display-name="Heading 1" style:family="paragraph" style:parent-style-name="Standard" style:default-outline-level="1"><style:text-properties fo:font-size="20pt" fo:font-weight="bold"/></style:style>
+<style:style style:name="Heading_20_2" style:display-name="Heading 2" style:family="paragraph" style:parent-style-name="Standard" style:default-outline-level="2"><style:text-properties fo:font-size="16pt" fo:font-weight="bold"/></style:style>
+</office:styles>
+<office:automatic-styles>
+<style:page-layout style:name="pm1"><style:page-layout-properties fo:page-width="21cm" fo:page-height="29.7cm" fo:margin="2cm"/><style:header-style/><style:footer-style/></style:page-layout>
+<style:style style:name="B" style:family="text"><style:text-properties fo:font-weight="bold"/></style:style>
+<style:style style:name="I" style:family="text"><style:text-properties fo:font-style="italic"/></style:style>
+<style:style style:name="S" style:family="text"><style:text-properties style:text-line-through-style="solid"/></style:style>
+<style:style style:name="U" style:family="text"><style:text-properties style:text-underline-style="solid"/></style:style>
+<style:style style:name="Sup" style:family="text"><style:text-properties style:text-position="super 58%"/></style:style>
+<style:style style:name="Sub" style:family="text"><style:text-properties style:text-position="sub 58%"/></style:style>
+<style:style style:name="Red" style:family="text"><style:text-properties fo:color="#ff0000"/></style:style>
+<style:style style:name="Ctr" style:family="paragraph"><style:paragraph-properties fo:text-align="center"/></style:style>
+<style:style style:name="RTL" style:family="paragraph"><style:paragraph-properties fo:text-align="end" style:writing-mode="rl-tb"/></style:style>
+<style:style style:name="PB" style:family="paragraph"><style:paragraph-properties fo:break-before="page"/></style:style>
+<text:list-style style:name="LB"><text:list-level-style-bullet text:level="1" text:bullet-char="•"><style:list-level-properties text:list-level-position-and-space-mode="label-alignment"><style:list-level-label-alignment text:label-followed-by="listtab" fo:margin-left="1.2cm" fo:text-indent="-0.6cm"/></style:list-level-properties></text:list-level-style-bullet><text:list-level-style-bullet text:level="2" text:bullet-char="◦"><style:list-level-properties text:list-level-position-and-space-mode="label-alignment"><style:list-level-label-alignment text:label-followed-by="listtab" fo:margin-left="2.2cm" fo:text-indent="-0.6cm"/></style:list-level-properties></text:list-level-style-bullet><text:list-level-style-number text:level="3" style:num-format="1" style:num-suffix="."><style:list-level-properties text:list-level-position-and-space-mode="label-alignment"><style:list-level-label-alignment text:label-followed-by="listtab" fo:margin-left="3.2cm" fo:text-indent="-0.6cm"/></style:list-level-properties></text:list-level-style-number></text:list-style>
+<text:list-style style:name="LN"><text:list-level-style-number text:level="1" style:num-format="1" style:num-suffix="." text:start-value="5"><style:list-level-properties text:list-level-position-and-space-mode="label-alignment"><style:list-level-label-alignment text:label-followed-by="listtab" fo:margin-left="1.2cm" fo:text-indent="-0.6cm"/></style:list-level-properties></text:list-level-style-number></text:list-style>
+</office:automatic-styles>
+<office:master-styles><style:master-page style:name="Standard" style:page-layout-name="pm1"><style:header><text:p>HEADERTEXT Annual report</text:p></style:header><style:footer><text:p>FOOTERTEXT page <text:page-number>1</text:page-number></text:p></style:footer></style:master-page></office:master-styles>
+<office:body><office:text>
+<text:h text:style-name="Heading_20_1" text:outline-level="1">Annual report 2026</text:h>
+<text:p>Plain, <text:span text:style-name="B">bold</text:span>, <text:span text:style-name="I">italic</text:span>, <text:span text:style-name="S">struck</text:span>, <text:span text:style-name="U">underlined</text:span>, <text:span text:style-name="Red">red</text:span>, H<text:span text:style-name="Sub">2</text:span>O, E=mc<text:span text:style-name="Sup">2</text:span>. A <text:a xlink:type="simple" xlink:href="https://example.com/a?b=1&amp;c=2">web link</text:a>.</text:p>
+<text:p>Footnoted claim<text:note text:id="ftn1" text:note-class="footnote"><text:note-citation>1</text:note-citation><text:note-body><text:p>FOOTNOTEBODY source is Smith 2024.</text:p></text:note-body></text:note> continues here.</text:p>
+<text:p text:style-name="Ctr">Centred line</text:p>
+<text:p>Image below:</text:p>
+<text:p><draw:frame draw:name="Pic" text:anchor-type="as-char" svg:width="4cm" svg:height="2.5cm"><draw:image><office:binary-data>@@B64@@</office:binary-data></draw:image><svg:title>Checker picture</svg:title></draw:frame></text:p>
+<text:h text:style-name="Heading_20_2" text:outline-level="2">Lists</text:h>
+<text:list text:style-name="LB"><text:list-item><text:p>Fruit</text:p><text:list><text:list-item><text:p>Apple</text:p><text:list><text:list-item><text:p>Cox</text:p></text:list-item><text:list-item><text:p>Gala</text:p></text:list-item></text:list></text:list-item><text:list-item><text:p>Pear</text:p></text:list-item></text:list></text:list-item><text:list-item><text:p>Veg</text:p></text:list-item></text:list>
+<text:list text:style-name="LN"><text:list-item><text:p>Item five</text:p></text:list-item><text:list-item><text:p>Item six</text:p></text:list-item></text:list>
+<text:p>Interruption between list parts.</text:p>
+<text:list text:style-name="LN" text:continue-numbering="true"><text:list-item><text:p>Item seven</text:p></text:list-item></text:list>
+<text:h text:style-name="Heading_20_2" text:outline-level="2">Merged table</text:h>
+<table:table table:name="T"><table:table-column table:number-columns-repeated="3"/><table:table-row><table:table-cell table:number-columns-spanned="2" office:value-type="string"><text:p>Wide heading</text:p></table:table-cell><table:covered-table-cell/><table:table-cell office:value-type="string"><text:p>Total</text:p></table:table-cell></table:table-row><table:table-row><table:table-cell table:number-rows-spanned="2" office:value-type="string"><text:p>Tall</text:p></table:table-cell><table:table-cell office:value-type="string"><text:p>b2</text:p></table:table-cell><table:table-cell office:value-type="string"><text:p>c2</text:p></table:table-cell></table:table-row><table:table-row><table:covered-table-cell/><table:table-cell office:value-type="string"><text:p>b3</text:p></table:table-cell><table:table-cell office:value-type="string"><text:p>c3</text:p></table:table-cell></table:table-row></table:table>
+<text:h text:style-name="Heading_20_2" text:outline-level="2">Languages</text:h>
+<text:p>Polski: Zażółć gęślą jaźń. Čeština: příliš žluťoučký kůň. Türkçe: İstanbul ığ. Tiếng Việt: Nguyễn Đức.</text:p>
+<text:p>Русский: Привет, мир. Ελληνικά: Καλημέρα κόσμε.</text:p>
+<text:p>中文：你好，世界。日本語：こんにちは。한국어: 안녕하세요.</text:p>
+<text:p text:style-name="RTL">العربية: مرحبا بالعالم 123</text:p>
+<text:p text:style-name="RTL">עברית: שלום עולם</text:p>
+<text:p>Emoji: 😀 🚀 👨‍👩‍👧 done. Maths: ∑ ≤ ≠ √ ∞ → α.</text:p>
+<text:p text:style-name="PB">After page break.</text:p>
+</office:text></office:body></office:document>"""
+
+
+def word_docx():
+    import zipfile
+
+    ns = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture" xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape" xmlns:v="urn:schemas-microsoft-com:vml" xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"'
+    t = lambda s, p="": (
+        f'<w:r>{"<w:rPr>" + p + "</w:rPr>" if p else ""}<w:t xml:space="preserve">{s}</w:t></w:r>'
+    )
+    p = lambda c, pp="": f"<w:p>{'<w:pPr>' + pp + '</w:pPr>' if pp else ''}{c}</w:p>"
+    li = lambda s, l, n: p(
+        t(s),
+        f'<w:pStyle w:val="ListParagraph"/><w:numPr><w:ilvl w:val="{l}"/><w:numId w:val="{n}"/></w:numPr>',
+    )
+    tc = lambda c, pr="": f"<w:tc><w:tcPr>{pr}</w:tcPr>{c}</w:tc>"
+    body = "".join(
+        [
+            p(t("Word features"), '<w:pStyle w:val="Title"/>'),
+            p(t("Styled heading by basedOn"), '<w:pStyle w:val="MyHead"/>'),
+            p(
+                t("H")
+                + t("2", '<w:vertAlign w:val="subscript"/>')
+                + t("O E=mc")
+                + t("2", '<w:vertAlign w:val="superscript"/>')
+                + t(" caps", "<w:caps/>")
+                + t(" HIDDENTEXT", "<w:vanish/>")
+                + t(" normal.")
+            ),
+            p(
+                t("Footnote here")
+                + '<w:r><w:footnoteReference w:id="2"/></w:r>'
+                + t(" and endnote")
+                + '<w:r><w:endnoteReference w:id="2"/></w:r>'
+                + t(".")
+            ),
+            p(
+                '<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> HYPERLINK "https://field.example.com" </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r>'
+                + t("Field link")
+                + '<w:r><w:fldChar w:fldCharType="end"/></w:r>'
+            ),
+            p(
+                t("Tracked: ")
+                + '<w:del w:id="1" w:author="x"><w:r><w:delText>DELETED</w:delText></w:r></w:del><w:ins w:id="2" w:author="x">'
+                + t("inserted")
+                + '</w:ins><w:moveTo w:id="3" w:author="x">'
+                + t(" MOVEDTO text")
+                + "</w:moveTo>"
+            ),
+            p(
+                t("Symbol: ")
+                + '<w:r><w:sym w:font="Symbol" w:char="F061"/></w:r>'
+                + t(" co")
+                + "<w:r><w:softHyphen/></w:r>"
+                + t("operate")
+            ),
+            p(t("Math: ") + "<m:oMath><m:r><m:t>a+b=c</m:t></m:r></m:oMath>"),
+            p(
+                '<w:r><mc:AlternateContent><mc:Choice Requires="wps"><w:drawing><wp:anchor><a:graphic><a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"><wps:wsp><wps:txbx><w:txbxContent>'
+                + p(t("TEXTBOX words"))
+                + "</w:txbxContent></wps:txbx></wps:wsp></a:graphicData></a:graphic></wp:anchor></w:drawing></mc:Choice><mc:Fallback><w:pict><v:textbox><w:txbxContent>"
+                + p(t("TEXTBOX words"))
+                + "</w:txbxContent></v:textbox></w:pict></mc:Fallback></mc:AlternateContent></w:r>"
+                + t("Para with text box")
+            ),
+            p(
+                '<w:r><w:drawing><wp:inline><wp:extent cx="1524000" cy="952500"/><wp:docPr id="1" name="P" descr="Checker alt"/><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic><pic:nvPicPr><pic:cNvPr id="1" name="P"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="rId5"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="1524000" cy="952500"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>'
+            ),
+            li("One", 0, 1),
+            li("One a", 1, 1),
+            li("One a i", 2, 1),
+            li("Two", 0, 1),
+            p(t("Paragraph interrupting the list.")),
+            li("Three (continues numbering)", 0, 1),
+            p(t("Style-numbered item A"), '<w:pStyle w:val="ListNumber"/>'),
+            p(t("Style-numbered item B"), '<w:pStyle w:val="ListNumber"/>'),
+            p(t("Style bullet item"), '<w:pStyle w:val="ListBullet"/>'),
+            p(t("Next heading section"), '<w:pStyle w:val="Heading1"/>'),
+            "<w:tbl><w:tblPr/><w:tblGrid><w:gridCol/><w:gridCol/><w:gridCol/></w:tblGrid>"
+            "<w:tr>"
+            + tc(p(t("Wide")), '<w:gridSpan w:val="2"/>')
+            + tc(p(t("Total")))
+            + "</w:tr>"
+            "<w:tr>"
+            + tc(p(t("Tall")), '<w:vMerge w:val="restart"/>')
+            + tc(p(t("b2")))
+            + tc(li("cell bullet", 0, 2) + li("cell bullet2", 0, 2))
+            + "</w:tr>"
+            "<w:tr>"
+            + tc(p(""), "<w:vMerge/>")
+            + tc(p(t("b3")))
+            + tc(
+                "<w:tbl><w:tblPr/><w:tr>"
+                + tc(p(t("NESTEDTABLE cell")))
+                + "</w:tr></w:tbl>"
+                + p("")
+            )
+            + "</w:tr></w:tbl>",
+            p(
+                t("Right to left: ") + t("مرحبا بالعالم", "<w:rtl/>"),
+                '<w:bidi/><w:jc w:val="right"/>',
+            ),
+            p(t("Centred"), '<w:jc w:val="center"/>'),
+            p(t("Whole paragraph from bold style"), '<w:pStyle w:val="BoldPara"/>'),
+            p(
+                t("Tab")
+                + "<w:r><w:tab/></w:r>"
+                + t("separated")
+                + "<w:r><w:tab/></w:r>"
+                + t("values")
+            ),
+            p('<w:r><w:br w:type="page"/></w:r>'),
+            p(t("After page break")),
+            '<w:sectPr><w:headerReference w:type="default" r:id="rId6"/></w:sectPr>',
+        ]
+    )
+    styles = f"""<?xml version="1.0"?><w:styles {ns}><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style>
+    <w:style w:type="paragraph" w:styleId="Title"><w:name w:val="Title"/></w:style>
+    <w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/><w:pPr><w:outlineLvl w:val="0"/></w:pPr><w:rPr><w:b/><w:sz w:val="32"/></w:rPr></w:style>
+    <w:style w:type="paragraph" w:styleId="MyHead"><w:name w:val="My Head"/><w:basedOn w:val="Heading1"/></w:style>
+    <w:style w:type="paragraph" w:styleId="BoldPara"><w:name w:val="Bold Para"/><w:basedOn w:val="Normal"/><w:rPr><w:b/></w:rPr></w:style>
+    <w:style w:type="paragraph" w:styleId="ListParagraph"><w:name w:val="List Paragraph"/></w:style>
+    <w:style w:type="paragraph" w:styleId="ListNumber"><w:name w:val="List Number"/><w:pPr><w:numPr><w:numId w:val="3"/></w:numPr></w:pPr></w:style>
+    <w:style w:type="paragraph" w:styleId="ListBullet"><w:name w:val="List Bullet"/><w:pPr><w:numPr><w:numId w:val="2"/></w:numPr></w:pPr></w:style></w:styles>"""
+    lv = lambda i, f, x: (
+        f'<w:lvl w:ilvl="{i}"><w:start w:val="1"/><w:numFmt w:val="{f}"/><w:lvlText w:val="{x}"/><w:lvlJc w:val="left"/><w:pPr><w:ind w:left="{720 * (i + 1)}" w:hanging="360"/></w:pPr></w:lvl>'
+    )
+    num = (
+        f'<?xml version="1.0"?><w:numbering {ns}><w:abstractNum w:abstractNumId="0">'
+        + lv(0, "decimal", "%1.")
+        + lv(1, "lowerLetter", "%2)")
+        + lv(2, "lowerRoman", "%3.")
+        + '</w:abstractNum><w:abstractNum w:abstractNumId="1">'
+        + lv(0, "bullet", "•")
+        + '</w:abstractNum><w:abstractNum w:abstractNumId="2">'
+        + lv(0, "decimal", "%1.")
+        + "</w:abstractNum>"
+        + "".join(
+            f'<w:num w:numId="{i + 1}"><w:abstractNumId w:val="{i}"/></w:num>'
+            for i in range(3)
+        )
+        + "</w:numbering>"
+    )
+    O = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/"
+    rels = lambda l: (
+        '<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+        + "".join(
+            f'<Relationship Id="{i}" Type="{O}{k}" Target="{g}"/>' for i, k, g in l
+        )
+        + "</Relationships>"
+    )
+    M = "application/vnd.openxmlformats-officedocument.wordprocessingml."
+    ct = (
+        '<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Default Extension="png" ContentType="image/png"/>'
+        + "".join(
+            f'<Override PartName="/word/{f}.xml" ContentType="{M}{k}+xml"/>'
+            for f, k in [
+                ("document", "document.main"),
+                ("styles", "styles"),
+                ("numbering", "numbering"),
+                ("footnotes", "footnotes"),
+                ("endnotes", "endnotes"),
+                ("header1", "header"),
+            ]
+        )
+        + "</Types>"
+    )
+    note = lambda T, x, s: (
+        f'<?xml version="1.0"?><w:{T}s {ns}><w:{T} w:type="separator" w:id="0"><w:p/></w:{T}><w:{T} w:id="2">{p(t(s))}</w:{T}></w:{T}s>'
+    )
+    with zipfile.ZipFile(docs_path("word.docx"), "w", zipfile.ZIP_DEFLATED) as z:
+        W = lambda n, s: z.writestr(n, s)
+        W("[Content_Types].xml", ct)
+        W("_rels/.rels", rels([("rId1", "officeDocument", "word/document.xml")]))
+        W(
+            "word/_rels/document.xml.rels",
+            rels(
+                [
+                    ("rId1", "styles", "styles.xml"),
+                    ("rId2", "numbering", "numbering.xml"),
+                    ("rId3", "footnotes", "footnotes.xml"),
+                    ("rId4", "endnotes", "endnotes.xml"),
+                    ("rId5", "image", "media/i.png"),
+                    ("rId6", "header", "header1.xml"),
+                ]
+            ),
+        )
+        W(
+            "word/document.xml",
+            f'<?xml version="1.0"?><w:document {ns}><w:body>{body}</w:body></w:document>',
+        )
+        W("word/styles.xml", styles)
+        W("word/numbering.xml", num)
+        W("word/footnotes.xml", note("footnote", "", "FOOTNOTEBODY text"))
+        W("word/endnotes.xml", note("endnote", "", "ENDNOTEBODY text"))
+        W(
+            "word/header1.xml",
+            f'<?xml version="1.0"?><w:hdr {ns}>{p(t("HEADERTEXT"))}</w:hdr>',
+        )
+        z.write(docs_path("pic.png"), "word/media/i.png")
+
+
+# Backslashes and braces are RTF's own; the bytes below are written out as the
+# word processors write them.
+HAND_RTF = rb"""{\rtf1\ansi\ansicpg1252\deff0{\fonttbl{\f0 Calibri;}{\f1 Courier New;}}{\colortbl;\red255\green0\blue0;}
+{\header\pard HEADERTEXT\par}
+{\info{\title INFOTITLE}{\author Someone}}
+\pard\sa200\fs22 Caf\'e9 \'93quoted\'94 \'80 5 \u268?\u243? \u20320?\u22909? \u-10179?\u-8704? end\par
+\pard {\b bold} {\i ital} {\ul under} {\strike gone} H{\sub 2}O \emdash  dash \rquote  \bullet  \~nbsp\par
+\pard {\field{\*\fldinst{HYPERLINK "https://example.com"}}{\fldrslt{link text}}}\par
+{\pard\pntext\f0 1.\tab}\pard\ls1 First\par
+{\listtext\f1 \'b7\tab}\pard\ls1\ilvl0 Bullet item\par
+\trowd\cellx2000\cellx4000\intbl A1\cell B1\cell\row
+\trowd\cellx2000\cellx4000\intbl A2\cell B2\cell\row
+\pard line one\line line two\tab tabbed\par
+Note{\footnote\pard FOOTNOTEBODY\par} after\par
+{\pict\pngblip\picw10\pich10 89504e470d0a1a0a}\par
+\pard\qr\rtlpar \u1605?\u1585?\u1581?\u1576?\u1575?\par
+}"""
+
+SIMPLE_RTF = (
+    rb"{\rtf1\ansi\deff0{\fonttbl{\f0 Arial;}}\f0\fs22 First paragraph.\par Second \u8364? euro.\par"
+    + b"\n"
+    + rb"Third {\b bold} word.\par}"
+)
+
+# TextEdit ends each paragraph with a backslash and a newline instead of \par.
+MAC_RTF = (
+    b"{\\rtf1\\ansi\\ansicpg1252\\cocoartf2761\n"
+    b"{\\fonttbl\\f0\\fswiss\\fcharset0 Helvetica;}\n"
+    b"{\\colortbl;\\red255\\green255\\blue255;}\n"
+    b"\\pard\\tx566\\pardirnatural\n"
+    b"\\f0\\fs24 \\cf0 Mac line one\\\n"
+    b"Mac line two with caf\\'e9 au lait\\\n"
+    b"}"
+)
+
+WORDPAD_RTF = (
+    b"{\\rtf1\\ansi\\ansicpg1252\\deff0\\nouicompat{\\fonttbl{\\f0\\fnil\\fcharset0 Calibri;}}\r\n"
+    b"{\\*\\generator Riched20 10.0.19041}\\viewkind4\\uc1 \r\n"
+    b"\\pard\\sa200\\sl276\\slmult1\\f0\\fs22\\lang9 WordPad line one\\par\r\n"
+    b"Line two caf\\'e9 \\ldblquote quoted\\rdblquote  it\\rquote s\\par\r\n"
+    b"}"
+)
+
+
+def shift_jis_rtf():
+    escaped = b"".join(b"\\'%02x" % b for b in "日本語".encode("shift_jis"))
+    return (
+        b"{\\rtf1\\ansi\\ansicpg1252\\deff0{\\fonttbl{\\f0\\fcharset0 Arial;}{\\f1\\fcharset128 MS Mincho;}}"
+        b"\\f0 Plain \\f1 " + escaped + b"\\f0  end\\par}"
+    )
+
+
+def docs():
+    os.makedirs(DOCS, exist_ok=True)
+    png = checker_png()
+    with open(docs_path("pic.png"), "wb") as f:
+        f.write(png)
+    b64 = base64.b64encode(png).decode()
+    with open(docs_path("rich.fodt"), "w", encoding="utf-8") as f:
+        f.write(RICH_FODT.replace("@@B64@@", b64))
+    word_docx()
+    for name, data in [
+        ("hand.rtf", HAND_RTF),
+        ("simple.rtf", SIMPLE_RTF),
+        ("mac.rtf", MAC_RTF),
+        ("wordpad.rtf", WORDPAD_RTF),
+        ("shiftjis.rtf", shift_jis_rtf()),
+    ]:
+        with open(docs_path(name), "wb") as f:
+            f.write(data)
+
+    tmp = tempfile.mkdtemp()
+    try:
+        for fmt, ext in [
+            ("odt", "odt"),
+            ("docx:MS Word 2007 XML", "docx"),
+            ("rtf:Rich Text Format", "rtf"),
+        ]:
+            run(
+                "soffice", "--headless", "--convert-to", fmt,
+                "--outdir", tmp, docs_path("rich.fodt"),
+            )  # fmt: skip
+            shutil.copy(os.path.join(tmp, "rich." + ext), docs_path("lo." + ext))
+    finally:
+        shutil.rmtree(tmp)
+
+
 if __name__ == "__main__":
-    images()
-    audio()
-    documents()
-    data()
+    if sys.argv[1:] == ["docs"]:
+        docs()
+    else:
+        images()
+        audio()
+        documents()
+        data()
+        docs()
     print("fixtures written to", HERE)

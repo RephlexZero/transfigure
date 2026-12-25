@@ -26,7 +26,7 @@ struct Ctx {
 }
 
 /// A paragraph before list grouping.
-enum Item {
+pub(super) enum Item {
     Block(Block),
     ListPara {
         level: u8,
@@ -357,7 +357,7 @@ fn table(tbl: &Element, ctx: &Ctx) -> Block {
 }
 
 /// Turn flat numbered paragraphs into nested lists.
-fn group_lists(items: Vec<Item>) -> Vec<Block> {
+pub(super) fn group_lists(items: Vec<Item>) -> Vec<Block> {
     let mut out = Vec::new();
     let mut run: Vec<(u8, bool, u32, Inlines)> = Vec::new();
     for item in items {

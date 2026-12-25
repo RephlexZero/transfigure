@@ -52,6 +52,34 @@ impl Span {
 
 pub type Inlines = Vec<Span>;
 
+/// What a reader had to leave out of a document, counted so that one plain
+/// sentence per kind can say so.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Omitted {
+    pub pictures: usize,
+    pub equations: usize,
+    pub text_boxes: usize,
+    pub objects: usize,
+}
+
+impl Omitted {
+    pub fn report(self, notes: &mut Vec<String>) {
+        let kinds = [
+            (self.pictures, "picture", "pictures"),
+            (self.equations, "equation", "equations"),
+            (self.text_boxes, "text box", "text boxes"),
+            (self.objects, "embedded object", "embedded objects"),
+        ];
+        for (count, one, many) in kinds {
+            match count {
+                0 => {}
+                1 => notes.push(format!("1 {one} in this document was left out.")),
+                n => notes.push(format!("{n} {many} in this document were left out.")),
+            }
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Block {
     Heading(u8, Inlines),
@@ -204,7 +232,7 @@ fn read_format(input: &[u8], from: &str, notes: &mut Vec<String>) -> Result<Doc,
         "txt" => Ok(text::read(&text_of(input, from, notes)?)),
         "docx" => docx::read(input),
         "odt" => odt::read(input),
-        "rtf" => rtf::read(input),
+        "rtf" => rtf::read(input, notes),
         "pdf" => pdf_in::read(input),
         _ => Err(format!("Unsupported document format: {from}")),
     }
