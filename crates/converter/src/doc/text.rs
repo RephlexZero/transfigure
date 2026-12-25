@@ -1,4 +1,4 @@
-use super::{Block, Doc, Inlines, Span, script_text};
+use super::old::{Block, Doc, Inlines, Span, script_text};
 
 /// Plain text: blank lines separate paragraphs, single newlines are kept as
 /// line breaks.

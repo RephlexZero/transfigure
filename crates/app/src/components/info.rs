@@ -2,6 +2,7 @@ use leptos::prelude::*;
 
 use super::converter::Picker;
 use super::icons::{GithubMark, Logo};
+use crate::engine;
 use crate::state::Batch;
 use crate::utils::ext_label;
 
@@ -106,7 +107,7 @@ pub fn FormatFinder() -> impl IntoView {
                         <div class="chips">
                             {move || {
                                 let ext = from.get();
-                                converter::get_output_formats(ext)
+                                formats::outputs(ext, &engine::have())
                                     .into_iter()
                                     .map(|to| view! {
                                         <button

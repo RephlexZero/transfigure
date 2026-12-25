@@ -25,12 +25,14 @@ const settled = (page, dir) =>
       return r && !r.installing && !r.waiting && r.active?.state === "activated" &&
         (await (await caches.open(build)).keys()).length === count;
     },
-    [buildOf(dir), filesOf(dir).length],
+    [buildOf(dir), filesOf(dir).length + moreOf(dir).length],
   );
-const filesOf = (dir) => JSON.parse(readFileSync(join(dir, "sw.js"), "utf8").match(/FILES = (\[.*\]);/)[1]);
+const listOf = (dir, list) => JSON.parse(readFileSync(join(dir, "sw.js"), "utf8").match(new RegExp(`${list} = (\\[.*\\]);`))[1]);
+const filesOf = (dir) => listOf(dir, "FILES");
+const moreOf = (dir) => listOf(dir, "MORE");
 const buildOf = (dir) => `tf-${readFileSync(join(dir, "sw.js"), "utf8").match(/BUILD = "(\w+)"/)[1]}`;
-const running = (page) => page.evaluate(() => document.querySelector('link[rel="modulepreload"]').getAttribute("href"));
-const glueOf = (dir) => `/${readdirSync(dir).find((f) => /^transfigure-app-.*\.js$/.test(f))}`;
+const running = (page) => page.evaluate(() => JSON.parse(document.querySelector("#manifest").textContent).app.js);
+const glueOf = (dir) => `/a/${readdirSync(join(dir, "a")).find((f) => /^app-.*\.js$/.test(f))}`;
 
 async function works(page, what) {
   const [out] = await convert(page, [csv], "json");
@@ -71,7 +73,7 @@ async function upgrade(label, from, to, { stale = true } = {}) {
   await works(page, "after two reloads");
   const kept = await cached(page);
   check(!Object.values(kept).flat().some((p) => p.startsWith("/snippets/")), "no unhashed script is kept");
-  check(kept[buildOf(to)]?.length === filesOf(to).length, "the new build is kept whole");
+  check(kept[buildOf(to)]?.length === filesOf(to).length + moreOf(to).length, "the new build is kept whole");
 
   await context.setOffline(true);
   site.close();
@@ -93,18 +95,21 @@ try {
   // The next deploy after this one, with every script changed.
   const next = join(scratch, "next");
   cpSync(newer, next, { recursive: true });
-  const engine = readdirSync(next).find((f) => /^engine-.*\.js$/.test(f));
-  const renamed = engine.replace(/-\w+/, "-0123456789abcdef");
-  const { createHash } = await import("node:crypto");
-  const code = `${readFileSync(join(next, engine), "utf8")}\n// changed\n`;
-  rmSync(join(next, engine));
-  writeFileSync(join(next, renamed), code);
-  const html = readFileSync(join(next, "index.html"), "utf8")
-    .replace(new RegExp(`src="/${engine}" integrity="[^"]+"`), `src="/${renamed}" integrity="sha384-${createHash("sha384").update(code).digest("base64")}"`);
+  const renamed = new Map(
+    readdirSync(join(next, "a"))
+      .filter((f) => f.endsWith(".js"))
+      .map((f) => [f, f.replace(/-\w+/, "-0123456789abcdef")]),
+  );
+  const rename = (text) => [...renamed].reduce((t, [from, to]) => t.replaceAll(from, to), text);
+  for (const [from, to] of renamed) {
+    writeFileSync(join(next, "a", to), `${rename(readFileSync(join(next, "a", from), "utf8"))}\n// changed\n`);
+    rmSync(join(next, "a", from));
+  }
+  const html = rename(readFileSync(join(next, "index.html"), "utf8")).replace(/ integrity="[^"]+"/g, "");
   writeFileSync(join(next, "index.html"), html);
-  const sw = readFileSync(join(next, "sw.js"), "utf8").replace(/BUILD = "\w+"/, 'BUILD = "0000000000000002"').replace(engine, renamed);
+  const sw = rename(readFileSync(join(next, "sw.js"), "utf8")).replace(/BUILD = "\w+"/, 'BUILD = "0000000000000002"');
   writeFileSync(join(next, "sw.js"), sw);
-  await upgrade("this build to one with a changed engine.js", newer, next);
+  await upgrade("this build to one with every script changed", newer, next);
 
   console.log("\n# an update that breaks off partway");
   for (const lost of filesOf(next).filter((f) => f !== "/")) {
@@ -133,8 +138,8 @@ try {
   const mixed = join(scratch, "mixed");
   cpSync(newer, mixed, { recursive: true });
   rmSync(join(mixed, "404.html"));
-  const wasm = readdirSync(mixed).find((f) => f.endsWith(".wasm"));
-  rmSync(join(mixed, wasm));
+  const wasm = readdirSync(join(mixed, "a")).find((f) => /^app-.*\.wasm$/.test(f));
+  rmSync(join(mixed, "a", wasm));
   const site = await serve(mixed);
   const context = await chrome.newContext();
   const page = await context.newPage();

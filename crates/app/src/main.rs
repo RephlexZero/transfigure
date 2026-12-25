@@ -7,7 +7,6 @@ pub mod utils;
 fn main() {
     console_error_panic_hook::set_once();
 
-    // The conversion workers load this same module, and have no page.
     let Some(document) = web_sys::window().and_then(|w| w.document()) else {
         return;
     };

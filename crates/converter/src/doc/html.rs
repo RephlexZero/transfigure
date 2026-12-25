@@ -1,7 +1,8 @@
 use htmd::Element;
 use htmd::element_handler::{HandlerResult, Handlers};
 
-use super::{Block, Doc, Omitted, Span, html_prep, markdown, script_text};
+use super::old::{Block, Doc, Omitted, Span, script_text};
+use super::{html_prep, markdown};
 
 /// How raised and lowered text leaves htmd: as the tags, for our own
 /// Markdown reader to take back in, or as the text Markdown can carry.

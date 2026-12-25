@@ -7,9 +7,12 @@ use md5::{Digest, Md5};
 
 const BLOCK: usize = 4096;
 const MAX_ORDER: usize = 8;
+/// Where the facts about the whole stream go.
+pub const INFO_AT: u64 = 8;
 
 pub struct FlacWriter {
-    out: Vec<u8>,
+    /// Finished frames, until someone takes them.
+    pub out: Vec<u8>,
     channels: usize,
     bits: u32,
     rate: u32,
@@ -55,7 +58,9 @@ impl FlacWriter {
         }
     }
 
-    pub fn finish(mut self) -> Vec<u8> {
+    /// Writes what is left, and returns what belongs at `INFO_AT` now that
+    /// the whole length is known.
+    pub fn finish(&mut self) -> Vec<u8> {
         self.write_block();
         let (small, large) = self.frame_sizes.unwrap_or((0, 0));
         let mut info = Bits::default();
@@ -75,9 +80,9 @@ impl FlacWriter {
             },
             36,
         );
-        self.out[8..26].copy_from_slice(&info.bytes());
-        self.out[26..42].copy_from_slice(&self.md5.finalize());
-        self.out
+        let mut head = info.bytes();
+        head.extend_from_slice(&std::mem::take(&mut self.md5).finalize());
+        head
     }
 
     fn write_block(&mut self) {

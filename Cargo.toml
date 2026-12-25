@@ -1,9 +1,14 @@
 [workspace]
 resolver = "2"
 members = [
+    "crates/formats",
     "crates/converter",
+    "crates/paper",
+    "crates/check",
+    "crates/engine",
     "crates/app",
     "crates/og-gen",
+    "crates/xtask",
 ]
 
 [workspace.package]

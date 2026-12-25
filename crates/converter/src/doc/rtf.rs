@@ -7,9 +7,10 @@
 use std::collections::HashMap;
 
 use encoding_rs::{Encoding, WINDOWS_1252};
+use formats::{Fault, Report};
 
 use super::docx::{Item, group_lists};
-use super::{
+use super::old::{
     Block, Doc, Inlines, NoteList, Omitted, Span, Style, hyperlink_target, normalize_inlines,
     push_text,
 };
@@ -321,7 +322,7 @@ struct Reader {
     omitted: Omitted,
 }
 
-pub fn read(input: &[u8], notes: &mut Vec<String>) -> Result<Doc, String> {
+pub fn read(input: &[u8], report: &mut Report) -> Result<Doc, Fault> {
     if !input.trim_ascii_start().starts_with(b"{\\rtf") {
         return Err(
             "This doesn’t look like an RTF file. Its name may have the wrong ending.".into(),
@@ -331,7 +332,7 @@ pub fn read(input: &[u8], notes: &mut Vec<String>) -> Result<Doc, String> {
     for token in Tokens::new(input) {
         reader.token(token);
     }
-    Ok(reader.finish(notes))
+    Ok(reader.finish(report))
 }
 
 impl Reader {
@@ -823,7 +824,7 @@ impl Reader {
 
     // ── The document ──
 
-    fn finish(mut self, notes: &mut Vec<String>) -> Doc {
+    fn finish(mut self, report: &mut Report) -> Doc {
         self.flush_text();
         if self.in_row {
             self.end_row();
@@ -844,7 +845,7 @@ impl Reader {
                 Raw::Paragraph(p) => items.push(paragraph_item(p, body_size)),
             }
         }
-        self.omitted.report(notes);
+        self.omitted.report(report);
         let mut blocks = group_lists(items);
         self.notes.append_to(&mut blocks);
         Doc { blocks }

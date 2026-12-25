@@ -45,7 +45,7 @@ fn a_long_recording_is_never_held_as_samples() {
     }
     w.finalize().unwrap();
     let wav = wav.into_inner();
-    let mp3 = converter::convert(&wav, r#"{"from":"wav","to":"mp3"}"#).unwrap();
+    let mp3 = check::convert_first(&wav, r#"{"from":"wav","to":"mp3"}"#).unwrap();
     let samples = 44_100 * seconds * 2 * 4;
 
     for (input, from, to, spare) in [
@@ -56,7 +56,7 @@ fn a_long_recording_is_never_held_as_samples() {
     ] {
         let before = NOW.load(Relaxed);
         PEAK.store(before, Relaxed);
-        let out = converter::convert(
+        let out = check::convert_first(
             input,
             &serde_json::json!({ "from": from, "to": to }).to_string(),
         )

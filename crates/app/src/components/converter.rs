@@ -1,15 +1,14 @@
+use formats::Format;
 use leptos::ev;
 use leptos::html;
 use leptos::prelude::*;
 use wasm_bindgen::JsCast;
-use wasm_bindgen_futures::JsFuture;
-use web_sys::js_sys;
 
 use super::hero::{Header, Hero};
 use super::icons::{Ic, Icon};
 use super::queue::Queue;
 use super::viewer::Viewer;
-use crate::engine;
+use crate::engine::{self, Held};
 use crate::state::Batch;
 
 /// Opens the hidden file input. Shared through context so any "choose
@@ -29,35 +28,38 @@ impl Picker {
     pub fn open_for(&self, from: &str) {
         if let Some(input) = self.0.get_untracked() {
             let el: &web_sys::HtmlInputElement = &input;
-            let accept: Vec<String> = converter::ALL_INPUT_FORMATS
-                .iter()
-                .filter(|e| converter::canonical(e) == from)
-                .map(|e| format!(".{e}"))
-                .collect();
-            el.set_accept(&accept.join(","));
+            el.set_accept(&accept(|f| f.id == from));
             el.click();
             el.set_accept(&accept_all());
         }
     }
 }
 
-fn accept_all() -> String {
-    converter::ALL_INPUT_FORMATS
+fn accept(wanted: impl Fn(&Format) -> bool) -> String {
+    formats::FORMATS
         .iter()
+        .filter(|f| wanted(f))
+        .flat_map(|f| f.exts)
         .map(|ext| format!(".{ext}"))
         .collect::<Vec<_>>()
         .join(",")
 }
 
-/// Read files and queue them together once all have loaded, in the order
-/// given, so a dropped batch lands in one update.
+fn accept_all() -> String {
+    accept(|f| f.id == "base64" || formats::first(f.id, &engine::have()).is_some())
+}
+
+/// Look at files and queue them together, in the order given, so a dropped
+/// batch lands in one update. Only a piece of each is read for now.
 async fn read_files(files: Vec<web_sys::File>, batch: Batch) {
-    let mut loaded = Vec::new();
+    let mut known = Vec::new();
     let mut unreadable = Vec::new();
     for file in files {
-        match JsFuture::from(file.array_buffer()).await {
-            Ok(buf) => loaded.push((file.name(), js_sys::Uint8Array::new(&buf).to_vec())),
-            Err(_) => unreadable.push(file.name()),
+        let name = file.name();
+        let held = Held::from(web_sys::Blob::from(file));
+        match engine::look(&name, &held).await {
+            Some(seen) => known.push((name, held, seen)),
+            None => unreadable.push(name),
         }
     }
     batch.notice.set(match unreadable.as_slice() {
@@ -70,7 +72,7 @@ async fn read_files(files: Vec<web_sys::File>, batch: Batch) {
             many.len()
         )),
     });
-    batch.add(loaded);
+    batch.add(known);
 }
 
 fn list_files(list: &web_sys::FileList) -> Vec<web_sys::File> {

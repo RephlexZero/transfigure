@@ -5,34 +5,78 @@
 mod flac;
 mod resample;
 
-use std::io::Cursor;
+use std::io::{Read, Seek, SeekFrom};
 
+use formats::{ABOUT, Code, Fault, Hop, Job, Note, Report, names};
 use symphonia::core::{
     audio::{Channels, SampleBuffer, SignalSpec},
     codecs::{self, CODEC_TYPE_NULL, CodecParameters, DecoderOptions},
     errors::Error as SymphoniaError,
     formats::{FormatOptions, FormatReader},
-    io::MediaSourceStream,
+    io::{MediaSource, MediaSourceStream},
     meta::{MetadataOptions, MetadataRevision, StandardTagKey},
     probe::Hint,
 };
 
-use crate::Output;
+use crate::io::{Input, Sink, only, unreadable};
 use flac::FlacWriter;
 use resample::Resampler;
 
-pub fn convert(input: &[u8], from: &str, to: &str, quality: Option<u8>) -> Result<Output, String> {
+pub fn run(inputs: Vec<Input>, hop: &Hop, job: &Job, out: &mut dyn Sink) -> Result<Report, Fault> {
+    let input = only(inputs)?;
+    let mut report = Report::default();
     let mut writer: Option<Writer> = None;
-    let mut notes = decode(input, from, &mut |source, samples| {
-        let writer = match &mut writer {
-            Some(w) => w,
-            None => writer.insert(Writer::new(to, source, quality)?),
-        };
-        writer.push(samples)
-    })?;
-    let writer = writer.ok_or_else(|| "There is no sound in this file.".to_string())?;
-    notes.extend(writer.notes());
-    Ok(Output::from(writer.finish()?).notes(notes))
+    let mut done = 0;
+    let name = names::output(&input.name, &hop.to);
+    if hop.to == ABOUT {
+        return about(input);
+    }
+    decode(
+        input.data,
+        &input.id,
+        &mut report,
+        &mut |source, samples| {
+            let writer = match &mut writer {
+                Some(w) => w,
+                None => {
+                    out.begin(&name)?;
+                    writer.insert(Writer::new(&hop.to, source, job.options.quality, out)?)
+                }
+            };
+            done += (samples.len() / source.channels) as u64;
+            if let Some(all) = source.expected {
+                out.step(done.min(all), all);
+            }
+            writer.push(samples, out)
+        },
+    )?;
+    let writer = writer.ok_or_else(no_sound)?;
+    writer.notes().into_iter().for_each(|n| report.note(n));
+    writer.finish(out)?;
+    Ok(report)
+}
+
+fn no_sound() -> Fault {
+    "There is no sound in this file.".into()
+}
+
+/// The length, as far as the file says.
+fn about(input: Input) -> Result<Report, Fault> {
+    let (format, _, _) = probe(input.data, &input.id)?;
+    let params = &format
+        .tracks()
+        .iter()
+        .find(|t| t.codec_params.codec != CODEC_TYPE_NULL)
+        .ok_or_else(no_sound)?
+        .codec_params;
+    let seconds = match (params.n_frames, params.sample_rate) {
+        (Some(frames), Some(rate)) if rate > 0 => Some(frames as f64 / rate as f64),
+        _ => None,
+    };
+    Ok(Report {
+        seconds,
+        ..Report::default()
+    })
 }
 
 // ── Reading ─────────────────────────────────────────────
@@ -46,26 +90,55 @@ struct Source {
     bits: u32,
     /// Samples can be louder than full scale, or finer than 24 bits.
     beyond_24: bool,
-    /// How many frames to expect, when the file says.
+    /// How many frames there must be, when the file says so for certain.
     frames: Option<u64>,
+    /// How many there will be, near enough.
+    expected: Option<u64>,
 }
 
-type Sink<'a> = &'a mut dyn FnMut(&Source, &[f32]) -> Result<(), String>;
+type Take<'a> = &'a mut dyn FnMut(&Source, &[f32]) -> Result<(), Fault>;
 
-/// Hands the whole recording to `sink` in blocks of samples in [-1, 1], and
-/// returns what to say about it.
-fn decode(input: &[u8], extension: &str, sink: Sink) -> Result<Vec<String>, String> {
-    if input.is_empty() {
-        return Err("This file is empty.".into());
+struct Media(Box<dyn crate::io::Source>);
+
+impl Read for Media {
+    fn read(&mut self, into: &mut [u8]) -> std::io::Result<usize> {
+        self.0.read(into)
     }
-    let name = extension.to_uppercase();
-    let mss = MediaSourceStream::new(Box::new(Cursor::new(input.to_vec())), Default::default());
+}
+
+impl Seek for Media {
+    fn seek(&mut self, to: SeekFrom) -> std::io::Result<u64> {
+        self.0.seek(to)
+    }
+}
+
+impl MediaSource for Media {
+    fn is_seekable(&self) -> bool {
+        true
+    }
+
+    fn byte_len(&self) -> Option<u64> {
+        Some(self.0.len())
+    }
+}
+
+type Probed = (Box<dyn FormatReader>, bool, Vec<u8>);
+
+/// Opens the container. Also says whether it carries tags, and returns the
+/// first bytes, which name what the reader can't.
+fn probe(mut data: Box<dyn crate::io::Source>, id: &str) -> Result<Probed, Fault> {
+    let mut head = Vec::new();
+    data.by_ref()
+        .take(4096)
+        .read_to_end(&mut head)
+        .map_err(unreadable)?;
+    data.seek(SeekFrom::Start(0)).map_err(unreadable)?;
     let mut hint = Hint::new();
-    hint.with_extension(extension);
+    hint.with_extension(if id == "pcm" { "wav" } else { id });
     let mut probed = symphonia::default::get_probe()
         .format(
             &hint,
-            mss,
+            MediaSourceStream::new(Box::new(Media(data)), Default::default()),
             &FormatOptions {
                 enable_gapless: true,
                 ..Default::default()
@@ -73,22 +146,32 @@ fn decode(input: &[u8], extension: &str, sink: Sink) -> Result<Vec<String>, Stri
             &MetadataOptions::default(),
         )
         .map_err(|_| {
-            let flac = input.starts_with(b"fLaC") && input.len() > 22;
-            if flac && input[20] & 1 == 1 && input[21] >> 4 == 15 {
-                "This is a 32-bit FLAC, which Transfigure can’t read yet.".to_string()
+            let flac = head.starts_with(b"fLaC") && head.len() > 22;
+            if flac && head[20] & 1 == 1 && head[21] >> 4 == 15 {
+                Fault::refused("a 32-bit FLAC")
             } else {
-                format!("This {name} is damaged or isn’t really a {name}.")
+                Fault::Damaged
             }
         })?;
-    let mut notes = Vec::new();
     let mut tagged = probed
         .metadata
         .get()
         .is_some_and(|m| m.current().is_some_and(has_tags));
-    let mut format = probed.format;
-    tagged |= format.metadata().current().is_some_and(has_tags);
+    tagged |= probed.format.metadata().current().is_some_and(has_tags);
+    Ok((probed.format, tagged, head))
+}
+
+/// Hands the whole recording to `take` in blocks of samples in [-1, 1].
+fn decode(
+    data: Box<dyn crate::io::Source>,
+    id: &str,
+    report: &mut Report,
+    take: Take,
+) -> Result<(), Fault> {
+    let name = id.to_uppercase();
+    let (mut format, tagged, head) = probe(data, id)?;
     if tagged {
-        notes.push("The title, artist and other tags weren’t copied to the new file.".into());
+        report.note(Note::new(Code::TagsDropped));
     }
 
     let track = format
@@ -96,22 +179,19 @@ fn decode(input: &[u8], extension: &str, sink: Sink) -> Result<Vec<String>, Stri
         .iter()
         .find(|t| t.codec_params.codec != CODEC_TYPE_NULL)
         .ok_or_else(|| {
-            if contains(&input[..input.len().min(4096)], b"OpusHead") {
-                "This is Opus sound, which Transfigure can’t read yet.".to_string()
+            if contains(&head, b"OpusHead") {
+                Fault::refused("Opus sound")
             } else {
-                format!("There is no sound in this {name} that Transfigure can read.")
+                no_sound()
             }
         })?
         .clone();
     let params = track.codec_params;
     let mut decoder = symphonia::default::get_codecs()
         .make(&params, &DecoderOptions::default())
-        .map_err(|e| refusal(&name, &params, input, &e.to_string()))?;
-    if is_he_aac(extension, &params) {
-        notes.push(
-            "This looks like HE-AAC. Only the lower half of its pitches can be read, so it will sound duller than the original."
-                .into(),
-        );
+        .map_err(|e| refusal(&name, &params, &head, &e.to_string()))?;
+    if is_he_aac(id, &params) {
+        report.note(Note::new(Code::HighsLost));
     }
 
     let mut source: Option<Source> = None;
@@ -133,7 +213,7 @@ fn decode(input: &[u8], extension: &str, sink: Sink) -> Result<Vec<String>, Stri
                 broke_off = true;
                 break;
             }
-            Err(_) => return Err(format!("This {name} is damaged and can’t be read.")),
+            Err(_) => return Err(Fault::Damaged),
         };
         if packet.track_id() != track.id {
             continue;
@@ -146,7 +226,7 @@ fn decode(input: &[u8], extension: &str, sink: Sink) -> Result<Vec<String>, Stri
         {
             lost += gap;
             done += gap;
-            silence(s, gap, sink)?;
+            silence(s, gap, take)?;
         }
         next_ts = Some(packet.ts() + packet.dur());
         let decoded = match decoder.decode(&packet) {
@@ -159,7 +239,7 @@ fn decode(input: &[u8], extension: &str, sink: Sink) -> Result<Vec<String>, Stri
                         let frames = duration(&params, &packet, s.rate);
                         lost += frames;
                         done += frames;
-                        silence(s, frames, sink)?;
+                        silence(s, frames, take)?;
                     }
                     None => lost_early += 1,
                 }
@@ -170,7 +250,7 @@ fn decode(input: &[u8], extension: &str, sink: Sink) -> Result<Vec<String>, Stri
         let this = match &source {
             // A change of format halfway can't be represented; stop there.
             Some(s) if s.rate != spec.rate || s.channels != spec.channels.count() => {
-                notes.push("The kind of sound changes partway through this file. Only the first part was converted.".into());
+                report.note(Note::new(Code::PartOnly));
                 broke_off = false;
                 source = source.map(|s| Source { frames: None, ..s });
                 break;
@@ -191,34 +271,29 @@ fn decode(input: &[u8], extension: &str, sink: Sink) -> Result<Vec<String>, Stri
         if let Some(b) = &mut buffer {
             b.copy_interleaved_ref(decoded);
             done += (b.samples().len() / this.channels) as u64;
-            sink(this, b.samples())?;
+            take(this, b.samples())?;
         }
     }
 
     let Some(source) = source else {
         return Err(if lost_early > 0 {
-            format!("The sound in this {name} is damaged and can’t be read.")
+            Fault::Damaged
         } else {
-            format!("There is no sound in this {name}.")
+            no_sound()
         });
     };
     if lost + lost_early > 0 {
-        notes.push(match lost / (source.rate as u64 / 10).max(1) {
-            0 => "A moment of this recording is damaged and was replaced with silence.".into(),
-            tenths => format!(
-                "About {}.{} seconds of this recording are damaged and were replaced with silence.",
-                tenths / 10,
-                tenths % 10
-            ),
-        });
+        let tenths = lost / (source.rate as u64 / 10).max(1);
+        let length = (tenths > 0).then(|| format!("{}.{} seconds", tenths / 10, tenths % 10));
+        report.note(Note::of(Code::SoundMissing, 1, length));
     }
     let short = source
         .frames
         .is_some_and(|all| done + (source.rate as u64 / 5).max(all / 200) < all);
     if short || broke_off {
-        notes.push("This recording was cut short, so its end is missing.".into());
+        report.note(Note::new(Code::EndMissing));
     }
-    Ok(notes)
+    Ok(())
 }
 
 fn next_packet(
@@ -248,16 +323,14 @@ fn has_tags(m: &MetadataRevision) -> bool {
         })
 }
 
-fn refusal(name: &str, params: &CodecParameters, input: &[u8], detail: &str) -> String {
+fn refusal(name: &str, params: &CodecParameters, head: &[u8], detail: &str) -> Fault {
     let surround = detail.contains("too complex") || detail.contains("program config");
     if params.codec == codecs::CODEC_TYPE_AAC && surround {
-        "This is Surround AAC, which Transfigure can’t read yet. Stereo AAC works.".into()
-    } else if params.codec == codecs::CODEC_TYPE_OPUS
-        || contains(&input[..input.len().min(4096)], b"OpusHead")
-    {
-        "This is Opus sound, which Transfigure can’t read yet.".into()
+        Code::Downmixed.into()
+    } else if params.codec == codecs::CODEC_TYPE_OPUS || contains(head, b"OpusHead") {
+        Fault::refused("Opus sound")
     } else {
-        format!("This {name} holds a kind of sound that Transfigure can’t read yet ({detail}).")
+        Fault::refused(format!("{name} with a kind of sound inside ({detail})"))
     }
 }
 
@@ -325,6 +398,7 @@ fn describe(params: &CodecParameters, spec: SignalSpec) -> Source {
         beyond_24: depth.is_some_and(|b| b > 24),
         // A lossy stream without a proper index only has an estimate.
         frames: params.n_frames.filter(|_| depth.is_some()),
+        expected: params.n_frames,
     }
 }
 
@@ -353,12 +427,12 @@ fn duration(params: &CodecParameters, packet: &symphonia::core::formats::Packet,
     }
 }
 
-fn silence(source: &Source, frames: u64, sink: Sink) -> Result<(), String> {
+fn silence(source: &Source, frames: u64, take: Take) -> Result<(), Fault> {
     let block = vec![0.0; 4096 * source.channels];
     let mut left = frames.min(source.rate as u64 * 60) as usize;
     while left > 0 {
         let now = left.min(4096);
-        sink(source, &block[..now * source.channels])?;
+        take(source, &block[..now * source.channels])?;
         left -= now;
     }
     Ok(())
@@ -367,7 +441,7 @@ fn silence(source: &Source, frames: u64, sink: Sink) -> Result<(), String> {
 // ── Writing ─────────────────────────────────────────────
 
 enum Kind {
-    Wav(Vec<u8>),
+    Wav { written: u64, head: usize },
     Flac(Box<FlacWriter>),
     Mp3(Box<Mp3>),
 }
@@ -380,17 +454,33 @@ struct Writer {
     folded: bool,
 }
 
+const MOST_WAV: u64 = u32::MAX as u64 - 100;
+
 impl Writer {
-    fn new(to: &str, source: &Source, quality: Option<u8>) -> Result<Self, String> {
+    fn new(
+        to: &str,
+        source: &Source,
+        quality: Option<u8>,
+        out: &mut dyn Sink,
+    ) -> Result<Self, Fault> {
         let kind = match to {
-            "wav" => Kind::Wav(wav_start(source)?),
-            "flac" => Kind::Flac(Box::new(FlacWriter::new(
-                source.channels,
-                source.rate,
-                source.bits,
-            )?)),
+            "wav" => {
+                let head = wav_head(source);
+                out.write(&head)?;
+                out.body()?;
+                Kind::Wav {
+                    written: 0,
+                    head: head.len(),
+                }
+            }
+            "flac" => {
+                let mut flac = FlacWriter::new(source.channels, source.rate, source.bits)?;
+                out.write(&std::mem::take(&mut flac.out))?;
+                out.body()?;
+                Kind::Flac(Box::new(flac))
+            }
             "mp3" => Kind::Mp3(Box::new(Mp3::new(source, quality))),
-            _ => return Err(format!("Unsupported audio output: {to}")),
+            _ => return Err(format!("Unsupported audio output: {to}").into()),
         };
         Ok(Self {
             folded: to == "mp3" && source.channels > 2,
@@ -401,48 +491,66 @@ impl Writer {
         })
     }
 
-    fn push(&mut self, samples: &[f32]) -> Result<(), String> {
+    fn push(&mut self, samples: &[f32], out: &mut dyn Sink) -> Result<(), Fault> {
         if self.beyond_24 {
             self.clipped |= samples.iter().any(|s| s.abs() > 1.0001);
         }
         let bits = self.bits;
         let whole = samples.iter().map(|s| quantize(*s, bits));
         match &mut self.kind {
-            Kind::Wav(out) => {
+            Kind::Wav { written, .. } => {
                 let width = bits as usize / 8;
-                if out.len() as u64 + (samples.len() * width) as u64 > u32::MAX as u64 - 8 {
+                *written += (samples.len() * width) as u64;
+                if *written > MOST_WAV {
                     return Err("This recording is too long for a WAV file, which can’t be larger than 4 GB. Choose FLAC instead.".into());
                 }
-                whole.for_each(|s| out.extend_from_slice(&s.to_le_bytes()[..width]));
+                let mut block = Vec::with_capacity(samples.len() * width);
+                whole.for_each(|s| block.extend_from_slice(&s.to_le_bytes()[..width]));
+                out.write(&block)
             }
-            Kind::Flac(w) => w.push(whole),
-            Kind::Mp3(w) => w.push(samples)?,
+            Kind::Flac(w) => {
+                w.push(whole);
+                out.write(&std::mem::take(&mut w.out))
+            }
+            Kind::Mp3(w) => w.push(samples, out),
         }
-        Ok(())
     }
 
-    fn notes(&self) -> Vec<String> {
+    fn notes(&self) -> Vec<Note> {
         let mut notes = Vec::new();
         if self.folded {
-            notes.push(
-                "The surround channels were mixed down to stereo, which is all an MP3 can hold."
-                    .into(),
-            );
+            notes.push(Note::new(Code::Downmixed));
         }
         if self.beyond_24 {
-            notes.push("The sound was 32-bit or finer, and was saved as 24-bit.".into());
+            notes.push(Note::of(
+                Code::DepthReduced,
+                1,
+                ["32-bit or finer", "24-bit"],
+            ));
         }
         if self.clipped {
-            notes.push("Some moments were louder than full scale and were cut to fit.".into());
+            notes.push(Note::new(Code::Clipped));
         }
         notes
     }
 
-    fn finish(self) -> Result<Vec<u8>, String> {
+    fn finish(self, out: &mut dyn Sink) -> Result<(), Fault> {
         match self.kind {
-            Kind::Wav(out) => Ok(wav_end(out)),
-            Kind::Flac(w) => Ok(w.finish()),
-            Kind::Mp3(w) => w.finish(),
+            Kind::Wav { written, head } => {
+                let odd = written % 2;
+                if odd == 1 {
+                    out.write(&[0])?;
+                }
+                let riff = (head as u64 - 8 + written + odd) as u32;
+                out.patch(4, &riff.to_le_bytes())?;
+                out.patch(head as u64 - 4, &(written as u32).to_le_bytes())
+            }
+            Kind::Flac(mut w) => {
+                let info = w.finish();
+                out.write(&w.out)?;
+                out.patch(flac::INFO_AT, &info)
+            }
+            Kind::Mp3(w) => w.finish(out),
         }
     }
 }
@@ -456,16 +564,11 @@ fn quantize(s: f32, bits: u32) -> i32 {
 
 // ── WAV ─────────────────────────────────────────────────
 
-fn wav_start(source: &Source) -> Result<Vec<u8>, String> {
+fn wav_head(source: &Source) -> Vec<u8> {
     let (channels, bits) = (source.channels as u32, source.bits);
     let frame = channels * bits / 8;
     let extensible = channels > 2 || bits > 16;
     let mut out = Vec::new();
-    if let Some(frames) = source.frames {
-        let expected = frames.saturating_mul(frame as u64).min(1 << 31) as usize;
-        // Growing by doubling needs far more room than the file itself.
-        let _ = out.try_reserve_exact(expected + 100);
-    }
     out.extend(b"RIFF\0\0\0\0WAVEfmt ");
     out.extend(if extensible { 40u32 } else { 16 }.to_le_bytes());
     out.extend(if extensible { 0xfffeu16 } else { 1 }.to_le_bytes());
@@ -484,18 +587,6 @@ fn wav_start(source: &Source) -> Result<Vec<u8>, String> {
         out.extend(b"\x01\0\0\0\0\0\x10\0\x80\0\0\xaa\0\x38\x9b\x71");
     }
     out.extend(b"data\0\0\0\0");
-    Ok(out)
-}
-
-fn wav_end(mut out: Vec<u8>) -> Vec<u8> {
-    let start = if out[16] == 40 { 68 } else { 44 };
-    let data = (out.len() - start) as u32;
-    out[start - 4..start].copy_from_slice(&data.to_le_bytes());
-    if data % 2 == 1 {
-        out.push(0);
-    }
-    let riff = (out.len() - 8) as u32;
-    out[4..8].copy_from_slice(&riff.to_le_bytes());
     out
 }
 
@@ -537,7 +628,8 @@ struct Mp3 {
     resampler: Option<Resampler>,
     channels: usize,
     rate: u32,
-    out: Vec<u8>,
+    /// Nothing has been written yet. The first frame is changed at the end.
+    fresh: bool,
 }
 
 impl Mp3 {
@@ -553,11 +645,11 @@ impl Mp3 {
             resampler: (rate != source.rate).then(|| Resampler::new(channels, source.rate, rate)),
             channels,
             rate,
-            out: Vec::new(),
+            fresh: true,
         }
     }
 
-    fn push(&mut self, samples: &[f32]) -> Result<(), String> {
+    fn push(&mut self, samples: &[f32], out: &mut dyn Sink) -> Result<(), Fault> {
         let mixed;
         let mut now = samples;
         if let Some(mix) = &self.mix {
@@ -569,40 +661,41 @@ impl Mp3 {
             resampled = r.push(now);
             now = &resampled;
         }
-        self.encode(now)
+        self.encode(now, out)
     }
 
-    fn encode(&mut self, samples: &[f32]) -> Result<(), String> {
+    fn encode(&mut self, samples: &[f32], out: &mut dyn Sink) -> Result<(), Fault> {
         self.encoder
             .push_pcm_f32(samples, self.channels as u16, self.rate)
             .map_err(|e| format!("The MP3 couldn’t be written: {e}"))?;
-        self.drain();
+        self.drain(out)
+    }
+
+    fn drain(&mut self, out: &mut dyn Sink) -> Result<(), Fault> {
+        while let Ok(packet) = self.encoder.next_packet() {
+            out.write(&packet)?;
+            if std::mem::take(&mut self.fresh) {
+                out.body()?;
+            }
+        }
         Ok(())
     }
 
-    fn drain(&mut self) {
-        while let Ok(packet) = self.encoder.next_packet() {
-            self.out.extend_from_slice(&packet);
-        }
-    }
-
-    fn finish(mut self) -> Result<Vec<u8>, String> {
+    fn finish(mut self, out: &mut dyn Sink) -> Result<(), Fault> {
         if let Some(mut r) = self.resampler.take() {
             let rest = r.finish();
-            self.encode(&rest)?;
+            self.encode(&rest, out)?;
         }
         self.encoder.finish();
-        self.drain();
+        self.drain(out)?;
+        if self.fresh {
+            return Err(no_sound());
+        }
         // The first frame says how long the sound is, known only now.
-        if let Some(tag) = self.encoder.lame_tag_frame()
-            && let Some(first) = self.out.get_mut(..tag.len())
-        {
-            first.copy_from_slice(tag);
+        match self.encoder.lame_tag_frame() {
+            Some(tag) => out.patch(0, tag),
+            None => Ok(()),
         }
-        if self.out.is_empty() {
-            return Err("There is no sound in this file.".into());
-        }
-        Ok(self.out)
     }
 }
 

@@ -1,179 +1,240 @@
-//! Conversions off the main thread. The page's own wasm module is handed to
-//! background workers (see `engine.js`); where workers
-//! aren't available the same code runs here instead.
+//! The only Rust that talks to `js/page.js`, which hands files to the engines.
 
-use converter::archive::{self, ArchiveEntry};
-use converter::{Output, Part};
+use std::cell::OnceCell;
+
+use formats::{Engine, Engines, Failure, Fault, HEAD, Id, Job, Report, Route, Sniffed, TAIL};
+use send_wrapper::SendWrapper;
 use wasm_bindgen::prelude::*;
-use web_sys::js_sys::{Array, Object, Reflect, Uint8Array};
-
-use crate::utils::next_tick;
+use wasm_bindgen_futures::JsFuture;
+use web_sys::js_sys::{Array, Function, JSON, Object, Reflect, Uint8Array};
 
 mod js {
     use super::*;
 
     #[wasm_bindgen(js_namespace = transfigure)]
     extern "C" {
+        pub fn have() -> Array;
         pub fn lanes() -> usize;
         pub fn cancel();
         #[wasm_bindgen(catch)]
-        pub async fn run(
-            module: &JsValue,
-            job: &JsValue,
-            transfer: &Array,
-        ) -> Result<JsValue, JsValue>;
+        pub async fn run(task: &Object, hear: Option<&Function>) -> Result<JsValue, JsValue>;
         #[wasm_bindgen(catch)]
         pub async fn dropped(transfer: &web_sys::DataTransfer) -> Result<JsValue, JsValue>;
-        pub async fn draw_svg(bytes: &Uint8Array, longest: u32) -> JsValue;
         pub async fn keep_offline();
     }
 }
 
 pub use js::{cancel, keep_offline, lanes};
 
-#[derive(Debug)]
-pub enum Failure {
-    /// Stopped on request; not a problem with the file.
-    Cancelled,
-    Message(String),
+/// A file in the browser's keeping. Copies are the same file.
+#[derive(Clone)]
+pub struct Held(SendWrapper<web_sys::Blob>);
+
+impl PartialEq for Held {
+    fn eq(&self, other: &Self) -> bool {
+        **self.0 == **other.0
+    }
 }
 
-const CRASH: &str =
-    "The converter stopped on this file. It may be damaged, or too large for this device’s memory.";
+impl From<web_sys::Blob> for Held {
+    fn from(blob: web_sys::Blob) -> Self {
+        Self(SendWrapper::new(blob))
+    }
+}
 
-/// `None` means workers can't run here.
-async fn in_worker(job: &Object, transfer: &Array) -> Option<Result<JsValue, Failure>> {
-    match js::run(&wasm_bindgen::module(), job, transfer).await {
-        Ok(out) => Some(Ok(out)),
-        Err(e) => {
-            let e = e.as_string().unwrap_or_default();
-            match e.as_str() {
-                "unavailable" => None,
-                "cancelled" => Some(Err(Failure::Cancelled)),
-                _ => Some(Err(Failure::Message(
-                    e.strip_prefix("error:").unwrap_or(CRASH).to_string(),
-                ))),
+impl Held {
+    pub fn blob(&self) -> &web_sys::Blob {
+        &self.0
+    }
+
+    pub fn size(&self) -> usize {
+        self.0.size() as usize
+    }
+
+    /// Bytes from one place to another, or nothing when the file has moved or
+    /// can't be read any more.
+    pub async fn part(&self, from: usize, to: usize) -> Option<Vec<u8>> {
+        let slice = self
+            .0
+            .slice_with_f64_and_f64(from as f64, to.min(self.size()) as f64)
+            .ok()?;
+        let buffer = JsFuture::from(slice.array_buffer()).await.ok()?;
+        Some(Uint8Array::new(&buffer).to_vec())
+    }
+
+    /// Made here from bytes, such as the samples.
+    pub fn new(bytes: &[u8]) -> Option<Self> {
+        let parts = Array::of1(&Uint8Array::from(bytes));
+        web_sys::Blob::new_with_u8_array_sequence(&parts)
+            .ok()
+            .map(Self::from)
+    }
+
+    /// An address for showing or saving it. The caller gives it back.
+    pub fn url(&self, mime: &str) -> Option<String> {
+        let typed = self
+            .0
+            .slice_with_f64_and_f64_and_content_type(0.0, self.0.size(), mime)
+            .ok()?;
+        web_sys::Url::create_object_url_with_blob(&typed).ok()
+    }
+}
+
+/// What kind of file it is, from its first and last bytes and its name.
+pub async fn look(name: &str, file: &Held) -> Option<Sniffed> {
+    let head = file.part(0, HEAD).await?;
+    let tail = file
+        .part(file.size().saturating_sub(TAIL), file.size())
+        .await?;
+    Some(formats::sniff(&head, &tail, name))
+}
+
+/// The engines this build came with.
+pub fn have() -> Engines {
+    thread_local!(static HAVE: OnceCell<Engines> = const { OnceCell::new() });
+    HAVE.with(|have| {
+        *have.get_or_init(|| {
+            js::have()
+                .iter()
+                .filter_map(|name| Engine::named(&name.as_string()?))
+                .collect()
+        })
+    })
+}
+
+#[derive(Clone, PartialEq)]
+pub struct Made {
+    pub name: String,
+    pub file: Held,
+}
+
+pub struct Done {
+    pub files: Vec<Made>,
+    pub report: Report,
+}
+
+/// A file on its way in.
+#[derive(Clone)]
+pub struct Source {
+    pub name: String,
+    pub format: Id,
+    pub file: Held,
+}
+
+/// Converts files, one result for each or one from all of them.
+pub async fn convert(id: usize, files: &[Source], to: &str, mut job: Job) -> Result<Done, Failure> {
+    let text = |f: &Source| matches!(f.format, "txt" | "md" | "html") || to == "base64";
+    if files.iter().any(|f| f.file.size() == 0 && !text(f)) && to != "zip" {
+        return Err(Fault::Empty.into());
+    }
+    let have = have();
+    let from: Vec<Id> = files.iter().map(|f| f.format).collect();
+    let mut route = formats::route(&from, to, &job, &have)
+        .ok_or_else(|| Fault::from("This can’t be converted here."))?;
+    let (mut turned, mut partial) = (false, false);
+    loop {
+        let (fault, at) = match run(id, files, &route, &job).await {
+            Ok(done) => return Ok(done),
+            Err((Failure::Fault(fault), at)) => (fault, at),
+            Err((other, _)) => return Err(other),
+        };
+        match formats::detour(&route, at, &fault, &have) {
+            Some(other) if !turned => {
+                turned = true;
+                route = other;
             }
+            // Most of a picture or a recording beats none of it, and a note
+            // says what is missing.
+            _ if matches!(fault, Fault::Truncated { kept } if kept > 0.0) && !partial => {
+                partial = true;
+                job.own.resize(files.len(), Default::default());
+                job.own.iter_mut().for_each(|own| own.accept_partial = true);
+            }
+            _ => return Err(fault.into()),
         }
     }
 }
 
-fn set(job: &Object, key: &str, value: &JsValue) {
+fn object<T: serde::Serialize>(value: &T) -> JsValue {
+    serde_json::to_string(value)
+        .ok()
+        .and_then(|text| JSON::parse(&text).ok())
+        .unwrap_or_default()
+}
+
+fn get(of: &JsValue, key: &str) -> JsValue {
+    Reflect::get(of, &key.into()).unwrap_or_default()
+}
+
+fn set(of: &Object, key: &str, value: &JsValue) {
     // Setting a plain property on a fresh object can't fail.
-    let _ = Reflect::set(job, &key.into(), value);
+    let _ = Reflect::set(of, &key.into(), value);
 }
 
-/// Conversion results cross the worker boundary as plain objects, so the
-/// files move instead of being copied.
-fn to_js(output: Output) -> JsValue {
-    let (files, notes) = (Array::new(), Array::new());
-    for part in output.files {
-        let file = Object::new();
-        set(&file, "label", &part.label.into());
-        set(&file, "data", &Uint8Array::from(part.data.as_slice()));
-        files.push(&file);
+/// Fails with the file it was about, counted from 0.
+async fn run(
+    id: usize,
+    files: &[Source],
+    route: &Route,
+    job: &Job,
+) -> Result<Done, (Failure, usize)> {
+    #[derive(serde::Serialize)]
+    struct About<'a> {
+        name: &'a str,
+        id: Id,
     }
-    for note in output.notes {
-        notes.push(&note.into());
-    }
-    let out = Object::new();
-    set(&out, "files", &files);
-    set(&out, "notes", &notes);
-    out.into()
-}
-
-fn from_js(out: &JsValue) -> Output {
-    let get = |of: &JsValue, key: &str| Reflect::get(of, &key.into()).unwrap_or_default();
-    Output {
-        files: Array::from(&get(out, "files"))
-            .iter()
-            .map(|f| Part {
-                label: get(&f, "label").as_string().unwrap_or_default(),
-                data: Uint8Array::new(&get(&f, "data")).to_vec(),
-            })
-            .collect(),
-        notes: Array::from(&get(out, "notes"))
-            .iter()
-            .filter_map(|n| n.as_string())
-            .collect(),
-    }
-}
-
-/// What to do with a file.
-#[derive(Clone, serde::Serialize)]
-pub struct Order {
-    pub from: String,
-    pub to: String,
-    pub quality: u8,
-    pub max_edge: Option<u32>,
-    /// Set when `bytes` are plain RGBA pixels, already drawn by the browser.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub pixels: Option<(u32, u32)>,
-}
-
-/// Only the browser has the fonts to draw an SVG's text, so it does that part.
-async fn draw(bytes: &[u8], order: &Order) -> Option<(Uint8Array, (u32, u32), Vec<String>)> {
-    let is_picture = order.from == "svg" && order.to != "base64";
-    let drawn = match is_picture {
-        true => js::draw_svg(&Uint8Array::from(bytes), order.max_edge.unwrap_or(0)).await,
-        false => return None,
-    };
-    let get = |key: &str| Reflect::get(&drawn, &key.into()).unwrap_or_default();
-    let side = |key: &str| get(key).as_f64().map(|n| n as u32);
-    let size = (side("width")?, side("height")?);
-    let notes = Array::from(&get("notes"))
+    let about: Vec<About> = files
         .iter()
-        .filter_map(|n| n.as_string())
+        .map(|f| About {
+            name: &f.name,
+            id: f.format,
+        })
         .collect();
-    Some((get("data").dyn_into().ok()?, size, notes))
+    let task = Object::new();
+    set(&task, "id", &(id as f64).into());
+    let blobs: Array = files.iter().map(|f| JsValue::from(f.file.blob())).collect();
+    set(&task, "files", &blobs);
+    set(&task, "about", &object(&about));
+    set(&task, "route", &object(route));
+    set(&task, "job", &object(job));
+    match js::run(&task, None).await {
+        Ok(done) => Ok(received(&done)),
+        Err(e) => Err(failure(&e)),
+    }
 }
 
-pub async fn convert(bytes: &[u8], mut order: Order) -> Result<Output, Failure> {
-    let (input, notes) = match draw(bytes, &order).await {
-        Some((pixels, size, notes)) => {
-            order.pixels = Some(size);
-            (pixels, notes)
-        }
-        None => (Uint8Array::from(bytes), Vec::new()),
+fn received(done: &JsValue) -> Done {
+    let files = Array::from(&get(done, "files"))
+        .iter()
+        .filter_map(|f| {
+            Some(Made {
+                name: get(&f, "name").as_string()?,
+                file: get(&f, "blob").dyn_into::<web_sys::Blob>().ok()?.into(),
+            })
+        })
+        .collect();
+    let reports: Vec<Report> = JSON::stringify(&get(done, "reports"))
+        .ok()
+        .and_then(|text| serde_json::from_str(&String::from(text)).ok())
+        .unwrap_or_default();
+    Done {
+        files,
+        report: reports.into_iter().fold(Report::default(), Report::then),
+    }
+}
+
+fn failure(e: &JsValue) -> (Failure, usize) {
+    let at = get(e, "file").as_f64().unwrap_or(0.0) as usize;
+    if let Some(text) = get(e, "fault").as_string() {
+        let fault = serde_json::from_str(&text).unwrap_or(Fault::Other { message: text });
+        return (fault.into(), at);
+    }
+    let why = match e.as_string().as_deref() {
+        Some("missing") => Failure::Missing,
+        Some("cancelled") => Failure::Cancelled,
+        _ => Failure::Crashed,
     };
-    let config = serde_json::to_string(&order).unwrap_or_default();
-    let job = Object::new();
-    set(&job, "bytes", &input);
-    set(&job, "config", &config.as_str().into());
-    if let Some(result) = in_worker(&job, &Array::of1(&input.buffer())).await {
-        return result.map(|out| from_js(&out).notes(notes));
-    }
-    next_tick().await;
-    converter::convert_file(&input.to_vec(), &config)
-        .map(|out| out.notes(notes))
-        .map_err(Failure::Message)
-}
-
-pub async fn pack(entries: Vec<ArchiveEntry>, format: &str) -> Result<Vec<u8>, Failure> {
-    let (job, names, files, transfer) = (Object::new(), Array::new(), Array::new(), Array::new());
-    for e in &entries {
-        let data = Uint8Array::from(e.data.as_slice());
-        names.push(&e.name.as_str().into());
-        transfer.push(&data.buffer());
-        files.push(&data);
-    }
-    set(&job, "names", &names);
-    set(&job, "files", &files);
-    set(&job, "format", &format.into());
-    if let Some(result) = in_worker(&job, &transfer).await {
-        return result.map(|out| Uint8Array::new(&out).to_vec());
-    }
-    next_tick().await;
-    build_archive(&entries, format).map_err(Failure::Message)
-}
-
-fn build_archive(entries: &[ArchiveEntry], format: &str) -> Result<Vec<u8>, String> {
-    match format {
-        "tar.gz" => archive::create_tar_gz(entries),
-        "tar.xz" => archive::create_tar_xz(entries),
-        "7z" => archive::create_7z(entries),
-        _ => archive::create_zip(entries),
-    }
+    (why, at)
 }
 
 /// Files in a drop, including those inside folders.
@@ -187,28 +248,4 @@ pub async fn dropped(transfer: &web_sys::DataTransfer) -> Vec<web_sys::File> {
                 .collect()
         })
         .unwrap_or_default()
-}
-
-// ── Called inside the workers ───────────────────────
-
-#[wasm_bindgen]
-pub fn worker_convert(bytes: Vec<u8>, config: String) -> Result<JsValue, String> {
-    converter::convert_file(&bytes, &config).map(to_js)
-}
-
-#[wasm_bindgen]
-pub fn worker_archive(
-    names: Vec<String>,
-    files: Vec<Uint8Array>,
-    format: String,
-) -> Result<Vec<u8>, String> {
-    let entries: Vec<ArchiveEntry> = names
-        .into_iter()
-        .zip(files)
-        .map(|(name, data)| ArchiveEntry {
-            name,
-            data: data.to_vec(),
-        })
-        .collect();
-    build_archive(&entries, &format)
 }

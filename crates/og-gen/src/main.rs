@@ -21,7 +21,7 @@ fn main() {
 
     let out = std::env::args()
         .nth(1)
-        .unwrap_or_else(|| "crates/app/og.png".to_string());
+        .unwrap_or_else(|| "crates/app/static/og.png".to_string());
 
     pixmap.save_png(&out).expect("failed to write PNG");
     eprintln!("✓  {out}  ({}×{})", sz.width(), sz.height());

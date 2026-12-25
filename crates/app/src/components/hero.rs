@@ -4,6 +4,7 @@ use leptos::prelude::*;
 
 use super::converter::Picker;
 use super::icons::{GithubMark, Ic, Icon, Logo};
+use crate::engine::Held;
 use crate::state::Batch;
 use crate::utils::ext_label;
 
@@ -89,11 +90,16 @@ pub fn Hero() -> impl IntoView {
     let odd = move || step.get() % 2 == 1;
 
     let try_samples = move |_| {
-        batch.add(vec![
-            ("flower.svg".into(), SAMPLE_SVG.into()),
-            ("plants.csv".into(), SAMPLE_CSV.into()),
-            ("notes.md".into(), SAMPLE_MD.into()),
-        ]);
+        let samples = [
+            ("flower.svg", SAMPLE_SVG),
+            ("plants.csv", SAMPLE_CSV),
+            ("notes.md", SAMPLE_MD),
+        ];
+        let files = samples.into_iter().filter_map(|(name, text)| {
+            let seen = formats::sniff(text.as_bytes(), text.as_bytes(), name);
+            Some((name.to_string(), Held::new(text.as_bytes())?, seen))
+        });
+        batch.add(files.collect());
     };
 
     view! {

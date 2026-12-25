@@ -26,13 +26,15 @@ fn fixtures() -> Vec<(String, Vec<u8>)> {
 }
 
 fn ext(name: &str) -> String {
-    converter::detect_format(name).unwrap_or_else(|| panic!("fixture {name} has no known format"))
+    check::detect_format(name).unwrap_or_else(|| panic!("fixture {name} has no known format"))
 }
 
 fn convert(data: &[u8], from: &str, to: &str) -> Result<Vec<u8>, String> {
-    converter::convert(
+    // A quality asks for a smaller WebP; without one, artwork stays exact.
+    let quality = (to != "webp").then_some(85);
+    check::convert_first(
         data,
-        &serde_json::json!({ "from": from, "to": to, "quality": 85 }).to_string(),
+        &serde_json::json!({ "from": from, "to": to, "quality": quality }).to_string(),
     )
 }
 
@@ -389,7 +391,7 @@ fn every_offered_conversion_produces_valid_output() {
     let mut count = 0;
     for (name, data) in fixtures() {
         let from = ext(&name);
-        let targets = converter::get_output_formats(&from);
+        let targets = check::get_output_formats(&from);
         assert!(!targets.is_empty(), "{name}: no outputs offered");
         for to in targets {
             count += 1;
@@ -443,10 +445,15 @@ fn every_offered_conversion_produces_valid_output() {
 
 #[test]
 fn file_picker_accepts_only_convertible_formats() {
-    for fmt in converter::ALL_INPUT_FORMATS {
-        let outs = converter::get_output_formats(fmt);
-        let min = if *fmt == "base64" { 1 } else { 2 };
-        assert!(outs.len() >= min, "{fmt} offers only {outs:?}");
+    for fmt in formats::FORMATS.iter().flat_map(|f| f.exts) {
+        if formats::find(fmt).is_some_and(|f| f.kind == formats::Kind::Wrapped) {
+            assert!(!check::get_output_formats(fmt).is_empty());
+            continue;
+        }
+        // AVIF is read by the browser, so its targets need every engine.
+        let from = formats::find(fmt).expect("a known ending").id;
+        let outs = formats::outputs(from, &formats::Engine::ALL.into_iter().collect());
+        assert!(outs.len() >= 2, "{fmt} offers only {outs:?}");
     }
 }
 

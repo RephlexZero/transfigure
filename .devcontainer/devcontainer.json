@@ -5,7 +5,7 @@
     "context": ".."
   },
   "remoteUser": "vscode",
-  "forwardPorts": [8787, 3000],
+  "forwardPorts": [8080],
   "customizations": {
     "vscode": {
       "extensions": [
@@ -35,5 +35,5 @@
       }
     }
   },
-  "postCreateCommand": "echo 'Dev container ready. Run: cargo build && wasm-pack build crates/converter --target web'"
+  "postCreateCommand": "echo 'Dev container ready. Run: cargo xtask build'"
 }

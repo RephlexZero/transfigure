@@ -43,8 +43,8 @@ Batch conversion is supported — drop multiple files or whole folders at once a
 | Layer      | Technology                                                   |
 |------------|--------------------------------------------------------------|
 | UI         | [Leptos](https://leptos.dev/) (Rust → WASM, CSR)            |
-| Styling    | Plain CSS through [Tailwind CSS v3](https://tailwindcss.com/) (reset only), self-hosted Bricolage Grotesque + JetBrains Mono |
-| Build      | [Trunk](https://trunkrs.dev/)                                |
+| Styling    | Plain CSS, self-hosted Bricolage Grotesque + JetBrains Mono  |
+| Build      | `cargo xtask build`, with `wasm-bindgen` as a library        |
 | Conversion | Pure Rust compiled to WebAssembly via `wasm-bindgen`         |
 | Images     | [`image`](https://github.com/image-rs/image), [`heic`](https://github.com/imazen/heic) (HEIC), [`resvg`](https://github.com/linebender/resvg) (SVG), [`bcdec_rs`](https://crates.io/crates/bcdec_rs) (DDS), [`zenwebp`](https://github.com/imazen/zenwebp) (lossy WebP), [`moxcms`](https://crates.io/crates/moxcms) (colour profiles) |
 | Audio      | [`symphonia`](https://github.com/pdeljanov/Symphonia) (decode), [`rusty_mp3`](https://crates.io/crates/rusty_mp3) (MP3), and built-in WAV and FLAC writers |
@@ -58,82 +58,48 @@ Batch conversion is supported — drop multiple files or whole folders at once a
 ```
 transfigure/
 ├── crates/
-│   ├── app/                # Leptos frontend (compiled to WASM)
-│   │   ├── src/components/ # UI components (hero, converter, queue, viewer, info, icons)
-│   │   ├── fonts/          # Self-hosted variable fonts (OFL)
-│   │   ├── src/state.rs    # The file batch: queue, conversion run, saving
-│   │   ├── src/engine.rs   # Runs conversions in workers (engine.js)
-│   │   ├── sw.js           # Service worker: keeps the app available offline
-│   │   ├── seal.mjs        # After each build: lists its files in sw.js, hashes inline scripts for the CSP
-│   │   ├── licences.mjs    # After each build: writes the notices of every package in it
-│   │   ├── src/utils.rs    # Download/format helpers
-│   │   └── index.html      # Entry point for Trunk
-│   └── converter/      # Conversion engine (no WASM dependencies)
-│       ├── src/
-│       │   ├── lib.rs          # Public API: convert(), get_output_formats()
-│       │   ├── image_conv.rs   # Images (image crate, HEIC, SVG, ICO, image → PDF)
-│       │   ├── dds.rs          # DDS textures (BC1–BC7, uncompressed)
-│       │   ├── colour.rs       # Colour profiles to sRGB
-│       │   ├── photo.rs        # Photo details: what is kept and what is dropped
-│       │   ├── audio/          # Streaming decode (symphonia), WAV / FLAC / MP3 writers, resampler
-│       │   ├── doc/            # Document model + readers and writers per format
-│       │   ├── pdf.rs          # PDF writer: text layout and image pages
-│       │   ├── table.rs        # CSV / TSV / XLSX / XLS / ODS / JSON records
-│       │   ├── structured.rs   # JSON / YAML / TOML / XML
-│       │   └── archive.rs      # ZIP, tar.gz, tar.xz, 7z output
-│       ├── tests/matrix.rs     # Runs every offered conversion on real fixtures
-│       └── tests/fixtures/     # Fixtures made by ffmpeg, LibreOffice, Pillow (generate.py)
+│   ├── formats/        # Every format, what becomes what and through which engine, notes and faults in words
+│   ├── converter/      # Readers and writers; each engine is one Cargo feature
+│   ├── paper/          # The PDF writer
+│   ├── engine/         # The WebAssembly face of converter and paper, built once per engine
+│   ├── app/            # The page: Leptos in src/, scripts and workers in js/, styles/, files served as they are in static/
+│   ├── check/          # Runs conversions natively, along the same routes as the page, for tests
+│   ├── xtask/          # Builds the site
+│   └── og-gen/         # Draws the picture shown in link previews
 ├── vendor/             # Patched copies of dependencies, each with its CHANGES.txt
-├── e2e/                # Browser tests against the built site
-├── input.css           # Tailwind source
-├── Trunk.toml          # Trunk build config
-├── Cargo.toml          # Workspace manifest
-└── package.json        # Tailwind build scripts
+└── e2e/                # Browser tests against the built site
 ```
+
+The converter is split into engines (pictures, HEIC, WebP, AVIF, SVG, sound, documents, PDF reading, PDF writing, data, archives). The page fetches one when a file first needs it, and the rest while it is idle, so that everything works offline afterwards.
 
 ---
 
 ## Development
 
-### Prerequisites
-
-- [Rust](https://rustup.rs/) (stable toolchain + `wasm32-unknown-unknown` target)
-- [Trunk](https://trunkrs.dev/) — `cargo install trunk`
-- [Node.js](https://nodejs.org/) (for Tailwind CSS)
+You need [Rust](https://rustup.rs/), which picks up the pinned compiler from `rust-toolchain.toml`, and [Node.js](https://nodejs.org/) for the browser tests and a local server.
 
 ```sh
-rustup target add wasm32-unknown-unknown
-npm install
+npm ci
+cargo xtask build             # the whole site, into dist/
+node e2e/serve.mjs            # http://localhost:8080, with the headers of the real site
+cargo xtask build --only image,webp   # rebuild two engines and the page, reuse the rest
 ```
 
-### Run locally
+Built engines are kept in `~/.cache/transfigure-engines` and reused while nothing they are made from has changed.
+
+### Test in a browser
+
+`npm run e2e:engines` tries what can go wrong with the engines: a lost download, a crash, stopping, no workers, no connection. `CHROME` names the browser to run, and is needed wherever Google Chrome stable isn't installed:
 
 ```sh
-trunk serve
+CHROME=/usr/bin/google-chrome-beta npm run e2e:engines
 ```
-
-Trunk will:
-1. Compile the Leptos app to WASM
-2. Run Tailwind CSS before each build (via the pre-build hook in `Trunk.toml`)
-3. Serve the app at `http://localhost:8080` with hot-reload on changes to `crates/`
-
-### Build for production
-
-```sh
-trunk build --release
-```
-
-Output is written to `dist/`. The `--release` profile applies `opt-level = "z"`, LTO, and stripping to minimise the WASM binary size.
-
-### Test an upgrade
 
 Returning visitors run the old service worker first. After a release build, this visits an old copy of the site, swaps in the new one, and checks that it starts and converts online, after reloads and offline:
 
 ```sh
 CHROME=/usr/bin/google-chrome-beta npm run e2e:upgrade -- path/to/old-dist
 ```
-
-`CHROME` is the browser to run. Leave it out only where Google Chrome stable is installed.
 
 ### Test the converter
 
@@ -157,17 +123,17 @@ uv run crates/converter/tests/fixtures/generate.py
 
 ## How conversion works
 
-1. The user drops files onto the drop zone (or clicks to browse).
-2. Each file's bytes are read into memory via the [File API](https://developer.mozilla.org/en-US/docs/Web/API/File).
-3. The Leptos app calls `converter::convert_file(&bytes, config_json)` — a pure Rust function compiled into the same WASM binary, running in a Web Worker.
-4. The output bytes are handed back to the browser, which constructs a temporary object URL and triggers a download. No network request is involved.
+1. The page looks at the first and last bytes of each file to see what it is, whatever its name says.
+2. `formats` finds the route from there to the chosen format: one engine, or several in a row.
+3. A background worker reads the file, runs it through the engines and hands back the result with notes about anything lost or left out.
+4. The browser saves the result. No network request carries any part of a file.
 
 ---
 
 ## Contributing
 
 1. Fork the repository and create a feature branch.
-2. Run `cargo clippy --all-targets` and `cargo fmt --all` before committing.
+2. Turn on the checks before each commit: `git config core.hooksPath .githooks`.
 3. Open a pull request — the CI workflow will run format/lint/test checks automatically.
 
 ---

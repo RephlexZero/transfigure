@@ -4,6 +4,7 @@
 
 use std::collections::HashMap;
 
+use formats::Fault;
 use quick_xml::Reader;
 use quick_xml::events::Event;
 
@@ -92,7 +93,7 @@ const MAX_DEPTH: usize = 256;
 /// Most text all entity references together may expand to.
 const MAX_ENTITY_TEXT: usize = 1_000_000;
 
-fn too_much_text() -> String {
+fn too_much_text() -> Fault {
     "This XML file uses entities that expand to far too much text, so it was not converted.".into()
 }
 
@@ -105,7 +106,7 @@ struct Entities {
 }
 
 impl Entities {
-    fn spend(&mut self, length: usize) -> Result<(), String> {
+    fn spend(&mut self, length: usize) -> Result<(), Fault> {
         self.spent += length;
         if self.spent > MAX_ENTITY_TEXT {
             return Err(too_much_text());
@@ -115,7 +116,7 @@ impl Entities {
 
     /// What `&name;` stands for, or nothing when it is not a name this
     /// document knows.
-    fn resolve(&mut self, name: &str) -> Result<Option<String>, String> {
+    fn resolve(&mut self, name: &str) -> Result<Option<String>, Fault> {
         if let Some(digits) = name.strip_prefix('#') {
             return Ok(char_reference(digits).map(String::from));
         }
@@ -130,7 +131,7 @@ impl Entities {
     }
 
     /// Replace every known reference in `raw`; unknown ones stay as written.
-    fn expand(&mut self, raw: &str) -> Result<String, String> {
+    fn expand(&mut self, raw: &str) -> Result<String, Fault> {
         let mut out = String::with_capacity(raw.len());
         let mut rest = raw;
         while let Some(at) = rest.find('&') {
@@ -161,7 +162,7 @@ impl Entities {
 
     /// Read the internal `<!ENTITY name "value">` declarations of a DOCTYPE.
     /// Parameter and external entities are not followed.
-    fn declare(&mut self, doctype: &str) -> Result<(), String> {
+    fn declare(&mut self, doctype: &str) -> Result<(), Fault> {
         let mut rest = doctype;
         while let Some(at) = rest.find("<!ENTITY") {
             rest = rest[at + "<!ENTITY".len()..].trim_start();
@@ -189,18 +190,18 @@ impl Entities {
     }
 }
 
-fn not_valid(xml: &str, position: u64) -> String {
+fn not_valid(xml: &str, position: u64) -> Fault {
     let before =
         &xml.as_bytes()[..usize::try_from(position).map_or(xml.len(), |p| p.min(xml.len()))];
     let line = before.iter().filter(|b| **b == b'\n').count() + 1;
-    format!("This isn’t valid XML: it goes wrong on line {line}.")
+    format!("This isn’t valid XML: it goes wrong on line {line}.").into()
 }
 
 fn open_element(
     tag: &quick_xml::events::BytesStart,
     entities: &mut Entities,
-    problem: impl Fn() -> String,
-) -> Result<Element, String> {
+    problem: impl Fn() -> Fault,
+) -> Result<Element, Fault> {
     let name = String::from_utf8_lossy(tag.name().as_ref()).into_owned();
     let mut attrs = Vec::new();
     for attr in tag.attributes().with_checks(false) {
@@ -219,14 +220,14 @@ fn open_element(
 
 /// Lenient: an element left open at the end of the text is closed for you.
 /// The document readers (DOCX, ODT) use this.
-pub fn parse(xml: &str) -> Result<Element, String> {
+pub fn parse(xml: &str) -> Result<Element, Fault> {
     parse_with(xml, false)
 }
 
 /// For data conversions, where a truncated file must not pass as a whole one.
 /// An element written `<a></a>` also gets an empty text child, so that it can
 /// be told from `<a/>`.
-pub fn parse_strict(xml: &str) -> Result<Element, String> {
+pub fn parse_strict(xml: &str) -> Result<Element, Fault> {
     parse_with(xml, true)
 }
 
@@ -239,7 +240,7 @@ fn close_top(stack: &mut Vec<Element>) {
         .push(Node::Elem(el));
 }
 
-fn parse_with(xml: &str, strict: bool) -> Result<Element, String> {
+fn parse_with(xml: &str, strict: bool) -> Result<Element, Fault> {
     let mut reader = Reader::from_str(xml);
     let mut stack: Vec<Element> = vec![Element::default()];
     let mut entities = Entities::default();
@@ -261,7 +262,8 @@ fn parse_with(xml: &str, strict: bool) -> Result<Element, String> {
                 if stack.len() > MAX_DEPTH {
                     return Err(format!(
                         "This XML file is nested more than {MAX_DEPTH} levels deep, which is too many to convert."
-                    ));
+                    )
+                    .into());
                 }
                 stack.push(open_element(&e, &mut entities, problem)?);
             }
@@ -307,9 +309,7 @@ fn parse_with(xml: &str, strict: bool) -> Result<Element, String> {
     }
     if strict && stack.len() > 1 {
         let open = &stack[stack.len() - 1].name;
-        return Err(format!(
-            "This XML file ends before the <{open}> element is closed."
-        ));
+        return Err(format!("This XML file ends before the <{open}> element is closed.").into());
     }
     while stack.len() > 1 {
         close_top(&mut stack);
@@ -318,7 +318,7 @@ fn parse_with(xml: &str, strict: bool) -> Result<Element, String> {
     root.elements()
         .next()
         .cloned()
-        .ok_or_else(|| "This XML file has no elements in it.".to_string())
+        .ok_or_else(|| "This XML file has no elements in it.".into())
 }
 
 pub fn escape(s: &str) -> String {
@@ -351,19 +351,6 @@ pub fn escape_attribute(s: &str) -> String {
         .replace('\n', "&#10;")
         .replace('\t', "&#9;")
         .replace('\r', "&#13;")
-}
-
-/// Read one file out of a ZIP container (DOCX, ODT, XLSX…) as text.
-pub fn zip_entry(input: &[u8], path: &str) -> Result<Option<String>, String> {
-    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(input))
-        .map_err(|_| "This file is damaged, or isn\u{2019}t what its name says it is")?;
-    let Ok(mut file) = zip.by_name(path) else {
-        return Ok(None);
-    };
-    let mut s = String::new();
-    std::io::Read::read_to_string(&mut file, &mut s)
-        .map_err(|e| format!("Failed to read {path}: {e}"))?;
-    Ok(Some(s))
 }
 
 #[cfg(test)]

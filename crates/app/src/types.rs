@@ -1,26 +1,27 @@
 use std::sync::Arc;
 
-// Byte buffers are reference-counted so cloning the file list (which the
-// reactive system does on every update) never copies file contents.
+use formats::Id;
 
-/// One converted file. `label` tells several from one source apart, such as
-/// the sheets of a workbook.
-#[derive(Clone, PartialEq)]
-pub struct SavedFile {
-    pub label: String,
-    pub data: Arc<[u8]>,
-}
+use crate::engine::{Held, Made};
 
 #[derive(Clone, PartialEq)]
 pub enum FileStatus {
     Pending,
     Converting,
     Done {
-        files: Arc<[SavedFile]>,
+        files: Arc<[Made]>,
         notes: Vec<String>,
         elapsed_ms: u32,
     },
-    Error(String),
+    Error(Trouble),
+}
+
+/// Why a file didn't convert.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Trouble {
+    pub words: String,
+    /// The file may be fine, so the same again can work.
+    pub again: bool,
 }
 
 impl FileStatus {
@@ -33,8 +34,11 @@ impl FileStatus {
 pub struct BatchFile {
     pub id: usize,
     pub name: String,
-    pub bytes: Arc<[u8]>,
-    pub extension: String,
+    pub file: Held,
+    /// Nothing for a file that isn't recognised.
+    pub format: Option<Id>,
+    /// What it was recognised as, when it can't be read: "an AVI video".
+    pub refused: Option<&'static str>,
     /// Output formats this file can become, most useful first.
     pub formats: Vec<&'static str>,
     pub size: usize,
@@ -56,7 +60,7 @@ pub enum Phase {
         /// What was lost, guessed or left out.
         notes: Vec<String>,
     },
-    Failed(String),
+    Failed(Trouble),
 }
 
 impl From<&FileStatus> for Phase {
@@ -69,7 +73,7 @@ impl From<&FileStatus> for Phase {
                 notes,
                 elapsed_ms,
             } => Phase::Done {
-                out_size: files.iter().map(|f| f.data.len()).sum(),
+                out_size: files.iter().map(|f| f.file.size()).sum(),
                 elapsed_ms: *elapsed_ms,
                 parts: files.len(),
                 notes: notes.clone(),
@@ -89,6 +93,7 @@ pub struct FileView {
     pub ext: String,
     pub size: usize,
     pub formats: Vec<&'static str>,
+    pub refused: Option<&'static str>,
     pub target: Option<String>,
     pub phase: Phase,
 }
@@ -96,14 +101,14 @@ pub struct FileView {
 impl FileView {
     pub fn from_file(number: usize, f: &BatchFile) -> Self {
         // Formats the converter doesn't know still show their own extension.
-        let ext = if f.extension.is_empty() {
-            f.name
+        let ext = match f.format {
+            Some(id) => id.to_string(),
+            None => f
+                .name
                 .rsplit_once('.')
                 .filter(|(stem, _)| !stem.is_empty())
                 .map(|(_, ext)| ext.to_lowercase())
-                .unwrap_or_default()
-        } else {
-            f.extension.clone()
+                .unwrap_or_default(),
         };
         Self {
             id: f.id,
@@ -112,6 +117,7 @@ impl FileView {
             ext,
             size: f.size,
             formats: f.formats.clone(),
+            refused: f.refused,
             target: f.target.clone(),
             phase: Phase::from(&f.status),
         }

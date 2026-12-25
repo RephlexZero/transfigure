@@ -1,0 +1,11 @@
+[package]
+name = "check"
+version.workspace = true
+edition.workspace = true
+license-file.workspace = true
+
+[dependencies]
+formats = { path = "../formats" }
+converter = { path = "../converter", features = ["all"] }
+paper = { path = "../paper" }
+serde_json = "1"

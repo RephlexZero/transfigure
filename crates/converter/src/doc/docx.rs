@@ -3,11 +3,13 @@
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 
-use super::{
+use super::old::{
     Block, Doc, Inlines, NoteList, Omitted, Span, Style, hyperlink_target, normalize_inlines,
     push_text,
 };
 use crate::xml::{self, Element};
+use crate::zipped;
+use formats::{Code, Fault, Note, Report};
 
 // ── Reader ──────────────────────────────────────────────
 
@@ -103,8 +105,8 @@ pub(super) enum Item {
     },
 }
 
-pub fn read(input: &[u8], notes: &mut Vec<String>) -> Result<Doc, String> {
-    let document = xml::zip_entry(input, "word/document.xml")?
+pub fn read(input: &[u8], report: &mut Report) -> Result<Doc, Fault> {
+    let document = zipped::part(input, "word/document.xml")?
         .ok_or_else(|| "word/document.xml not found — is this a Word document?".to_string())?;
     let ctx = Ctx {
         rels: read_rels(input)?,
@@ -128,23 +130,16 @@ pub fn read(input: &[u8], notes: &mut Vec<String>) -> Result<Doc, String> {
     ctx.notes.take().append_to(&mut blocks);
     let equations = ctx.equations_kept_as_text.get();
     if equations > 0 {
-        let (count, noun) = if equations == 1 {
-            ("1 equation".to_string(), "was")
-        } else {
-            (format!("{equations} equations"), "were")
-        };
-        notes.push(format!(
-            "{count} in this document {noun} turned into plain text."
-        ));
+        report.note(Note::of(Code::EquationsFlattened, equations, [""]));
     }
-    ctx.omitted.take().report(notes);
+    ctx.omitted.take().report(report);
     Ok(Doc { blocks })
 }
 
 /// The bodies of footnotes or endnotes by id, leaving out the separators.
-fn read_notes(input: &[u8], part: &str, element: &str) -> Result<HashMap<String, Element>, String> {
+fn read_notes(input: &[u8], part: &str, element: &str) -> Result<HashMap<String, Element>, Fault> {
     let mut map = HashMap::new();
-    if let Some(x) = xml::zip_entry(input, &format!("word/{part}.xml"))? {
+    if let Some(x) = zipped::part(input, &format!("word/{part}.xml"))? {
         let root = xml::parse(&x)?;
         for note in root.elements().filter(|e| e.name == element) {
             let separator = note.attr("w:type").is_some_and(|t| t != "normal");
@@ -156,9 +151,9 @@ fn read_notes(input: &[u8], part: &str, element: &str) -> Result<HashMap<String,
     Ok(map)
 }
 
-fn read_rels(input: &[u8]) -> Result<HashMap<String, String>, String> {
+fn read_rels(input: &[u8]) -> Result<HashMap<String, String>, Fault> {
     let mut map = HashMap::new();
-    if let Some(x) = xml::zip_entry(input, "word/_rels/document.xml.rels")? {
+    if let Some(x) = zipped::part(input, "word/_rels/document.xml.rels")? {
         let root = xml::parse(&x)?;
         for r in root.elements() {
             if let (Some(id), Some(target)) = (r.attr("Id"), r.attr("Target")) {
@@ -173,9 +168,9 @@ fn on(el: Option<&Element>) -> bool {
     el.is_some_and(|e| !matches!(e.attr("w:val"), Some("0" | "false" | "none" | "off")))
 }
 
-fn read_styles(input: &[u8]) -> Result<HashMap<String, StyleInfo>, String> {
+fn read_styles(input: &[u8]) -> Result<HashMap<String, StyleInfo>, Fault> {
     let mut map = HashMap::new();
-    if let Some(x) = xml::zip_entry(input, "word/styles.xml")? {
+    if let Some(x) = zipped::part(input, "word/styles.xml")? {
         let root = xml::parse(&x)?;
         for s in root.elements().filter(|e| e.name == "w:style") {
             let Some(id) = s.attr("w:styleId") else {
@@ -225,9 +220,9 @@ fn read_styles(input: &[u8]) -> Result<HashMap<String, StyleInfo>, String> {
     Ok(map)
 }
 
-fn read_numbering(input: &[u8]) -> Result<HashMap<String, Levels>, String> {
+fn read_numbering(input: &[u8]) -> Result<HashMap<String, Levels>, Fault> {
     let mut out = HashMap::new();
-    let Some(x) = xml::zip_entry(input, "word/numbering.xml")? else {
+    let Some(x) = zipped::part(input, "word/numbering.xml")? else {
         return Ok(out);
     };
     let root = xml::parse(&x)?;
@@ -892,7 +887,7 @@ struct Writer {
     ordered: Vec<(usize, u32)>,
 }
 
-pub fn write(doc: &Doc) -> Result<Vec<u8>, String> {
+pub fn write(doc: &Doc) -> Result<Vec<u8>, Fault> {
     let mut w = Writer::default();
     for b in &doc.blocks {
         w.block(b, 0, None);
@@ -901,22 +896,18 @@ pub fn write(doc: &Doc) -> Result<Vec<u8>, String> {
         r#"{HEAD}<w:document {W_NS} {R_NS}><w:body>{}<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="708" w:footer="708" w:gutter="0"/></w:sectPr></w:body></w:document>"#,
         w.body
     );
-    let entry = |name: &str, data: String| crate::archive::ArchiveEntry {
-        name: name.to_string(),
-        data: data.into_bytes(),
-    };
-    crate::archive::create_zip(&[
-        entry("[Content_Types].xml", content_types()),
-        entry(
+    zipped::write(&[
+        ("[Content_Types].xml", content_types()),
+        (
             "_rels/.rels",
             format!(
                 r#"{HEAD}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="{REL}/officeDocument" Target="word/document.xml"/></Relationships>"#
             ),
         ),
-        entry("word/document.xml", document),
-        entry("word/_rels/document.xml.rels", w.rels()),
-        entry("word/styles.xml", styles()),
-        entry("word/numbering.xml", w.numbering()),
+        ("word/document.xml", document),
+        ("word/_rels/document.xml.rels", w.rels()),
+        ("word/styles.xml", styles()),
+        ("word/numbering.xml", w.numbering()),
     ])
 }
 
@@ -1224,11 +1215,11 @@ mod tests {
 
     #[test]
     fn write_then_read_roundtrip() {
-        let doc = super::super::markdown::read(
+        let doc = crate::doc::markdown::read(
             "# Title\n\nSome **bold** and *italic* with a [link](https://example.com).\n\n- one\n- two\n  1. nested\n\n| a | b |\n| --- | --- |\n| 1 | 2 |\n",
         );
         let bytes = write(&doc).unwrap();
-        let back = read(&bytes, &mut Vec::new()).unwrap();
+        let back = read(&bytes, &mut Report::default()).unwrap();
         assert_eq!(back, doc);
     }
 }

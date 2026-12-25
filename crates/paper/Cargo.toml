@@ -1,0 +1,10 @@
+[package]
+name = "paper"
+version.workspace = true
+edition.workspace = true
+license-file.workspace = true
+
+[dependencies]
+formats = { path = "../formats" }
+converter = { path = "../converter" }
+lopdf = { version = "0.42", default-features = false }

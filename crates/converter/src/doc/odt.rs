@@ -3,8 +3,12 @@
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 
-use super::{Block, Doc, Inlines, NoteList, Omitted, Span, Style, normalize_inlines, push_text};
+use super::old::{
+    Block, Doc, Inlines, NoteList, Omitted, Span, Style, normalize_inlines, push_text,
+};
 use crate::xml::{self, Element, Node};
+use crate::zipped;
+use formats::{Fault, Report};
 
 #[derive(Default)]
 struct StyleDef {
@@ -53,14 +57,14 @@ struct Ctx {
     omitted: RefCell<Omitted>,
 }
 
-pub fn read(input: &[u8], notes: &mut Vec<String>) -> Result<Doc, String> {
-    let content = xml::zip_entry(input, "content.xml")?
+pub fn read(input: &[u8], report: &mut Report) -> Result<Doc, Fault> {
+    let content = zipped::part(input, "content.xml")?
         .ok_or_else(|| "content.xml not found — is this an OpenDocument file?".to_string())?;
     let mut ctx = Ctx {
         equations: equation_objects(input),
         ..Ctx::default()
     };
-    if let Some(styles) = xml::zip_entry(input, "styles.xml")? {
+    if let Some(styles) = zipped::part(input, "styles.xml")? {
         collect_styles(&xml::parse(&styles)?, &mut ctx);
     }
     let root = xml::parse(&content)?;
@@ -70,7 +74,7 @@ pub fn read(input: &[u8], notes: &mut Vec<String>) -> Result<Doc, String> {
         .ok_or_else(|| "ODT has no text body".to_string())?;
     let mut blocks = blocks(text, &ctx, None, 0);
     ctx.notes.take().append_to(&mut blocks);
-    ctx.omitted.take().report(notes);
+    ctx.omitted.take().report(report);
     Ok(Doc { blocks })
 }
 

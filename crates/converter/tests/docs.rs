@@ -4,7 +4,7 @@
 
 use std::path::Path;
 
-use converter::Output;
+use check::Output;
 
 fn fixture(name: &str) -> Vec<u8> {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -14,7 +14,7 @@ fn fixture(name: &str) -> Vec<u8> {
 }
 
 fn convert_file(data: &[u8], from: &str, to: &str) -> Result<Output, String> {
-    converter::convert_file(
+    check::convert_file(
         data,
         &serde_json::json!({ "from": from, "to": to }).to_string(),
     )
@@ -205,8 +205,7 @@ fn rtf_plain_and_the_zero_forms_end_emphasis() {
 fn rtf_says_what_it_leaves_out() {
     let out = convert(&fixture("hand.rtf"), "rtf", "md");
     assert!(
-        out.notes
-            .contains(&"1 picture in this document was left out.".to_string()),
+        out.notes.contains(&"1 picture was left out.".to_string()),
         "{:?}",
         out.notes
     );
@@ -281,9 +280,7 @@ fn pdf_with_only_symbols_says_which_were_replaced() {
     let out = md_to_pdf("Sum ∑ and 😀 and 🚀 with ∞ and √ and ♠ and ♣.\n").unwrap();
     assert_eq!(
         out.notes,
-        [
-            "These characters can’t be written into a PDF yet and show as question marks: ∑, 😀, 🚀, ∞, √ and 2 more."
-        ]
+        ["7 characters couldn’t be drawn: ∑, 😀, 🚀 and 4 more."]
     );
 }
 
@@ -292,7 +289,7 @@ fn pdf_says_which_letters_lose_their_accents() {
     let out = md_to_pdf("Zażółć gęślą jaźń, Łódź.\n").unwrap();
     assert_eq!(
         out.notes,
-        ["Some letters are written without their accents in the PDF: ż, ł, ć, ę, ś and 4 more."]
+        ["9 characters couldn’t be drawn: ż, ł, ć and 6 more."]
     );
     let pdf = lopdf::Document::load_mem(&out.files[0].data).unwrap();
     let text = pdf.extract_text(&[1]).unwrap();
@@ -369,10 +366,7 @@ fn docx_equations_become_plain_text_and_say_so() {
     let out = convert(&fixture("word.docx"), "docx", "txt");
     assert!(text_of(&out).contains("Math: a+b=c"));
     assert!(
-        has_note(
-            &out,
-            "1 equation in this document was turned into plain text."
-        ),
+        has_note(&out, "1 equation was written as plain text."),
         "{:?}",
         out.notes
     );
@@ -408,7 +402,7 @@ fn pictures_left_out_of_documents_are_counted() {
     ] {
         let out = convert(&fixture(name), from, "txt");
         assert!(
-            has_note(&out, "1 picture in this document was left out."),
+            has_note(&out, "1 picture was left out."),
             "{name}: {:?}",
             out.notes
         );
@@ -429,14 +423,14 @@ fn markdown_pictures_keep_their_description_and_are_counted() {
         text_of(&out).trim(),
         "A Alt text and [picture] and https://example.com/p.png."
     );
-    assert_eq!(out.notes, ["3 pictures in this document were left out."]);
+    assert_eq!(out.notes, ["3 pictures were left out."]);
 }
 
 #[test]
 fn html_pictures_keep_their_alt_text_and_are_counted() {
     let html = r#"<p>Logo: <img alt="Company logo" src="logo.png"> and <img src="b.png"></p>"#;
     let out = convert(html.as_bytes(), "html", "docx");
-    assert_eq!(out.notes, ["2 pictures in this document were left out."]);
+    assert_eq!(out.notes, ["2 pictures were left out."]);
     let back = txt_of(&out.files[0].data, "docx");
     assert!(back.contains("Company logo"), "{back}");
 }
@@ -929,7 +923,7 @@ fn empty_and_mislabelled_files_get_a_plain_reason() {
         };
         assert_eq!(
             convert_file(b"", from, to).unwrap_err(),
-            "This file is empty"
+            "This file is empty."
         );
     }
     for from in ["docx", "odt", "pdf"] {
@@ -949,6 +943,17 @@ fn right_to_left_text_from_a_pdf_comes_with_a_warning() {
 }
 
 // ── Nothing that runs ───────────────────────────────────
+
+#[test]
+fn text_that_a_page_never_shows_is_left_out() {
+    let page = "<html><head><title>Tab name</title></head><body><noscript>Turn it on</noscript>\
+                <template>Later</template><p>Fern</p></body></html>";
+    for to in ["md", "txt"] {
+        let out = convert(page.as_bytes(), "html", to);
+        let text = String::from_utf8(out.files[0].data.clone()).unwrap();
+        assert_eq!(text.trim(), "Fern", "{to}");
+    }
+}
 
 const HOSTILE: &str = r##"# Notes
 

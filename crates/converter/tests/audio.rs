@@ -5,7 +5,7 @@
 use std::io::Cursor;
 use std::path::Path;
 
-use converter::Output;
+use check::Output;
 
 fn fixture(name: &str) -> Vec<u8> {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -15,7 +15,7 @@ fn fixture(name: &str) -> Vec<u8> {
 }
 
 fn try_convert(data: &[u8], from: &str, to: &str, quality: u8) -> Result<Output, String> {
-    converter::convert_file(
+    check::convert_file(
         data,
         &serde_json::json!({ "from": from, "to": to, "quality": quality }).to_string(),
     )
@@ -362,7 +362,7 @@ fn a_surround_wav_names_its_speakers() {
 fn a_kind_of_sound_that_cannot_be_read_is_refused_by_name() {
     let refusal =
         |name: &str, from: &str| try_convert(&fixture(name), from, "mp3", 85).unwrap_err();
-    assert!(refusal("surround.m4a", "m4a").contains("Surround AAC"));
+    assert!(refusal("surround.m4a", "m4a").contains("surround sound in AAC"));
     assert!(refusal("opus.ogg", "ogg").contains("Opus"));
     let empty = try_convert(b"", "mp3", "wav", 85).unwrap_err();
     assert!(empty.contains("empty"), "{empty}");

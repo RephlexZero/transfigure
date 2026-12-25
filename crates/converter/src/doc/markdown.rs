@@ -3,10 +3,10 @@ use std::collections::HashMap;
 use comrak::nodes::{AstNode, ListType, NodeValue};
 use comrak::{Arena, Options};
 
-use super::{
-    Block, Doc, Inlines, NoteList, Omitted, Span, Style, html, html_prep, push_text, safe,
-    script_text,
-};
+use formats::Report;
+
+use super::old::{Block, Doc, Inlines, NoteList, Omitted, Span, Style, push_text, script_text};
+use super::{html, html_prep, safe};
 
 fn options() -> Options<'static> {
     let mut o = Options::default();
@@ -21,8 +21,8 @@ fn options() -> Options<'static> {
     o
 }
 
-pub fn to_html(md: &str, notes: &mut Vec<String>) -> String {
-    let body = safe::html(&comrak::markdown_to_html(md, &options()), notes);
+pub fn to_html(md: &str, report: &mut Report) -> String {
+    let body = safe::html(&comrak::markdown_to_html(md, &options()), report);
     let title = read(md).title();
     html::html_document(title.as_deref(), &body)
 }

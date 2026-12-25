@@ -1,0 +1,12 @@
+# Transfigure
+
+A file converter that runs in the browser. `README.md` has the crates and the commands.
+
+- `crates/formats` is the only list of formats and routes. The page, the engines and the tests all read it.
+- A converter never fails quietly. What it guessed, changed or left out is a `Note`; what it can't do is a `Fault`. Both get their words in `formats`.
+- No comments that repeat the code. A rule is a test.
+- Test first, against files made by other programs, and compare results with other programs.
+- Files never leave the device: no server, no analytics, no outside requests. Don't loosen the content policy in `static/_headers`.
+- A push to `main` goes live.
+
+Before a commit: `cargo fmt`, `cargo clippy --all-targets -- -D warnings`, `cargo test --workspace`. For anything the page does: `cargo xtask build`, `npm run e2e:engines`, `npm run e2e:upgrade`.

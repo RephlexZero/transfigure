@@ -10,7 +10,7 @@ fn main() {
     };
     let data = std::fs::read(input).expect("read input");
     let config = serde_json::json!({ "from": from, "to": to }).to_string();
-    let out = match converter::convert_file(&data, &config) {
+    let out = match check::convert_file(&data, &config) {
         Ok(out) => out,
         Err(e) => {
             eprintln!("error: {e}");

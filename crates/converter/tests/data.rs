@@ -6,7 +6,7 @@ use std::io::Cursor;
 use std::path::Path;
 
 use calamine::{Data, Reader};
-use converter::Output;
+use check::Output;
 use serde_json::Value;
 
 fn fixture(name: &str) -> Vec<u8> {
@@ -21,7 +21,7 @@ fn ext(name: &str) -> &str {
 }
 
 fn convert(input: &[u8], from: &str, to: &str) -> Result<Output, String> {
-    converter::convert_file(
+    check::convert_file(
         input,
         &serde_json::json!({ "from": from, "to": to }).to_string(),
     )
@@ -31,7 +31,7 @@ fn convert_fixture(name: &str, to: &str) -> Output {
     convert(&fixture(name), ext(name), to).unwrap_or_else(|e| panic!("{name} to {to}: {e}"))
 }
 
-fn text(part: &converter::Part) -> String {
+fn text(part: &check::Part) -> String {
     String::from_utf8(part.data.clone()).expect("UTF-8 output")
 }
 
@@ -109,10 +109,7 @@ fn hidden_and_very_hidden_sheets_are_left_out_and_named() {
         let out = convert_fixture("hidden.xlsx", to);
         assert_eq!(
             out.notes,
-            [
-                "Left out the hidden sheet “Rates”.",
-                "Left out the hidden sheet “Internal”."
-            ],
+            ["2 hidden sheets were left out: Rates, Internal."],
             "{to}"
         );
         match to {
@@ -256,7 +253,7 @@ fn toml_cannot_hold_such_numbers_so_it_gets_their_text_and_a_note() {
     assert!(toml.contains("long = \"0.1234567890123456789\""), "{toml}");
     assert_eq!(
         out.notes,
-        ["Some numbers were too large or too precise for TOML, so they were written as text."]
+        ["Some numbers have more digits than the new format keeps, so they were written as text."]
     );
 }
 
@@ -444,9 +441,7 @@ fn a_stray_quote_does_not_swallow_the_rest_of_a_csv() {
     );
     assert_eq!(
         out.notes,
-        [
-            "A quotation mark in this file was never closed, so quotation marks were read as ordinary characters."
-        ]
+        ["A quotation mark was never closed, so it was read as an ordinary character."]
     );
 }
 
@@ -724,7 +719,7 @@ fn characters_xml_forbids_are_left_out_with_a_note() {
     assert!(xml.contains("<a>xyz</a>"), "{xml:?}");
     assert_eq!(
         out.notes,
-        ["Some characters can’t be stored in XML, so they were left out."]
+        ["Some characters can’t be stored in the new format, so they were left out."]
     );
     let clean = convert(br#"{"a":"fine"}"#, "json", "xml").unwrap();
     assert!(clean.notes.is_empty());
@@ -838,7 +833,7 @@ fn a_formula_with_no_saved_result_gives_its_text_and_a_note() {
     assert_eq!(
         out.notes,
         [
-            "Some formulas had no saved result, so the formulas themselves were written. Open and save the workbook in a spreadsheet program first to get their values."
+            "1 formula had no saved result, so the formula itself was written. Open and save the workbook in a spreadsheet program first to get the values."
         ]
     );
     assert!(json(&convert_fixture("formulas.xlsx", "json"))[0]["total"] == "=A2*B2");
@@ -851,18 +846,23 @@ fn a_formula_with_a_saved_result_gives_the_result() {
     assert!(out.notes.is_empty(), "{:?}", out.notes);
 }
 
-const FLATTENED: &str = "Values were kept, but formulas, number formats and merged cells were not.";
+const FLATTENED: [&str; 2] = [
+    "Formulas became their results.",
+    "Not kept: number formats, merged cells.",
+];
 
 #[test]
 fn a_spreadsheet_that_loses_formulas_or_formatting_in_xlsx_says_so_once() {
     for name in ["formulas-saved.xlsx", "merged.xlsx", "dates.xlsx"] {
         let out = convert_fixture(name, "xlsx");
-        assert_eq!(
-            out.notes.iter().filter(|n| *n == FLATTENED).count(),
-            1,
-            "{name}: {:?}",
-            out.notes
-        );
+        for said in FLATTENED {
+            assert_eq!(
+                out.notes.iter().filter(|n| *n == said).count(),
+                1,
+                "{name}: {:?}",
+                out.notes
+            );
+        }
     }
 }
 
@@ -875,7 +875,10 @@ fn no_flattening_note_when_nothing_was_flattened() {
         ("dates.xlsx", "json"),
     ] {
         let out = convert_fixture(name, to);
-        assert!(!out.notes.iter().any(|n| n == FLATTENED), "{name} to {to}");
+        assert!(
+            !out.notes.iter().any(|n| FLATTENED.contains(&n.as_str())),
+            "{name} to {to}"
+        );
     }
     let from_csv = convert(b"a,b\n1,2\n", "csv", "xlsx").unwrap();
     assert!(from_csv.notes.is_empty());

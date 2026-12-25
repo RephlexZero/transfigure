@@ -1,6 +1,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use formats::names;
 use leptos::prelude::*;
 
 use super::icons::{Ic, Icon};
@@ -8,7 +9,7 @@ use crate::state::Batch;
 use crate::types::Phase;
 use crate::utils::{
     Category, PreviewKind, category_of, ext_label, format_elapsed, format_size, format_size_delta,
-    make_output_name, mime_type_for, object_url, preview_kind, text_excerpt,
+    mime_type_for, preview_kind, text_excerpt,
 };
 
 /// How much of a text file the viewer shows.
@@ -119,7 +120,7 @@ pub fn Viewer() -> impl IntoView {
                 <p class="viewer-name">
                     {move || shown.with(|f| f.as_ref().map(|f| {
                         if on_result.get() {
-                            make_output_name(&f.name, f.target.as_deref().unwrap_or("bin"))
+                            names::output(&f.name, f.target.as_deref().unwrap_or("bin"))
                         } else {
                             f.name.clone()
                         }
@@ -164,19 +165,23 @@ fn render_scene(
     turning: Turning,
     undrawable: RwSignal<Option<Scene>>,
 ) -> AnyView {
-    let bytes = match s.kind {
+    let held = match s.kind {
         PreviewKind::None => None,
-        _ => batch.bytes_of(s.id, s.result),
+        _ => batch.held(s.id, s.result),
     };
-    let Some(bytes) = bytes else {
+    let Some(held) = held else {
         return view! { <Emblem turning=turning/> }.into_any();
     };
     if s.kind == PreviewKind::Text {
-        let text = text_excerpt(&bytes, EXCERPT);
+        let text = RwSignal::new(String::new());
+        wasm_bindgen_futures::spawn_local(async move {
+            if let Some(start) = held.part(0, EXCERPT).await {
+                let _ = text.try_set(text_excerpt(&start, held.size() <= EXCERPT));
+            }
+        });
         return view! { <pre class="excerpt" tabindex="0">{text}</pre> }.into_any();
     }
-    let mime = mime_type_for(converter::canonical(&s.ext));
-    let Some(url) = object_url(&bytes, mime) else {
+    let Some(url) = held.url(mime_type_for(&s.ext)) else {
         return view! { <Emblem turning=turning/> }.into_any();
     };
     let gone = Arc::new(AtomicBool::new(false));
@@ -297,8 +302,15 @@ fn Outcome() -> impl IntoView {
             Phase::Failed(e) => view! {
                 <p class="problem" role="alert">
                     <Icon icon=Ic::Alert/>
-                    <span><b>"This file didn’t convert. "</b>{e}</span>
+                    <span><b>"This file didn’t convert. "</b>{e.words}</span>
                 </p>
+                {e.again.then(|| view! {
+                    <div class="viewer-actions">
+                        <button type="button" class="btn btn-accent" on:click=move |_| batch.try_again(id)>
+                            "Try again"
+                        </button>
+                    </div>
+                })}
             }
             .into_any(),
             Phase::Converting | Phase::Pending => ().into_any(),
@@ -312,14 +324,15 @@ fn CopyText(id: usize) -> impl IntoView {
     let batch = expect_context::<Batch>();
     let copied = RwSignal::new(None::<bool>);
     let copy = move |_| {
-        let Some(bytes) = batch.bytes_of(id, true) else {
+        let Some(held) = batch.held(id, true) else {
             return;
         };
         let Some(window) = web_sys::window() else {
             return;
         };
-        let text = String::from_utf8_lossy(&bytes).into_owned();
         wasm_bindgen_futures::spawn_local(async move {
+            let bytes = held.part(0, held.size()).await.unwrap_or_default();
+            let text = String::from_utf8_lossy(&bytes);
             let write = window.navigator().clipboard().write_text(&text);
             let ok = wasm_bindgen_futures::JsFuture::from(write).await.is_ok();
             // The button may be gone by the time the browser answers.
@@ -350,8 +363,15 @@ fn Targets() -> impl IntoView {
     // keeps focus on the button just pressed.
     let key = Memo::new(move |_| {
         batch.shown.with(|f| {
-            f.as_ref()
-                .map(|f| (f.id, f.name.clone(), f.ext.clone(), f.formats.clone()))
+            f.as_ref().map(|f| {
+                (
+                    f.id,
+                    f.name.clone(),
+                    f.ext.clone(),
+                    f.formats.clone(),
+                    f.refused,
+                )
+            })
         })
     });
     let target = Memo::new(move |_| {
@@ -360,13 +380,18 @@ fn Targets() -> impl IntoView {
             .with(|f| f.as_ref().and_then(|f| f.target.clone()))
     });
     move || {
-        key.get().map(|(id, name, ext, formats)| {
+        key.get().map(|(id, name, ext, formats, refused)| {
             let unknown = (category_of(&ext) == Category::Other).then(|| view! {
                 <p class="hint">
-                    {format!(
-                        "Transfigure doesn’t read {} files, so it can only wrap this one as Base64 text.",
-                        ext_label(&ext),
-                    )}
+                    {match refused {
+                        Some(what) => format!(
+                            "This is {what}, which Transfigure can’t read. It can only wrap it as Base64 text.",
+                        ),
+                        None => format!(
+                            "Transfigure doesn’t read {} files, so it can only wrap this one as Base64 text.",
+                            ext_label(&ext),
+                        ),
+                    }}
                 </p>
             });
             view! {

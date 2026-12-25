@@ -1,0 +1,37 @@
+[package]
+name = "engine"
+version.workspace = true
+edition.workspace = true
+license-file.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+test = false
+doctest = false
+
+[dependencies]
+formats = { path = "../formats" }
+converter = { path = "../converter" }
+paper = { path = "../paper", optional = true }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+send_wrapper = "0.6"
+wasm-bindgen = "=0.2.114"
+# Random numbers come from the browser, for whichever engine needs them.
+getrandom = { version = "0.3", features = ["wasm_js"] }
+getrandom_04 = { package = "getrandom", version = "0.4", features = ["wasm_js"] }
+
+[features]
+# One build for each, with the feature named after it.
+image = ["converter/image"]
+heic = ["converter/heic"]
+webp = ["converter/webp"]
+avif = ["converter/avif"]
+svg = ["converter/svg"]
+audio = ["converter/audio"]
+audio-more = ["converter/audio-more"]
+doc = ["converter/doc"]
+pdf = ["converter/pdf"]
+paper = ["dep:paper"]
+data = ["converter/data"]
+archive = ["converter/archive"]

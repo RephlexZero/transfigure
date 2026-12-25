@@ -5,7 +5,7 @@ use std::borrow::Cow;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-const SCRIPTS_REMOVED: &str = "Scripts and links that run code were left out.";
+use formats::{Code, Note, Report};
 
 /// Whether a link only goes somewhere, rather than running something.
 pub fn link_goes_somewhere(address: &str) -> bool {
@@ -24,10 +24,17 @@ pub fn link_goes_somewhere(address: &str) -> bool {
         )
 }
 
-pub fn html(markup: &str, notes: &mut Vec<String>) -> String {
+pub fn html(markup: &str, report: &mut Report) -> String {
     let removed = Arc::new(AtomicBool::new(runs_something(markup)));
     let seen = removed.clone();
     let clean = ammonia::Builder::default()
+        // What a browser never shows as text goes with its element.
+        .clean_content_tags(
+            [
+                "script", "style", "title", "noscript", "template", "iframe", "svg", "canvas",
+            ]
+            .into(),
+        )
         .add_tags(["input", "font", "main"])
         .add_tag_attributes("input", ["type", "checked", "disabled"])
         .add_tag_attributes("ol", ["start"])
@@ -53,7 +60,7 @@ pub fn html(markup: &str, notes: &mut Vec<String>) -> String {
         .clean(markup)
         .to_string();
     if removed.load(Ordering::Relaxed) {
-        note(notes);
+        note(report);
     }
     clean
 }
@@ -72,7 +79,7 @@ fn runs_something(markup: &str) -> bool {
 }
 
 /// Take the links that run something off their text.
-pub fn doc(doc: &mut super::Doc, notes: &mut Vec<String>) {
+pub fn doc(doc: &mut super::old::Doc, report: &mut Report) {
     let mut removed = false;
     doc.for_each_span_mut(&mut |span| {
         if span
@@ -85,12 +92,12 @@ pub fn doc(doc: &mut super::Doc, notes: &mut Vec<String>) {
         }
     });
     if removed {
-        note(notes);
+        note(report);
     }
 }
 
-fn note(notes: &mut Vec<String>) {
-    if !notes.iter().any(|n| n == SCRIPTS_REMOVED) {
-        notes.push(SCRIPTS_REMOVED.into());
+fn note(report: &mut Report) {
+    if !report.has(Code::ScriptsRemoved) {
+        report.note(Note::new(Code::ScriptsRemoved));
     }
 }

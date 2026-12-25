@@ -1,10 +1,11 @@
+use formats::names;
 use leptos::prelude::*;
 
 use super::converter::Picker;
 use super::icons::{Ic, Icon};
 use crate::state::{ARCHIVE_FORMATS, Batch, EDGE_SIZES};
 use crate::types::{FileView, Phase};
-use crate::utils::{ext_label, format_size, format_size_delta, make_output_name};
+use crate::utils::{ext_label, format_size, format_size_delta};
 
 fn plural(n: usize, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
@@ -217,7 +218,7 @@ fn Row(id: usize) -> impl IntoView {
     };
     let output_name = {
         let name = name.clone();
-        Memo::new(move |_| make_output_name(&name, target.get().as_deref().unwrap_or("bin")))
+        Memo::new(move |_| names::output(&name, target.get().as_deref().unwrap_or("bin")))
     };
     let select_label = format!("Output format for {name}");
     let remove_label = format!("Remove {name}");
@@ -297,7 +298,7 @@ fn ActionArea() -> impl IntoView {
             Action::Finished {
                 single: batch
                     .single_done()
-                    .map(|f| make_output_name(&f.name, f.target.as_deref().unwrap_or("bin"))),
+                    .map(|f| names::output(&f.name, f.target.as_deref().unwrap_or("bin"))),
             }
         } else {
             Action::Idle

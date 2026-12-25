@@ -5,7 +5,7 @@
 use std::io::Cursor;
 use std::path::Path;
 
-use converter::Output;
+use check::Output;
 use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader};
 
 fn fixture(name: &str) -> Vec<u8> {
@@ -20,7 +20,7 @@ fn ext(name: &str) -> &str {
 }
 
 fn convert(name: &str, to: &str) -> Output {
-    converter::convert_file(
+    check::convert_file(
         &fixture(name),
         &serde_json::json!({ "from": ext(name), "to": to }).to_string(),
     )
@@ -251,7 +251,7 @@ fn an_upright_jpg_goes_into_a_pdf_without_new_compression() {
 fn a_photo_becomes_a_lossy_webp_that_follows_the_quality() {
     let photo = fixture("no-end-marker.jpg");
     let at = |quality: u8| {
-        converter::convert(
+        check::convert_first(
             &photo,
             &serde_json::json!({ "from": "jpg", "to": "webp", "quality": quality }).to_string(),
         )
@@ -344,7 +344,7 @@ fn a_small_icon_keeps_the_colour_of_its_edges() {
     DynamicImage::ImageRgba8(art)
         .write_to(&mut Cursor::new(&mut png), ImageFormat::Png)
         .unwrap();
-    let icon = converter::convert(&png, r#"{"from":"png","to":"ico"}"#).unwrap();
+    let icon = check::convert_first(&png, r#"{"from":"png","to":"ico"}"#).unwrap();
     for entry in ico::IconDir::read(Cursor::new(icon)).unwrap().entries() {
         let image = entry.decode().unwrap();
         for p in image.rgba_data().chunks(4).filter(|p| p[3] > 40) {
