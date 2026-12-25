@@ -517,3 +517,108 @@ fn markdown_writer_uses_unicode_or_carets_for_raised_text() {
     let docx = convert(SCRIPTS_HTML.as_bytes(), "html", "docx");
     assert_eq!(md_of(&docx.files[0].data, "docx").trim(), SCRIPTS_TEXT);
 }
+
+// ── Tables, lists and styles ────────────────────────────
+
+const MERGED_HTML: &str = r#"<table><tr><th colspan="2">Wide heading</th><th>Total</th></tr><tr><td rowspan="2">Tall</td><td>b2</td><td>c2</td></tr><tr><td>b3</td><td>c3</td></tr></table>"#;
+
+fn assert_merged_table(md: &str) {
+    for row in [
+        "| Wide heading |  | Total |",
+        "| Tall | b2 | c2 |",
+        "|  | b3 | c3 |",
+    ] {
+        assert!(md.contains(row), "{row:?} missing from {md}");
+    }
+}
+
+#[test]
+fn merged_cells_keep_later_cells_in_their_columns() {
+    assert_merged_table(&md_of(&fixture("lo.docx"), "docx"));
+    assert_merged_table(&md_of(&fixture("lo.odt"), "odt"));
+    let from_html = convert(MERGED_HTML.as_bytes(), "html", "docx");
+    assert_merged_table(&md_of(&from_html.files[0].data, "docx"));
+    let md = md_of(&fixture("word.docx"), "docx");
+    assert!(md.contains("| Wide |  | Total |"), "{md}");
+    assert!(md.contains("|  | b3 | NESTEDTABLE cell"), "{md}");
+}
+
+#[test]
+fn merged_cells_keep_their_columns_in_the_html_and_docx_written_from_them() {
+    let html = text_of(&convert(&fixture("lo.odt"), "odt", "html"));
+    assert!(
+        html.contains("<th>Wide heading</th><th></th><th>Total</th>"),
+        "{html}"
+    );
+    let docx = convert(&fixture("lo.odt"), "odt", "docx");
+    assert_merged_table(&md_of(&docx.files[0].data, "docx"));
+}
+
+#[test]
+fn html_tables_without_header_cells_stay_tables() {
+    let html =
+        "<p>x</p><table><tr><td>Name</td><td>Qty</td></tr><tr><td>Bolt</td><td>4</td></tr></table>";
+    let md = md_of(html.as_bytes(), "html");
+    assert!(
+        md.contains("| Name") && md.contains("| ---") && md.contains("| Bolt"),
+        "{md}"
+    );
+    let txt = txt_of(html.as_bytes(), "html");
+    assert!(txt.contains("Name  Qty\n----  ---\nBolt  4"), "{txt}");
+}
+
+#[test]
+fn html_table_cells_keep_their_own_paragraphs_and_lists() {
+    let html = "<table><tbody><tr><th>A</th><th>B</th></tr><tr><td><p>one</p><p>two</p></td><td>10<sup>6</sup></td></tr></tbody></table>";
+    let md = md_of(html.as_bytes(), "html");
+    assert!(md.contains("| A ") && md.contains("| one"), "{md}");
+    assert!(md.contains("10⁶"), "{md}");
+}
+
+#[test]
+fn docx_styles_give_numbering_outline_and_emphasis_through_based_on() {
+    let md = md_of(&fixture("word.docx"), "docx");
+    for expected in [
+        "# Styled heading by basedOn",
+        "1. Style-numbered item A\n2. Style-numbered item B",
+        "- Style bullet item",
+        "**Whole paragraph from bold style**",
+    ] {
+        assert!(md.contains(expected), "{expected:?} missing from {md}");
+    }
+}
+
+#[test]
+fn docx_numbering_continues_after_an_interruption() {
+    let md = md_of(&fixture("word.docx"), "docx");
+    assert!(
+        md.contains("Paragraph interrupting the list.\n\n3. Three (continues numbering)"),
+        "{md}"
+    );
+    let md = md_of(&fixture("lo.docx"), "docx");
+    assert!(md.contains("5. Item five\n6. Item six"), "{md}");
+    assert!(md.contains("7. Item seven"), "{md}");
+}
+
+#[test]
+fn odt_numbering_starts_and_continues() {
+    let md = md_of(&fixture("lo.odt"), "odt");
+    assert!(md.contains("5. Item five\n6. Item six"), "{md}");
+    assert!(
+        md.contains("Interruption between list parts.\n\n7. Item seven"),
+        "{md}"
+    );
+}
+
+#[test]
+fn rtf_numbering_starts_and_continues() {
+    let md = md_of(&fixture("lo.rtf"), "rtf");
+    assert!(md.contains("5. Item five\n6. Item six"), "{md}");
+    assert!(md.contains("7. Item seven"), "{md}");
+}
+
+#[test]
+fn odt_strikethrough_is_read() {
+    let md = md_of(&fixture("lo.odt"), "odt");
+    assert!(md.contains("~~struck~~"), "{md}");
+}

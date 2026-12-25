@@ -14,9 +14,12 @@ use crate::xml::{self, Element};
 #[derive(Default)]
 struct StyleInfo {
     name: String,
-    bold: bool,
-    italic: bool,
+    based_on: Option<String>,
+    bold: Option<bool>,
+    italic: Option<bool>,
     outline: Option<u8>,
+    /// The list (numId) and level the style puts its paragraphs in.
+    numbering: Option<(String, u8)>,
 }
 
 /// ilvl → (ordered, start)
@@ -33,6 +36,9 @@ struct Ctx {
     reading_a_note: Cell<bool>,
     omitted: RefCell<Omitted>,
     equations_kept_as_text: Cell<usize>,
+    /// The number each list level has reached, by numId, so that a list
+    /// broken by other paragraphs carries on counting.
+    counters: RefCell<HashMap<(String, u8), u32>>,
 }
 
 /// What one paragraph collects besides its own text as its runs are read.
@@ -88,6 +94,8 @@ impl ParaState {
 pub(super) enum Item {
     Block(Block),
     ListPara {
+        /// Which list, as the file numbers them.
+        list: String,
         level: u8,
         ordered: bool,
         start: u32,
@@ -108,6 +116,7 @@ pub fn read(input: &[u8], notes: &mut Vec<String>) -> Result<Doc, String> {
         reading_a_note: Cell::new(false),
         omitted: RefCell::default(),
         equations_kept_as_text: Cell::new(0),
+        counters: RefCell::default(),
     };
     let root = xml::parse(&document)?;
     let body = root
@@ -178,17 +187,36 @@ fn read_styles(input: &[u8]) -> Result<HashMap<String, StyleInfo>, String> {
                 .unwrap_or(id)
                 .to_lowercase();
             let rpr = s.child("w:rPr");
-            let outline = s
-                .child("w:pPr")
+            let ppr = s.child("w:pPr");
+            let outline = ppr
                 .and_then(|p| p.child("w:outlineLvl"))
                 .and_then(|o| o.attr("w:val"))
                 .and_then(|v| v.parse::<u8>().ok());
+            let numbering = ppr.and_then(|p| p.child("w:numPr")).and_then(|n| {
+                let id = n.child("w:numId")?.attr("w:val")?.to_string();
+                let level = n
+                    .child("w:ilvl")
+                    .and_then(|l| l.attr("w:val"))
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(0);
+                Some((id, level))
+            });
+            let switch = |tag: &str, named: bool| {
+                rpr.and_then(|r| r.child(tag))
+                    .map(|e| on(Some(e)))
+                    .or(named.then_some(true))
+            };
             map.insert(
                 id.to_string(),
                 StyleInfo {
-                    bold: on(rpr.and_then(|r| r.child("w:b"))) || name == "strong",
-                    italic: on(rpr.and_then(|r| r.child("w:i"))) || name == "emphasis",
+                    bold: switch("w:b", name == "strong"),
+                    italic: switch("w:i", name == "emphasis"),
                     outline,
+                    numbering,
+                    based_on: s
+                        .child("w:basedOn")
+                        .and_then(|b| b.attr("w:val"))
+                        .map(str::to_string),
                     name,
                 },
             );
@@ -232,7 +260,18 @@ fn read_numbering(input: &[u8]) -> Result<HashMap<String, Levels>, String> {
             continue;
         };
         if let Some(levels) = abstracts.get(abs) {
-            out.insert(id.to_string(), levels.clone());
+            let mut levels = levels.clone();
+            for o in n.elements().filter(|e| e.name == "w:lvlOverride") {
+                let start = o
+                    .child("w:startOverride")
+                    .and_then(|s| s.attr("w:val"))
+                    .and_then(|v| v.parse().ok());
+                let ilvl = o.attr("w:ilvl").and_then(|v| v.parse().ok());
+                if let (Some(start), Some(ilvl)) = (start, ilvl) {
+                    levels.entry(ilvl).or_insert((true, start)).1 = start;
+                }
+            }
+            out.insert(id.to_string(), levels);
         }
     }
     Ok(out)
@@ -259,22 +298,79 @@ fn paragraph(p: &Element, ctx: &Ctx, out: &mut Vec<Item>) {
     out.extend(boxes.into_iter().map(|b| Item::Block(Block::Para(b))));
 }
 
+/// A paragraph style and the styles it is based on, nearest first.
+fn style_chain<'a>(ctx: &'a Ctx, id: &str) -> Vec<&'a StyleInfo> {
+    let mut chain: Vec<&StyleInfo> = Vec::new();
+    let mut next = Some(id);
+    while let Some(style) = next.and_then(|id| ctx.styles.get(id)) {
+        if chain.len() >= 16 || chain.iter().any(|seen| std::ptr::eq(*seen, style)) {
+            break;
+        }
+        chain.push(style);
+        next = style.based_on.as_deref();
+    }
+    chain
+}
+
+/// The first answer along the chain of styles.
+fn inherited<T>(chain: &[&StyleInfo], pick: impl Fn(&StyleInfo) -> Option<T>) -> Option<T> {
+    chain.iter().find_map(|style| pick(style))
+}
+
+fn heading_from_style(chain: &[&StyleInfo]) -> Option<u8> {
+    inherited(chain, |style| {
+        let name = style.name.as_str();
+        if let Some(n) = name.strip_prefix("heading ") {
+            n.trim().parse::<u8>().ok()
+        } else if name == "title" {
+            Some(1)
+        } else if name == "subtitle" {
+            Some(2)
+        } else {
+            None
+        }
+    })
+}
+
+fn has_style_named(chain: &[&StyleInfo], is: impl Fn(&str) -> bool) -> bool {
+    chain.iter().any(|style| is(&style.name))
+}
+
 fn paragraph_item(p: &Element, ctx: &Ctx, out: &mut Vec<Item>, boxes: &mut Vec<Inlines>) {
     let ppr = p.child("w:pPr");
     let style_id = ppr
         .and_then(|x| x.child("w:pStyle"))
         .and_then(|s| s.attr("w:val"))
         .unwrap_or("");
-    let style = ctx.styles.get(style_id);
-    let name = style.map(|s| s.name.as_str()).unwrap_or("");
+    let chain = style_chain(ctx, style_id);
 
+    let heading = heading_from_style(&chain).or_else(|| {
+        ppr.and_then(|x| x.child("w:outlineLvl"))
+            .and_then(|o| o.attr("w:val"))
+            .and_then(|v| v.parse::<u8>().ok())
+            .or(inherited(&chain, |s| s.outline))
+            .filter(|l| *l < 9)
+            .map(|l| l + 1)
+    });
+    // Headings are bold by being headings; their style's emphasis is not
+    // the text's.
+    let from_style = if heading.is_some() {
+        Style::default()
+    } else {
+        Style {
+            bold: inherited(&chain, |s| s.bold).unwrap_or(false),
+            italic: inherited(&chain, |s| s.italic).unwrap_or(false),
+            ..Style::default()
+        }
+    };
     let mut inl = Vec::new();
     let mut state = ParaState::default();
-    runs(p, ctx, Style::default(), None, &mut inl, &mut state);
+    runs(p, ctx, from_style, None, &mut inl, &mut state);
     boxes.extend(state.boxes);
 
-    let code_style =
-        name.contains("preformatted") || name.contains("code") || name == "source text";
+    let code_style = has_style_named(&chain, |name| {
+        name.contains("preformatted") || name.contains("code") || name == "source text"
+    });
     if code_style {
         let text: String = inl.iter().map(|s| s.text.as_str()).collect();
         // Consecutive code paragraphs merge into one block.
@@ -289,21 +385,6 @@ fn paragraph_item(p: &Element, ctx: &Ctx, out: &mut Vec<Item>, boxes: &mut Vec<I
 
     let inl = normalize_inlines(inl);
 
-    let heading = if let Some(n) = name.strip_prefix("heading ") {
-        n.trim().parse::<u8>().ok()
-    } else if name == "title" {
-        Some(1)
-    } else if name == "subtitle" {
-        Some(2)
-    } else {
-        ppr.and_then(|x| x.child("w:outlineLvl"))
-            .and_then(|o| o.attr("w:val"))
-            .and_then(|v| v.parse::<u8>().ok())
-            .or(style.and_then(|s| s.outline))
-            .filter(|l| *l < 9)
-            .map(|l| l + 1)
-    };
-
     if let Some(level) = heading {
         if !inl.is_empty() {
             out.push(Item::Block(Block::Heading(level.min(6), inl)));
@@ -311,35 +392,46 @@ fn paragraph_item(p: &Element, ctx: &Ctx, out: &mut Vec<Item>, boxes: &mut Vec<I
         return;
     }
 
-    if let Some(num) = ppr.and_then(|x| x.child("w:numPr")) {
-        let num_id = num
-            .child("w:numId")
-            .and_then(|n| n.attr("w:val"))
-            .unwrap_or("0");
-        let level: u8 = num
-            .child("w:ilvl")
-            .and_then(|n| n.attr("w:val"))
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(0);
-        // numId 0 means "numbering removed".
-        if num_id != "0" {
-            let (ordered, start) = ctx
-                .numbering
-                .get(num_id)
-                .and_then(|l| l.get(&level))
-                .copied()
-                .unwrap_or((false, 1));
-            out.push(Item::ListPara {
-                level,
-                ordered,
-                start,
-                inlines: inl,
-            });
-            return;
-        }
+    let direct = ppr.and_then(|x| x.child("w:numPr"));
+    let from_numbering = inherited(&chain, |s| s.numbering.clone());
+    let num_id = direct
+        .and_then(|n| n.child("w:numId"))
+        .and_then(|n| n.attr("w:val"))
+        .map(str::to_string)
+        .or_else(|| from_numbering.as_ref().map(|(id, _)| id.clone()));
+    let level: u8 = direct
+        .and_then(|n| n.child("w:ilvl"))
+        .and_then(|n| n.attr("w:val"))
+        .and_then(|v| v.parse().ok())
+        .or(from_numbering.map(|(_, level)| level))
+        .unwrap_or(0);
+    // numId 0 means "numbering removed".
+    if let Some(num_id) = num_id.filter(|id| id != "0") {
+        let (ordered, start) = ctx
+            .numbering
+            .get(&num_id)
+            .and_then(|l| l.get(&level))
+            .copied()
+            .unwrap_or((false, 1));
+        let number = if ordered {
+            count_item(ctx, &num_id, level, start)
+        } else {
+            start
+        };
+        out.push(Item::ListPara {
+            list: num_id,
+            level,
+            ordered,
+            start: number,
+            inlines: inl,
+        });
+        return;
     }
 
-    if name == "quote" || name == "intense quote" || name == "quotations" {
+    let quoted = has_style_named(&chain, |name| {
+        matches!(name, "quote" | "intense quote" | "quotations")
+    });
+    if quoted {
         if !inl.is_empty() {
             out.push(Item::Block(Block::Quote(vec![Block::Para(inl)])));
         }
@@ -356,6 +448,17 @@ fn paragraph_item(p: &Element, ctx: &Ctx, out: &mut Vec<Item>, boxes: &mut Vec<I
         // An empty paragraph with only a bottom border is a horizontal rule.
         out.push(Item::Block(Block::Rule));
     }
+}
+
+/// The number of the next item at this level of this list: one more than
+/// the last, or the level's start. An item restarts the levels below it.
+fn count_item(ctx: &Ctx, num_id: &str, level: u8, start: u32) -> u32 {
+    let mut counters = ctx.counters.borrow_mut();
+    let key = (num_id.to_string(), level);
+    let number = counters.get(&key).map_or(start, |last| last + 1);
+    counters.retain(|(id, l), _| id != num_id || *l < level);
+    counters.insert(key, number);
+    number
 }
 
 const MONO_FONTS: &[&str] = &[
@@ -433,8 +536,8 @@ fn run_style(el: &Element, ctx: &Ctx, base: Style) -> Style {
         .and_then(|s| s.attr("w:val"))
         .and_then(|id| ctx.styles.get(id))
     {
-        st.bold |= s.bold;
-        st.italic |= s.italic;
+        st.bold |= s.bold.unwrap_or(false);
+        st.italic |= s.italic.unwrap_or(false);
         st.code |= s.name.contains("code") || s.name == "source text";
     }
     if rpr.child("w:b").is_some() {
@@ -664,28 +767,60 @@ fn cell_inlines(tc: &Element, ctx: &Ctx) -> Inlines {
 fn table(tbl: &Element, ctx: &Ctx) -> Block {
     let mut rows = Vec::new();
     for tr in tbl.elements().filter(|e| e.name == "w:tr") {
-        let row = tr
-            .elements()
-            .filter(|e| e.name == "w:tc")
-            .map(|tc| cell_inlines(tc, ctx))
-            .collect();
+        let mut row: Vec<Inlines> = Vec::new();
+        // Grid columns before the first cell, which a row can leave empty.
+        let before = tr
+            .child("w:trPr")
+            .and_then(|p| p.child("w:gridBefore"))
+            .and_then(|g| g.attr("w:val"))
+            .and_then(|v| v.parse::<usize>().ok())
+            .unwrap_or(0);
+        row.resize(before.min(MAX_SPAN), Vec::new());
+        for tc in tr.elements().filter(|e| e.name == "w:tc") {
+            row.push(cell_inlines(tc, ctx));
+            // A cell across several columns is followed by empty ones, so
+            // that the cells after it stay in their own columns.
+            let span = tc
+                .child("w:tcPr")
+                .and_then(|p| p.child("w:gridSpan"))
+                .and_then(|g| g.attr("w:val"))
+                .and_then(|v| v.parse::<usize>().ok())
+                .unwrap_or(1);
+            row.resize(row.len() + span.clamp(1, MAX_SPAN) - 1, Vec::new());
+        }
         rows.push(row);
     }
     Block::Table(rows)
 }
 
-/// Turn flat numbered paragraphs into nested lists.
+/// Spans beyond this are damage, not tables.
+const MAX_SPAN: usize = 64;
+
+/// Turn flat numbered paragraphs into nested lists. A paragraph at the top
+/// level that belongs to another list than the one before it starts a new
+/// list, as it does on the page.
 pub(super) fn group_lists(items: Vec<Item>) -> Vec<Block> {
     let mut out = Vec::new();
     let mut run: Vec<(u8, bool, u32, Inlines)> = Vec::new();
+    let mut run_list = String::new();
     for item in items {
         match item {
             Item::ListPara {
+                list,
                 level,
                 ordered,
                 start,
                 inlines,
-            } => run.push((level, ordered, start, inlines)),
+            } => {
+                if level == 0 && !run.is_empty() && list != run_list {
+                    out.extend(build_list(&run, 0));
+                    run.clear();
+                }
+                if level == 0 {
+                    run_list = list;
+                }
+                run.push((level, ordered, start, inlines));
+            }
             Item::Block(b) => {
                 if !run.is_empty() {
                     out.extend(build_list(&run, 0));

@@ -11,6 +11,7 @@ struct StyleDef {
     parent: Option<String>,
     bold: Option<bool>,
     italic: Option<bool>,
+    strike: Option<bool>,
     mono: bool,
     position: Option<Position>,
     list_style: Option<String>,
@@ -40,8 +41,11 @@ fn text_position(value: &str) -> Position {
 #[derive(Default)]
 struct Ctx {
     styles: HashMap<String, StyleDef>,
-    /// list style → per-level "is numbered"
-    lists: HashMap<String, Vec<bool>>,
+    /// list style → per-level "is numbered" and first number
+    lists: HashMap<String, Vec<(bool, u32)>>,
+    /// (list style, depth) → the number its last item had, for lists that
+    /// carry on counting after something in between.
+    counted: RefCell<HashMap<(String, usize), u32>>,
     /// Embedded objects (`Object 1`) that are equations.
     equations: HashSet<String>,
     notes: RefCell<NoteList>,
@@ -124,6 +128,9 @@ fn collect_styles(root: &Element, ctx: &mut Ctx) {
                             italic: props
                                 .and_then(|p| p.attr("fo:font-style"))
                                 .map(|v| v == "italic" || v == "oblique"),
+                            strike: props
+                                .and_then(|p| p.attr("style:text-line-through-style"))
+                                .map(|v| v != "none"),
                             mono: font.contains("mono") || font.contains("courier"),
                             position: props
                                 .and_then(|p| p.attr("style:text-position"))
@@ -138,7 +145,13 @@ fn collect_styles(root: &Element, ctx: &mut Ctx) {
                     };
                     let levels = s
                         .elements()
-                        .map(|l| l.name == "text:list-level-style-number")
+                        .map(|l| {
+                            let start = l
+                                .attr("text:start-value")
+                                .and_then(|v| v.parse().ok())
+                                .unwrap_or(1);
+                            (l.name == "text:list-level-style-number", start)
+                        })
                         .collect();
                     ctx.lists.insert(name.to_string(), levels);
                 }
@@ -197,6 +210,12 @@ fn span_style(ctx: &Ctx, name: &str, mut st: Style) -> Style {
         .find_map(|n| ctx.styles.get(*n).and_then(|s| s.italic))
     {
         st.italic = i;
+    }
+    if let Some(strike) = ch
+        .iter()
+        .find_map(|n| ctx.styles.get(*n).and_then(|s| s.strike))
+    {
+        st.strike = strike;
     }
     if let Some(position) = ch
         .iter()
@@ -263,25 +282,44 @@ fn blocks(parent: &Element, ctx: &Ctx, list_style: Option<&str>, depth: usize) -
             }
             "text:list" => {
                 let ls = el.attr("text:style-name").or(list_style);
-                let ordered = ls
+                let level = ls
                     .and_then(|n| ctx.lists.get(n))
                     .and_then(|levels| levels.get(depth.min(levels.len().saturating_sub(1))))
-                    .copied()
-                    .or_else(|| list_from_paragraphs(el, ctx))
-                    .unwrap_or(false);
+                    .copied();
+                let (ordered, style_start) = level
+                    .or_else(|| list_from_paragraphs(el, ctx).map(|o| (o, 1)))
+                    .unwrap_or((false, 1));
                 let items: Vec<Vec<Block>> = el
                     .elements()
                     .filter(|e| matches!(e.name.as_str(), "text:list-item" | "text:list-header"))
                     .map(|item| blocks(item, ctx, ls, depth + 1))
                     .filter(|b| !b.is_empty())
                     .collect();
-                if !items.is_empty() {
-                    out.push(Block::List {
-                        ordered,
-                        start: 1,
-                        items,
-                    });
+                if items.is_empty() {
+                    continue;
                 }
+                let key = (ls.unwrap_or("").to_string(), depth);
+                let continues = el.attr("text:continue-numbering") == Some("true")
+                    || el.attr("text:continue-list").is_some();
+                let restarted_at = el
+                    .elements()
+                    .find_map(|item| item.attr("text:start-value"))
+                    .and_then(|v| v.parse().ok());
+                let start = restarted_at.unwrap_or_else(|| {
+                    let last = ctx.counted.borrow().get(&key).copied();
+                    match last {
+                        Some(last) if continues => last + 1,
+                        _ => style_start,
+                    }
+                });
+                ctx.counted
+                    .borrow_mut()
+                    .insert(key, start + items.len() as u32 - 1);
+                out.push(Block::List {
+                    ordered,
+                    start,
+                    items,
+                });
             }
             "table:table" => out.push(table(el, ctx)),
             "text:section" | "text:index-body" | "table:table-header-rows" => {
@@ -299,7 +337,7 @@ fn list_from_paragraphs(list: &Element, ctx: &Ctx) -> Option<bool> {
     let style = ctx.styles.get(p.attr("text:style-name")?)?;
     ctx.lists
         .get(style.list_style.as_deref()?)
-        .and_then(|l| l.first().copied())
+        .and_then(|l| l.first().map(|(ordered, _)| *ordered))
 }
 
 fn inlines(el: &Element, ctx: &Ctx, style: Style) -> Inlines {
@@ -413,7 +451,15 @@ fn table(tbl: &Element, ctx: &Ctx) -> Block {
     }
     for tr in row_elems {
         let mut row = Vec::new();
-        for tc in tr.elements().filter(|e| e.name == "table:table-cell") {
+        let cells = tr.elements().filter(|e| {
+            matches!(
+                e.name.as_str(),
+                "table:table-cell" | "table:covered-table-cell"
+            )
+        });
+        for tc in cells {
+            // Cells covered by a merged one stay in the row, empty, so that
+            // the cells after them keep their columns.
             let mut cell: Inlines = Vec::new();
             for p in tc
                 .elements()

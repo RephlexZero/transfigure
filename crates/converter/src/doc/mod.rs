@@ -7,6 +7,7 @@
 
 mod docx;
 mod html;
+mod html_prep;
 mod markdown;
 mod odt;
 mod pdf_in;

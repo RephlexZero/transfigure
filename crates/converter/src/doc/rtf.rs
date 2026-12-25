@@ -198,7 +198,8 @@ enum Dest {
 struct ParagraphProps {
     style: Option<i32>,
     outline: Option<u8>,
-    list: Option<u8>,
+    /// The list (`\ls`) and the level in it (`\ilvl`).
+    list: Option<(i32, u8)>,
     in_table: bool,
 }
 
@@ -265,6 +266,7 @@ struct StyleDef {
 }
 
 struct ListMarker {
+    list: i32,
     level: u8,
     ordered: bool,
     start: u32,
@@ -569,10 +571,13 @@ impl Reader {
             "s" => self.state().paragraph.style = param,
             "outlinelevel" => self.state().paragraph.outline = outline_level(param.unwrap_or(9)),
             "ls" => {
-                self.state().paragraph.list.get_or_insert(0);
+                let level = self.state().paragraph.list.map_or(0, |(_, level)| level);
+                self.state().paragraph.list = Some((param.unwrap_or(0), level));
             }
             "ilvl" => {
-                self.state().paragraph.list = Some(param.unwrap_or(0).clamp(0, 8) as u8);
+                let list = self.state().paragraph.list.map_or(0, |(list, _)| list);
+                let level = param.unwrap_or(0).clamp(0, 8) as u8;
+                self.state().paragraph.list = Some((list, level));
             }
             "ansicpg" => self.ansi_code_page = param.unwrap_or(1252).clamp(0, 65535) as u16,
             "mac" => self.ansi_code_page = 10000,
@@ -744,8 +749,8 @@ impl Reader {
             .outline
             .or_else(|| props.style.and_then(|id| self.style_outline(id)));
         let list = match (props.list, label) {
-            (Some(level), label) => Some(list_marker(level, label.as_deref())),
-            (None, Some(label)) => Some(list_marker(0, Some(&label))),
+            (Some((list, level)), label) => Some(list_marker(list, level, label.as_deref())),
+            (None, Some(label)) => Some(list_marker(0, 0, Some(&label))),
             (None, None) => None,
         };
         self.raw.push(Raw::Paragraph(RawParagraph {
@@ -845,7 +850,7 @@ fn heading_name_level(name: &str) -> Option<u8> {
 
 /// What the text the word processor printed in front of a list item says
 /// about it: `1.` and `a)` are numbers, anything else a bullet.
-fn list_marker(level: u8, label: Option<&str>) -> ListMarker {
+fn list_marker(list: i32, level: u8, label: Option<&str>) -> ListMarker {
     let label = label.unwrap_or("").trim();
     let digits: String = label.chars().take_while(char::is_ascii_digit).collect();
     let letters = label.trim_end_matches(['.', ')']);
@@ -854,6 +859,7 @@ fn list_marker(level: u8, label: Option<&str>) -> ListMarker {
         && letters.chars().all(|c| c.is_alphabetic());
     let ordered = !digits.is_empty() || lettered;
     ListMarker {
+        list,
         level,
         ordered,
         start: digits.parse().unwrap_or(1),
@@ -866,6 +872,7 @@ fn paragraph_item(p: RawParagraph, body_size: u16) -> Item {
     }
     if let Some(marker) = p.list {
         return Item::ListPara {
+            list: marker.list.to_string(),
             level: marker.level,
             ordered: marker.ordered,
             start: marker.start,

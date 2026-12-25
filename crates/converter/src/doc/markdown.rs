@@ -3,7 +3,9 @@ use std::collections::HashMap;
 use comrak::nodes::{AstNode, ListType, NodeValue};
 use comrak::{Arena, Options};
 
-use super::{Block, Doc, Inlines, NoteList, Omitted, Span, Style, html, push_text, script_text};
+use super::{
+    Block, Doc, Inlines, NoteList, Omitted, Span, Style, html, html_prep, push_text, script_text,
+};
 
 fn options() -> Options<'static> {
     let mut o = Options::default();
@@ -225,8 +227,8 @@ fn html_inline(tag: &str, style: &mut Style, link: Option<&str>, out: &mut Inlin
         style.sub = !raised && opening;
     } else if lower.starts_with("<img") {
         let style = *style;
-        let alt = attribute(tag, "alt").unwrap_or_default();
-        let source = attribute(tag, "src").unwrap_or_default();
+        let alt = html_prep::attribute(tag, "alt").unwrap_or_default();
+        let source = html_prep::attribute(tag, "src").unwrap_or_default();
         let alt = if alt.is_empty() {
             Vec::new()
         } else {
@@ -234,29 +236,6 @@ fn html_inline(tag: &str, style: &mut Style, link: Option<&str>, out: &mut Inlin
         };
         picture(alt, &source, style, link, out, ctx);
     }
-}
-
-/// The value of an attribute in one HTML tag, quoted either way.
-fn attribute(tag: &str, name: &str) -> Option<String> {
-    let lower = tag.to_ascii_lowercase();
-    let mut from = 0;
-    while let Some(found) = lower[from..].find(name) {
-        let at = from + found;
-        from = at + name.len();
-        let before_ok = at > 0 && lower.as_bytes()[at - 1].is_ascii_whitespace();
-        let rest = lower[from..].trim_start();
-        if before_ok && rest.starts_with('=') {
-            let value = tag[tag.len() - rest.len() + 1..].trim_start();
-            return Some(match value.chars().next()? {
-                quote @ ('"' | '\'') => value[1..].split(quote).next()?.to_string(),
-                _ => value
-                    .split(|c: char| c.is_whitespace() || c == '>')
-                    .next()?
-                    .to_string(),
-            });
-        }
-    }
-    None
 }
 
 fn footnote_marker(name: &str, ctx: &mut Ctx) -> String {

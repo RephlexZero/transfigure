@@ -1,7 +1,7 @@
 use htmd::Element;
 use htmd::element_handler::{HandlerResult, Handlers};
 
-use super::{Block, Doc, Omitted, Span, markdown, script_text};
+use super::{Block, Doc, Omitted, Span, html_prep, markdown, script_text};
 
 /// How raised and lowered text leaves htmd: as the tags, for our own
 /// Markdown reader to take back in, or as the text Markdown can carry.
@@ -36,7 +36,7 @@ fn markdown_with(html: &str, scripts: Scripts) -> String {
         )
         .build();
     converter
-        .convert(html)
+        .convert(&html_prep::prepare(html))
         .unwrap_or_default()
         .trim()
         .to_string()
