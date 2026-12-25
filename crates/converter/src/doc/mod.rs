@@ -12,6 +12,7 @@ mod markdown;
 mod odt;
 mod pdf_in;
 mod rtf;
+mod safe;
 mod text;
 
 use crate::{Output, text_in};
@@ -151,6 +152,10 @@ impl Doc {
     pub fn for_each_text_mut(&mut self, f: &mut dyn FnMut(&mut String)) {
         blocks_text_mut(&mut self.blocks, f);
     }
+
+    pub fn for_each_span_mut(&mut self, f: &mut dyn FnMut(&mut Span)) {
+        blocks_spans_mut(&mut self.blocks, f);
+    }
 }
 
 fn blocks_text_mut(blocks: &mut [Block], f: &mut dyn FnMut(&mut String)) {
@@ -170,6 +175,24 @@ fn blocks_text_mut(blocks: &mut [Block], f: &mut dyn FnMut(&mut String)) {
                 }
             }
             Block::Rule => {}
+        }
+    }
+}
+
+fn blocks_spans_mut(blocks: &mut [Block], f: &mut dyn FnMut(&mut Span)) {
+    for block in blocks {
+        match block {
+            Block::Heading(_, inlines) | Block::Para(inlines) => {
+                inlines.iter_mut().for_each(&mut *f)
+            }
+            Block::List { items, .. } => {
+                for item in items {
+                    blocks_spans_mut(item, f);
+                }
+            }
+            Block::Quote(inner) => blocks_spans_mut(inner, f),
+            Block::Table(rows) => rows.iter_mut().flatten().flatten().for_each(&mut *f),
+            Block::Code(_) | Block::Rule => {}
         }
     }
 }
@@ -313,6 +336,7 @@ pub fn normalize_inlines(inlines: Inlines) -> Inlines {
 /// leave behind.
 pub fn read(input: &[u8], from: &str, notes: &mut Vec<String>) -> Result<Doc, String> {
     let mut doc = read_format(input, from, notes)?;
+    safe::doc(&mut doc, notes);
     // Headings are bold by definition; explicit bold on them (common in word
     // processor output) would only add noise like `# **Title**`.
     for b in &mut doc.blocks {
@@ -384,9 +408,14 @@ pub fn convert(input: &[u8], from: &str, to: &str) -> Result<Output, String> {
     let mut notes = Vec::new();
     let data = match (from, to) {
         // comrak renders every Markdown feature (footnotes, images, raw HTML).
-        ("md", "html") => markdown::to_html(&text_of(input, from, &mut notes)?).into_bytes(),
+        ("md", "html") => {
+            markdown::to_html(&text_of(input, from, &mut notes)?, &mut notes).into_bytes()
+        }
         // htmd handles arbitrary real-world HTML better than a round trip.
-        ("html", "md") => html::to_markdown(&text_of(input, from, &mut notes)?).into_bytes(),
+        ("html", "md") => {
+            let clean = safe::html(&text_of(input, from, &mut notes)?, &mut notes);
+            html::to_markdown(&clean).into_bytes()
+        }
         _ => {
             let doc = read(input, from, &mut notes)?;
             write(&doc, to, &mut notes)?

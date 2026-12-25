@@ -4,7 +4,8 @@ use comrak::nodes::{AstNode, ListType, NodeValue};
 use comrak::{Arena, Options};
 
 use super::{
-    Block, Doc, Inlines, NoteList, Omitted, Span, Style, html, html_prep, push_text, script_text,
+    Block, Doc, Inlines, NoteList, Omitted, Span, Style, html, html_prep, push_text, safe,
+    script_text,
 };
 
 fn options() -> Options<'static> {
@@ -20,8 +21,8 @@ fn options() -> Options<'static> {
     o
 }
 
-pub fn to_html(md: &str) -> String {
-    let body = comrak::markdown_to_html(md, &options());
+pub fn to_html(md: &str, notes: &mut Vec<String>) -> String {
+    let body = safe::html(&comrak::markdown_to_html(md, &options()), notes);
     let title = read(md).title();
     html::html_document(title.as_deref(), &body)
 }

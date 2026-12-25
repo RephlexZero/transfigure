@@ -50,6 +50,7 @@ encoding_rs = "0.8.44"
 # DDS textures (the image crate dropped its DDS decoder).
 ddsfile = "0.6"
 bcdec_rs = "0.2"
+ammonia = "4.2.7"
 
 [dev-dependencies]
 hound = "3"

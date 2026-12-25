@@ -947,3 +947,105 @@ fn right_to_left_text_from_a_pdf_comes_with_a_warning() {
         out.notes
     );
 }
+
+// ── Nothing that runs ───────────────────────────────────
+
+const HOSTILE: &str = r##"# Notes
+
+[one](javascript:alert(1)) [two](JaVaScRiPt&#58;alert(1)) [three](vbscript:x) [four](data:text/html,<script>x</script>)
+[good](https://example.com/a?b=1&c=2) [mail](mailto:a@example.com) [here](#notes) [near](other.md)
+
+<script>alert(2)</script> <img src="x" onerror="alert(3)"> <a href="java&#9;script:alert(4)">five</a>
+
+<iframe src="https://example.com"></iframe> H<sub>2</sub>O <img alt="dot" src="data:image/gif;base64,R0lGODlhAQABAAAAACw=">
+
+<svg><style><img src=x onerror=alert(5)></style></svg>
+
+- [x] done
+"##;
+
+#[test]
+fn sec_13_no_output_carries_anything_that_runs() {
+    let html = String::from_utf8(
+        convert(HOSTILE.as_bytes(), "md", "html").files[0]
+            .data
+            .clone(),
+    )
+    .unwrap();
+    for (from, to) in [
+        ("md", "html"),
+        ("md", "docx"),
+        ("md", "txt"),
+        ("html", "md"),
+        ("html", "docx"),
+    ] {
+        let source = match from {
+            "md" => HOSTILE.to_string(),
+            _ => format!(
+                "<body onload=alert(1)>{}</body>",
+                HOSTILE
+                    .replace(
+                        "[one](javascript:alert(1))",
+                        "<a href='javascript:alert(1)'>one</a>"
+                    )
+                    .replace(
+                        "[four](data:text/html,<script>x</script>)",
+                        "<a href='data:text/html,x'>four</a>"
+                    )
+            ),
+        };
+        let out = convert(source.as_bytes(), from, to);
+        assert!(
+            out.notes.iter().any(|n| n.contains("run")),
+            "{from} to {to}: {:?}",
+            out.notes
+        );
+        if to != "html" {
+            continue;
+        }
+        let text = String::from_utf8(out.files[0].data.clone()).unwrap();
+        let lower = text.to_lowercase();
+        for bad in [
+            "javascript:",
+            "vbscript:",
+            "data:text/html",
+            "<script",
+            "onerror",
+            "<iframe",
+            "onload",
+        ] {
+            assert!(!lower.contains(bad), "{bad} in {text}");
+        }
+    }
+    for good in [
+        r#"href="https://example.com/a?b=1&amp;c=2""#,
+        r#"href="mailto:a@example.com""#,
+        r##"href="#notes""##,
+        r#"href="other.md""#,
+        "H<sub>2</sub>O",
+        "data:image/gif;base64,",
+        r#"type="checkbox""#,
+    ] {
+        assert!(html.contains(good), "{good} not in {html}");
+    }
+}
+
+#[test]
+fn sec_13_links_that_run_are_dropped_from_every_reader() {
+    let rtf =
+        br#"{\rtf1 {\field{\*\fldinst HYPERLINK "javascript:alert(1)"}{\fldrslt press}}\par}"#;
+    let out = convert(rtf, "rtf", "html");
+    let html = String::from_utf8(out.files[0].data.clone()).unwrap();
+    assert!(
+        html.contains("press") && !html.contains("javascript:"),
+        "{html}"
+    );
+    let docx = convert(b"<a href=\"javascript:alert(1)\">press</a>", "html", "docx");
+    let back = convert(&docx.files[0].data, "docx", "html");
+    let html = String::from_utf8(back.files[0].data.clone()).unwrap();
+    assert!(
+        html.contains("press") && !html.contains("javascript:"),
+        "{html}"
+    );
+    assert!(!docx.notes.is_empty());
+}

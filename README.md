@@ -130,8 +130,10 @@ Output is written to `dist/`. The `--release` profile applies `opt-level = "z"`,
 Returning visitors run the old service worker first. After a release build, this visits an old copy of the site, swaps in the new one, and checks that it starts and converts online, after reloads and offline:
 
 ```sh
-npm run e2e:upgrade -- path/to/old-dist   # CHROME=/path/to/chrome if it isn't Google Chrome
+CHROME=/usr/bin/google-chrome-beta npm run e2e:upgrade -- path/to/old-dist
 ```
+
+`CHROME` is the browser to run. Leave it out only where Google Chrome stable is installed.
 
 ### Test the converter
 
