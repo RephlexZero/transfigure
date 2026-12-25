@@ -1,5 +1,5 @@
 //! Conversions off the main thread. The page's own wasm module is handed to
-//! background workers (see `js/engine.js` and `worker.js`); where workers
+//! background workers (see `engine.js`); where workers
 //! aren't available the same code runs here instead.
 
 use converter::archive::{self, ArchiveEntry};
@@ -11,7 +11,7 @@ use crate::utils::next_tick;
 mod js {
     use super::*;
 
-    #[wasm_bindgen(module = "/js/engine.js")]
+    #[wasm_bindgen(js_namespace = transfigure)]
     extern "C" {
         pub fn lanes() -> usize;
         pub fn cancel();

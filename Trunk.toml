@@ -9,3 +9,8 @@ watch = ["crates"]
 stage = "pre_build"
 command = "sh"
 command_arguments = ["-c", "npx tailwindcss -i ./input.css -o ./crates/app/tailwind.css --minify"]
+
+[[hooks]]
+stage = "post_build"
+command = "node"
+command_arguments = ["crates/app/seal.mjs"]

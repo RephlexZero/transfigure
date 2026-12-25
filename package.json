@@ -3,10 +3,12 @@
   "license": "AGPL-3.0-only",
   "scripts": {
     "css:build": "npx tailwindcss -i ./input.css -o ./crates/app/tailwind.css --minify",
-    "css:watch": "npx tailwindcss -i ./input.css -o ./crates/app/tailwind.css --watch"
+    "css:watch": "npx tailwindcss -i ./input.css -o ./crates/app/tailwind.css --watch",
+    "e2e:upgrade": "node e2e/upgrade.mjs"
   },
   "devDependencies": {
     "autoprefixer": "^10",
+    "playwright-core": "1.66.1",
     "tailwindcss": "^3"
   }
 }

@@ -1,4 +1,5 @@
-// One conversion worker: runs the page's own wasm module on another thread.
+// For tabs opened on version 0.2, which start their workers from this address.
+// Newer pages use engine.js. Safe to delete once 0.2 is out of use.
 let engine;
 
 onmessage = async ({ data: m }) => {

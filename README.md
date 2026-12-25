@@ -58,8 +58,9 @@ transfigure/
 │   │   ├── src/components/ # UI components (hero, converter, queue, viewer, info, icons)
 │   │   ├── fonts/          # Self-hosted variable fonts (OFL)
 │   │   ├── src/state.rs    # The file batch: queue, conversion run, saving
-│   │   ├── src/engine.rs   # Runs conversions in workers (js/engine.js, worker.js)
+│   │   ├── src/engine.rs   # Runs conversions in workers (engine.js)
 │   │   ├── sw.js           # Service worker: keeps the app available offline
+│   │   ├── seal.mjs        # After each build: lists its files in sw.js, hashes inline scripts for the CSP
 │   │   ├── src/utils.rs    # Download/format helpers
 │   │   └── index.html      # Entry point for Trunk
 │   └── converter/      # Conversion engine (no WASM dependencies)
@@ -75,6 +76,7 @@ transfigure/
 │       │   └── archive.rs      # ZIP, tar.gz, tar.xz, 7z output
 │       ├── tests/matrix.rs     # Runs every offered conversion on real fixtures
 │       └── tests/fixtures/     # Fixtures made by ffmpeg, LibreOffice, Pillow (generate.py)
+├── e2e/                # Browser tests against the built site
 ├── input.css           # Tailwind source
 ├── Trunk.toml          # Trunk build config
 ├── Cargo.toml          # Workspace manifest
@@ -114,6 +116,14 @@ trunk build --release
 ```
 
 Output is written to `dist/`. The `--release` profile applies `opt-level = "z"`, LTO, and stripping to minimise the WASM binary size.
+
+### Test an upgrade
+
+Returning visitors run the old service worker first. After a release build, this visits an old copy of the site, swaps in the new one, and checks that it starts and converts online, after reloads and offline:
+
+```sh
+npm run e2e:upgrade -- path/to/old-dist   # CHROME=/path/to/chrome if it isn't Google Chrome
+```
 
 ### Test the converter
 
