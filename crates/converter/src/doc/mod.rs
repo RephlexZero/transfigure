@@ -111,6 +111,40 @@ impl Doc {
     }
 }
 
+impl Doc {
+    /// Visit every piece of text that will be written: runs, code, cells.
+    pub fn for_each_text_mut(&mut self, f: &mut dyn FnMut(&mut String)) {
+        blocks_text_mut(&mut self.blocks, f);
+    }
+}
+
+fn blocks_text_mut(blocks: &mut [Block], f: &mut dyn FnMut(&mut String)) {
+    for block in blocks {
+        match block {
+            Block::Heading(_, inlines) | Block::Para(inlines) => spans_text_mut(inlines, f),
+            Block::List { items, .. } => {
+                for item in items {
+                    blocks_text_mut(item, f);
+                }
+            }
+            Block::Quote(inner) => blocks_text_mut(inner, f),
+            Block::Code(code) => f(code),
+            Block::Table(rows) => {
+                for cell in rows.iter_mut().flatten() {
+                    spans_text_mut(cell, f);
+                }
+            }
+            Block::Rule => {}
+        }
+    }
+}
+
+fn spans_text_mut(spans: &mut [Span], f: &mut dyn FnMut(&mut String)) {
+    for span in spans {
+        f(&mut span.text);
+    }
+}
+
 /// Concatenated text of some inlines, with line breaks as spaces.
 pub fn plain_text(inlines: &[Span]) -> String {
     let mut s = String::new();
@@ -240,13 +274,13 @@ fn read_format(input: &[u8], from: &str, notes: &mut Vec<String>) -> Result<Doc,
 
 // ── Writers ─────────────────────────────────────────────
 
-pub fn write(doc: &Doc, to: &str) -> Result<Vec<u8>, String> {
+pub fn write(doc: &Doc, to: &str, notes: &mut Vec<String>) -> Result<Vec<u8>, String> {
     match to {
         "md" => Ok(markdown::write(doc).into_bytes()),
         "html" => Ok(html::write(doc).into_bytes()),
         "txt" => Ok(text::write(doc).into_bytes()),
         "docx" => docx::write(doc),
-        "pdf" => Ok(crate::pdf::render_doc(doc)),
+        "pdf" => crate::pdf::render_doc(doc, notes),
         _ => Err(format!("Unsupported document output: {to}")),
     }
 }
@@ -260,7 +294,10 @@ pub fn convert(input: &[u8], from: &str, to: &str) -> Result<Output, String> {
         ("md", "html") => markdown::to_html(&text_of(input, from, &mut notes)?).into_bytes(),
         // htmd handles arbitrary real-world HTML better than a round trip.
         ("html", "md") => html::to_markdown(&text_of(input, from, &mut notes)?).into_bytes(),
-        _ => write(&read(input, from, &mut notes)?, to)?,
+        _ => {
+            let doc = read(input, from, &mut notes)?;
+            write(&doc, to, &mut notes)?
+        }
     };
     Ok(Output::from(data).notes(notes))
 }

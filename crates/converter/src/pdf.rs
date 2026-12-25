@@ -67,47 +67,187 @@ impl Font {
 }
 
 /// Encode text as WinAnsi (Windows-1252) bytes. Characters outside it fall
-/// back to their base letter (č → c) or a close ASCII stand-in.
+/// back to their base letter (č → c) or a close ASCII stand-in; what has
+/// neither is written as `?`, which `render_doc` has already said so.
 fn winansi(text: &str) -> Vec<u8> {
     let mut out = Vec::with_capacity(text.len());
     for c in text.chars() {
-        if let Some(b) = winansi_char(c) {
-            out.push(b);
-            continue;
+        match (winansi_char(c), stand_in(c)) {
+            (Some(b), _) => out.push(b),
+            (None, Some(bytes)) => out.extend(bytes),
+            (None, None) => out.push(b'?'),
         }
-        let fallback = match c {
-            '\t' => "    ",
-            '\u{2212}' | '\u{2010}' | '\u{2011}' => "-",
-            '\u{2192}' => "->",
-            '\u{2190}' => "<-",
-            '\u{2194}' => "<->",
-            '\u{21d2}' => "=>",
-            '\u{2264}' => "<=",
-            '\u{2265}' => ">=",
-            '\u{2260}' => "!=",
-            '\u{2248}' => "~",
-            '\u{2713}' | '\u{2714}' => "v",
-            '\u{2717}' | '\u{2718}' => "x",
-            '\u{25e6}' | '\u{25cb}' => "o",
-            '\u{25aa}' | '\u{25a0}' => "-",
-            '\u{2032}' => "'",
-            '\u{2033}' => "\"",
-            '\u{2009}' | '\u{200a}' | '\u{2002}' | '\u{2003}' | '\u{202f}' => " ",
-            '\u{200b}' | '\u{200c}' | '\u{200d}' | '\u{feff}' => "",
-            _ => {
-                // Strip diacritics the encoding lacks.
-                let base: String = c.nfd().filter(|d| winansi_char(*d).is_some()).collect();
-                if !base.is_empty() {
-                    out.extend(base.chars().filter_map(winansi_char));
-                } else {
-                    out.push(b'?');
-                }
-                continue;
-            }
-        };
-        out.extend_from_slice(fallback.as_bytes());
     }
     out
+}
+
+/// What to write for a character the encoding lacks, when something plain
+/// says the same thing. Empty means it is left out on purpose.
+fn stand_in(c: char) -> Option<Vec<u8>> {
+    let ascii = |s: &str| Some(s.as_bytes().to_vec());
+    match c {
+        '\t' => ascii("    "),
+        '\u{2212}' | '\u{2010}' | '\u{2011}' => ascii("-"),
+        '\u{2192}' => ascii("->"),
+        '\u{2190}' => ascii("<-"),
+        '\u{2194}' => ascii("<->"),
+        '\u{21d2}' => ascii("=>"),
+        '\u{2264}' => ascii("<="),
+        '\u{2265}' => ascii(">="),
+        '\u{2260}' => ascii("!="),
+        '\u{2248}' => ascii("~"),
+        '\u{2713}' | '\u{2714}' => ascii("v"),
+        '\u{2717}' | '\u{2718}' => ascii("x"),
+        '\u{25e6}' | '\u{25cb}' => ascii("o"),
+        '\u{25aa}' | '\u{25a0}' => ascii("-"),
+        '\u{2032}' => ascii("'"),
+        '\u{2033}' => ascii("\""),
+        '\u{2009}' | '\u{200a}' | '\u{2002}' | '\u{2003}' | '\u{202f}' => ascii(" "),
+        '\u{200b}' | '\u{200c}' | '\u{200d}' | '\u{feff}' | '\u{fe0e}' | '\u{fe0f}' => {
+            Some(Vec::new())
+        }
+        _ if c.is_control() => Some(Vec::new()),
+        _ => {
+            let base: Vec<u8> = c.nfd().filter_map(winansi_char).collect();
+            (!base.is_empty()).then_some(base)
+        }
+    }
+}
+
+fn writable(c: char) -> bool {
+    winansi_char(c).is_some() || stand_in(c).is_some()
+}
+
+// ── What the document needs that the fonts lack ─────────
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Script {
+    Greek,
+    Cyrillic,
+    Armenian,
+    Hebrew,
+    Arabic,
+    Devanagari,
+    Thai,
+    Han,
+    Kana,
+    Hangul,
+    Other,
+}
+
+impl Script {
+    fn of(c: char) -> Option<Script> {
+        let u = c as u32;
+        Some(match u {
+            0x370..=0x3ff | 0x1f00..=0x1fff => Script::Greek,
+            0x400..=0x52f | 0x1c80..=0x1c8f | 0x2de0..=0x2dff | 0xa640..=0xa69f => Script::Cyrillic,
+            0x530..=0x58f => Script::Armenian,
+            0x590..=0x5ff | 0xfb1d..=0xfb4f => Script::Hebrew,
+            0x600..=0x6ff | 0x750..=0x77f | 0x8a0..=0x8ff | 0xfb50..=0xfdff | 0xfe70..=0xfeff => {
+                Script::Arabic
+            }
+            0x900..=0x97f => Script::Devanagari,
+            0xe00..=0xe7f => Script::Thai,
+            0x2e80..=0x2fdf
+            | 0x3005
+            | 0x3007
+            | 0x3400..=0x4dbf
+            | 0x4e00..=0x9fff
+            | 0xf900..=0xfaff
+            | 0x20000..=0x2ffff => Script::Han,
+            0x3040..=0x30ff | 0x31f0..=0x31ff | 0xff66..=0xff9f => Script::Kana,
+            0x1100..=0x11ff | 0x3130..=0x318f | 0xac00..=0xd7af => Script::Hangul,
+            _ if c.is_alphabetic() && !is_latin(u) => Script::Other,
+            _ => return None,
+        })
+    }
+
+    fn letters(self) -> &'static str {
+        match self {
+            Script::Greek => "Greek letters",
+            Script::Cyrillic => "Cyrillic letters",
+            Script::Armenian => "Armenian letters",
+            Script::Hebrew => "Hebrew letters",
+            Script::Arabic => "Arabic letters",
+            Script::Devanagari => "Devanagari letters",
+            Script::Thai => "Thai letters",
+            Script::Han => "Chinese characters",
+            Script::Kana => "Japanese characters",
+            Script::Hangul => "Korean letters",
+            Script::Other => "letters from other writing systems",
+        }
+    }
+}
+
+fn is_latin(u: u32) -> bool {
+    matches!(u, 0x41..=0x24f | 0x250..=0x2af | 0x1e00..=0x1eff | 0x2c60..=0x2c7f | 0xa720..=0xa7ff)
+}
+
+/// What the document asks of the fonts, with the text put into the form the
+/// fonts are written from (accents joined to their letters).
+struct Needs {
+    scripts: Vec<Script>,
+    replaced: Vec<char>,
+}
+
+fn survey(doc: &mut Doc) -> Needs {
+    let mut needs = Needs {
+        scripts: Vec::new(),
+        replaced: Vec::new(),
+    };
+    doc.for_each_text_mut(&mut |text| {
+        *text = text.nfc().collect();
+        for c in text.chars() {
+            if (c.is_whitespace() && c != '\u{a0}') || writable(c) {
+                continue;
+            }
+            match Script::of(c) {
+                Some(script) if !needs.scripts.contains(&script) => needs.scripts.push(script),
+                Some(_) => {}
+                None if !needs.replaced.contains(&c) => needs.replaced.push(c),
+                None => {}
+            }
+        }
+    });
+    needs
+}
+
+fn join_names(names: &[&str]) -> String {
+    match names {
+        [] => String::new(),
+        [only] => only.to_string(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    }
+}
+
+fn refusal(scripts: &[Script]) -> String {
+    // Japanese is written with Chinese characters as well; say it once.
+    let japanese = scripts.contains(&Script::Kana);
+    let names: Vec<&str> = scripts
+        .iter()
+        .filter(|s| !(japanese && **s == Script::Han))
+        .map(|s| s.letters())
+        .collect();
+    format!(
+        "This document has {}, which Transfigure can’t write into a PDF yet. Convert it to .docx or .html instead.",
+        join_names(&names)
+    )
+}
+
+fn replaced_note(replaced: &[char]) -> Option<String> {
+    const SHOWN: usize = 5;
+    if replaced.is_empty() {
+        return None;
+    }
+    let shown: Vec<String> = replaced.iter().take(SHOWN).map(char::to_string).collect();
+    let more = replaced.len().saturating_sub(SHOWN);
+    let list = match more {
+        0 => shown.join(", "),
+        n => format!("{} and {n} more", shown.join(", ")),
+    };
+    Some(format!(
+        "These characters can’t be written into a PDF yet and show as question marks: {list}."
+    ))
 }
 
 fn winansi_char(c: char) -> Option<u8> {
@@ -875,7 +1015,13 @@ impl Layout {
     }
 }
 
-pub fn render_doc(doc: &Doc) -> Vec<u8> {
+pub fn render_doc(doc: &Doc, notes: &mut Vec<String>) -> Result<Vec<u8>, String> {
+    let mut doc = doc.clone();
+    let needs = survey(&mut doc);
+    if !needs.scripts.is_empty() {
+        return Err(refusal(&needs.scripts));
+    }
+    notes.extend(replaced_note(&needs.replaced));
     let mut layout = Layout::new();
     layout.blocks(&doc.blocks, MARGIN_X, CONTENT_W, None);
     let total = layout.pages.len();
@@ -891,7 +1037,12 @@ pub fn render_doc(doc: &Doc) -> Vec<u8> {
             ));
         }
     }
-    assemble(layout.pages, PAGE_W, PAGE_H, doc.title().as_deref())
+    Ok(assemble(
+        layout.pages,
+        PAGE_W,
+        PAGE_H,
+        doc.title().as_deref(),
+    ))
 }
 
 // ── Image pages ─────────────────────────────────────────

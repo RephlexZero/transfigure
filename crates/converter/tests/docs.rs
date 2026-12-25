@@ -207,3 +207,99 @@ fn rtf_says_what_it_leaves_out() {
         out.notes
     );
 }
+
+// ── What a PDF can write ────────────────────────────────
+
+fn md_to_pdf(md: &str) -> Result<Output, String> {
+    convert_file(md.as_bytes(), "md", "pdf")
+}
+
+fn refusal(md: &str) -> String {
+    md_to_pdf(md).expect_err("the PDF should be refused")
+}
+
+#[test]
+fn pdf_refuses_greek_and_names_it() {
+    assert_eq!(
+        refusal("Ελληνικά: Καλημέρα κόσμε"),
+        "This document has Greek letters, which Transfigure can’t write into a PDF yet. Convert it to .docx or .html instead."
+    );
+}
+
+#[test]
+fn pdf_refuses_every_script_it_cannot_write() {
+    let cases = [
+        ("Русский: Привет", "Cyrillic letters"),
+        ("العربية: مرحبا", "Arabic letters"),
+        ("עברית: שלום", "Hebrew letters"),
+        ("中文：你好", "Chinese characters"),
+        ("日本語：こんにちは", "Japanese characters"),
+        ("한국어: 안녕하세요", "Korean letters"),
+        ("ไทย สวัสดี", "Thai letters"),
+        ("हिन्दी नमस्ते", "Devanagari letters"),
+        ("ქართული", "letters from other writing systems"),
+    ];
+    for (md, name) in cases {
+        let error = refusal(md);
+        assert!(
+            error.starts_with(&format!("This document has {name}, which")),
+            "{md}: {error}"
+        );
+        assert!(
+            error.ends_with("Convert it to .docx or .html instead."),
+            "{error}"
+        );
+    }
+}
+
+#[test]
+fn pdf_names_several_scripts_together() {
+    assert!(refusal("Привет, мир. Καλημέρα. 你好").starts_with(
+        "This document has Cyrillic letters, Greek letters and Chinese characters, which"
+    ));
+}
+
+#[test]
+fn pdf_refuses_a_script_hidden_in_a_table_a_list_or_code() {
+    for md in [
+        "| a | b |\n|---|---|\n| x | Привет |\n",
+        "- one\n- Привет\n",
+        "```\nПривет\n```\n",
+        "> quoted Привет\n",
+        "# Привет\n",
+    ] {
+        assert!(refusal(md).contains("Cyrillic letters"), "{md}");
+    }
+}
+
+#[test]
+fn pdf_with_only_symbols_says_which_were_replaced() {
+    let out = md_to_pdf("Sum ∑ and 😀 and 🚀 with ∞ and √ and ♠ and ♣.\n").unwrap();
+    assert_eq!(
+        out.notes,
+        [
+            "These characters can’t be written into a PDF yet and show as question marks: ∑, 😀, 🚀, ∞, √ and 2 more."
+        ]
+    );
+}
+
+#[test]
+fn pdf_says_when_a_latin_letter_has_no_plain_equivalent() {
+    let out = md_to_pdf("Zażółć gęślą jaźń, Łódź.\n").unwrap();
+    assert_eq!(
+        out.notes,
+        ["These characters can’t be written into a PDF yet and show as question marks: ł, Ł."]
+    );
+}
+
+#[test]
+fn pdf_needs_no_note_for_what_it_can_write_or_stand_in_for() {
+    let out = md_to_pdf("Café naïve “quoted” – € 5 ≤ 6 → 7, č, ń, e\u{301}.\n").unwrap();
+    assert_eq!(out.notes, Vec::<String>::new());
+    let pdf = lopdf::Document::load_mem(&out.files[0].data).unwrap();
+    let text = pdf.extract_text(&[1]).unwrap();
+    assert!(
+        text.contains("Café naïve “quoted” – € 5 <= 6 -> 7, c, n, é."),
+        "{text}"
+    );
+}
