@@ -6,7 +6,7 @@ license-file.workspace = true
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }
-serde_json = { version = "1", features = ["preserve_order"] }
+serde_json = { version = "1", features = ["preserve_order", "arbitrary_precision"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "bmp", "webp", "tiff", "avif", "qoi", "tga", "hdr", "dds", "exr"] }
 ico = "0.5"
 rtf-parser = "0.4"

@@ -191,3 +191,71 @@ fn dates_times_and_durations_keep_their_shapes_and_milliseconds() {
          duration,36:05:07\n"
     );
 }
+
+// ── Big and precise numbers ─────────────────────────────
+
+const IDS: &str = "user,tweet_id\nann,1234567890123456789\nbob,1234567890123456700\n";
+
+#[test]
+fn long_ids_survive_csv_to_xlsx_to_csv() {
+    let xlsx = convert(IDS.as_bytes(), "csv", "xlsx").unwrap();
+    let sheet = &workbook(&xlsx.files[0].data)[0].1;
+    assert_eq!(sheet[1][1], Data::String("1234567890123456789".into()));
+    assert_eq!(sheet[2][1], Data::String("1234567890123456700".into()));
+    let back = convert(&xlsx.files[0].data, "xlsx", "csv").unwrap();
+    assert_eq!(text(&back.files[0]), IDS);
+}
+
+#[test]
+fn every_digit_count_from_16_to_19_round_trips() {
+    let ids = [
+        "1234567890123456",
+        "98765432109876543",
+        "123456789012345678",
+    ];
+    let csv = format!("id\n{}\n9223372036854775807\n", ids.join("\n"));
+    let xlsx = convert(csv.as_bytes(), "csv", "xlsx").unwrap();
+    let back = convert(&xlsx.files[0].data, "xlsx", "csv").unwrap();
+    assert_eq!(text(&back.files[0]), csv);
+}
+
+#[test]
+fn json_integers_a_double_cannot_hold_are_written_as_text_in_xlsx() {
+    let out = convert(br#"[{"id":9007199254740993,"n":42}]"#, "json", "xlsx").unwrap();
+    let sheet = &workbook(&out.files[0].data)[0].1;
+    assert_eq!(sheet[1][0], Data::String("9007199254740993".into()));
+    assert_eq!(sheet[1][1], Data::Float(42.0));
+}
+
+#[test]
+fn json_numbers_too_big_or_precise_for_a_double_keep_their_digits_in_csv() {
+    let source = br#"{"a":12345678901234567890123,"b":18446744073709551615,"c":0.1234567890123456789,"d":1.5}"#;
+    let out = convert(source, "json", "csv").unwrap();
+    assert_eq!(
+        text(&out.files[0]),
+        "a,b,c,d\n12345678901234567890123,18446744073709551615,0.1234567890123456789,1.5\n"
+    );
+}
+
+#[test]
+fn json_to_json_leaves_every_digit_alone() {
+    let source = br#"{"a":12345678901234567890123,"c":0.1234567890123456789}"#;
+    let out = convert(source, "json", "json").unwrap();
+    let text = text(&out.files[0]);
+    assert!(text.contains("12345678901234567890123"), "{text}");
+    assert!(text.contains("0.1234567890123456789"), "{text}");
+}
+
+#[test]
+fn toml_cannot_hold_such_numbers_so_it_gets_their_text_and_a_note() {
+    let source = br#"{"big":18446744073709551615,"fine":7,"long":0.1234567890123456789}"#;
+    let out = convert(source, "json", "toml").unwrap();
+    let toml = text(&out.files[0]);
+    assert!(toml.contains("big = \"18446744073709551615\""), "{toml}");
+    assert!(toml.contains("fine = 7"), "{toml}");
+    assert!(toml.contains("long = \"0.1234567890123456789\""), "{toml}");
+    assert_eq!(
+        out.notes,
+        ["Some numbers were too large or too precise for TOML, so they were written as text."]
+    );
+}

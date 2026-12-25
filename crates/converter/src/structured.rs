@@ -4,13 +4,15 @@
 use serde_json::{Map, Number, Value};
 
 use crate::xml::{self, Element, Node};
-use crate::{Output, text_in};
+use crate::{Output, table, text_in};
 
 pub fn convert(input: &[u8], from: &str, to: &str) -> Result<Output, String> {
     let label = (from == "xml").then(|| text_in::declared(input)).flatten();
     let (text, note) = text_in::decode(input, label.as_deref())?;
-    let data = write(&read(&text, from)?, to)?;
-    Ok(Output::from(data.into_bytes()).notes(Vec::from_iter(note)))
+    let (data, lost) = write_noted(&read(&text, from)?, to)?;
+    Ok(Output::from(data.into_bytes())
+        .notes(Vec::from_iter(note))
+        .notes(lost))
 }
 
 fn read(text: &str, from: &str) -> Result<Value, String> {
@@ -26,18 +28,27 @@ fn read(text: &str, from: &str) -> Result<Value, String> {
     }
 }
 
+#[cfg(test)]
 fn write(value: &Value, to: &str) -> Result<String, String> {
+    write_noted(value, to).map(|(text, _)| text)
+}
+
+/// The text, and a note for anything the target format could not carry.
+fn write_noted(value: &Value, to: &str) -> Result<(String, Vec<String>), String> {
+    let mut notes = Vec::new();
     let mut out = match to {
         "json" => serde_json::to_string_pretty(value).map_err(|e| e.to_string())?,
-        "yaml" => serde_yaml_ng::to_string(value).map_err(|e| format!("YAML error: {e}"))?,
-        "toml" => write_toml(value)?,
+        "yaml" => {
+            serde_yaml_ng::to_string(&to_yaml(value)).map_err(|e| format!("YAML error: {e}"))?
+        }
+        "toml" => write_toml(value, &mut notes)?,
         "xml" => write_xml(value),
         _ => return Err(format!("Unsupported data output: {to}")),
     };
     if !out.ends_with('\n') {
         out.push('\n');
     }
-    Ok(out)
+    Ok((out, notes))
 }
 
 // ── YAML ────────────────────────────────────────────────
@@ -92,6 +103,27 @@ fn from_yaml(v: serde_yaml_ng::Value) -> Value {
     }
 }
 
+fn to_yaml(v: &Value) -> serde_yaml_ng::Value {
+    use serde_yaml_ng::Value as Y;
+    match v {
+        Value::Null => Y::Null,
+        Value::Bool(b) => Y::Bool(*b),
+        Value::Number(n) => Y::Number(
+            n.as_i64()
+                .map(Into::into)
+                .or_else(|| n.as_u64().map(Into::into))
+                .unwrap_or_else(|| n.as_f64().unwrap_or(f64::NAN).into()),
+        ),
+        Value::String(s) => Y::String(s.clone()),
+        Value::Array(a) => Y::Sequence(a.iter().map(to_yaml).collect()),
+        Value::Object(o) => Y::Mapping(
+            o.iter()
+                .map(|(k, v)| (Y::String(k.clone()), to_yaml(v)))
+                .collect(),
+        ),
+    }
+}
+
 // ── TOML ────────────────────────────────────────────────
 
 fn from_toml(v: toml::Value) -> Value {
@@ -110,31 +142,49 @@ fn from_toml(v: toml::Value) -> Value {
     }
 }
 
-/// TOML has no null, so null values are left out.
-fn strip_nulls(v: &Value) -> Option<Value> {
-    match v {
-        Value::Null => None,
-        Value::Array(a) => Some(Value::Array(a.iter().filter_map(strip_nulls).collect())),
-        Value::Object(o) => Some(Value::Object(
+/// TOML has no null, so null values are left out. Numbers a TOML integer or
+/// float cannot hold exactly are written as text, and `inexact` says so.
+fn to_toml(v: &Value, inexact: &mut bool) -> Option<toml::Value> {
+    Some(match v {
+        Value::Null => return None,
+        Value::Bool(b) => toml::Value::Boolean(*b),
+        Value::Number(n) => {
+            let token = n.to_string();
+            if let Ok(i) = token.parse::<i64>() {
+                toml::Value::Integer(i)
+            } else if let Some(f) = table::exact_float(&token) {
+                toml::Value::Float(f)
+            } else {
+                *inexact = true;
+                toml::Value::String(token)
+            }
+        }
+        Value::String(s) => toml::Value::String(s.clone()),
+        Value::Array(a) => {
+            toml::Value::Array(a.iter().filter_map(|x| to_toml(x, inexact)).collect())
+        }
+        Value::Object(o) => toml::Value::Table(
             o.iter()
-                .filter_map(|(k, v)| strip_nulls(v).map(|v| (k.clone(), v)))
+                .filter_map(|(k, v)| to_toml(v, inexact).map(|v| (k.clone(), v)))
                 .collect(),
-        )),
-        other => Some(other.clone()),
-    }
+        ),
+    })
 }
 
-fn write_toml(value: &Value) -> Result<String, String> {
-    let cleaned = strip_nulls(value).unwrap_or(Value::Object(Map::new()));
+fn write_toml(value: &Value, notes: &mut Vec<String>) -> Result<String, String> {
+    let mut inexact = false;
+    let cleaned = to_toml(value, &mut inexact).unwrap_or(toml::Value::Table(toml::Table::new()));
     // TOML documents are tables; wrap anything else.
     let root = match cleaned {
-        Value::Object(_) => cleaned,
-        other => {
-            let mut m = Map::new();
-            m.insert("items".into(), other);
-            Value::Object(m)
-        }
+        toml::Value::Table(_) => cleaned,
+        other => toml::Value::Table([("items".to_string(), other)].into_iter().collect()),
     };
+    if inexact {
+        notes.push(
+            "Some numbers were too large or too precise for TOML, so they were written as text."
+                .into(),
+        );
+    }
     toml::to_string_pretty(&root).map_err(|e| format!("Cannot express as TOML: {e}"))
 }
 

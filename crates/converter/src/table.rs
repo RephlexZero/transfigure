@@ -75,6 +75,33 @@ fn typed(field: &str) -> Cell {
     Cell::Text(field.to_string())
 }
 
+/// Excel keeps 15 significant digits; a double keeps about 15 to 17.
+const SAFE_DIGITS: usize = 15;
+
+/// Digits that carry a value: no sign, point, exponent, or zeros at either end.
+pub fn significant_digits(token: &str) -> usize {
+    let mantissa = token.split(['e', 'E']).next().unwrap_or("");
+    let digits: String = mantissa.chars().filter(char::is_ascii_digit).collect();
+    digits.trim_matches('0').len()
+}
+
+/// A decimal or exponent number a double holds without changing its digits.
+pub fn exact_float(token: &str) -> Option<f64> {
+    let value: f64 = token.parse().ok()?;
+    (value.is_finite() && significant_digits(token) <= SAFE_DIGITS).then_some(value)
+}
+
+/// A JSON number as a cell: its digits are kept as text whenever a number
+/// cell would change them.
+fn number_cell(token: &str) -> Cell {
+    if token.bytes().all(|b| b.is_ascii_digit() || b == b'-') {
+        return token
+            .parse()
+            .map_or_else(|_| Cell::Text(token.to_string()), Cell::Int);
+    }
+    exact_float(token).map_or_else(|| Cell::Text(token.to_string()), Cell::Float)
+}
+
 pub type Rows = Vec<Vec<Cell>>;
 
 /// One sheet of a workbook. A CSV or JSON file is a workbook of one sheet.
@@ -314,11 +341,7 @@ fn json_cell(v: &Value) -> Cell {
     match v {
         Value::Null => Cell::Empty,
         Value::Bool(b) => Cell::Bool(*b),
-        Value::Number(n) => n
-            .as_i64()
-            .map(Cell::Int)
-            .or_else(|| n.as_f64().map(Cell::Float))
-            .unwrap_or_else(|| Cell::Text(n.to_string())),
+        Value::Number(n) => number_cell(&n.to_string()),
         Value::String(s) => Cell::Text(s.clone()),
         Value::Array(a) if a.iter().all(|x| !x.is_object() && !x.is_array()) => Cell::Text(
             a.iter()
@@ -515,6 +538,9 @@ fn write_json_sheets(sheets: &[Sheet]) -> Result<Vec<u8>, String> {
     pretty(&Value::Object(keyed))
 }
 
+/// Larger whole numbers show wrong in Excel, so they go in as text.
+const MAX_EXACT_INT: u64 = 999_999_999_999_999;
+
 const EXCEL_NAME_LIMIT: usize = 31;
 
 fn truncate_utf16(text: &str, limit: usize) -> String {
@@ -590,6 +616,9 @@ fn write_xlsx(sheets: &[Sheet]) -> Result<Vec<u8>, String> {
                     }
                     Cell::Text(s) => {
                         sheet.write_string(r32, c16, s).map_err(err)?;
+                    }
+                    Cell::Int(n) if n.unsigned_abs() > MAX_EXACT_INT => {
+                        sheet.write_string(r32, c16, n.to_string()).map_err(err)?;
                     }
                     Cell::Int(n) => {
                         sheet.write_number(r32, c16, *n as f64).map_err(err)?;
