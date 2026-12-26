@@ -81,6 +81,25 @@ async function merge() {
   await context.close();
 }
 
+/** Files that arrive without the button being pressed first. */
+async function handed() {
+  for (const how of ["picker", "paste"]) {
+    const { context, page, said } = await visit("merge-pdf");
+    if (how === "picker") await page.locator("#picker").setInputFiles([pdf("a", 1), pdf("b", 1)]);
+    else {
+      await page.evaluate(([a, b]) => {
+        const clipboardData = new DataTransfer();
+        for (const { name, bytes } of [a, b]) clipboardData.items.add(new File([new Uint8Array(bytes)], name));
+        dispatchEvent(new ClipboardEvent("paste", { clipboardData }));
+      }, [pdf("a", 1), pdf("b", 1)].map(({ name, buffer }) => ({ name, bytes: [...buffer] })));
+    }
+    await page.waitForSelector(".page");
+    check((await main(page).textContent()) === "Make one .pdf", `two PDFs by ${how} alone are made one: ${await main(page).textContent()}`);
+    check(said.length === 0, `nothing in the console ${said.join(" | ")}`);
+    await context.close();
+  }
+}
+
 async function split() {
   const { context, page, said } = await visit();
   await place(page, [pdf("a", 3)], "pdf");
@@ -177,7 +196,7 @@ async function phone() {
 }
 
 try {
-  for (const step of [merge, split, compress, password, pictures, phone]) {
+  for (const step of [merge, handed, split, compress, password, pictures, phone]) {
     console.log(step.name);
     await step();
   }

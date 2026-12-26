@@ -9,7 +9,7 @@
   const root = document.documentElement;
   /** The two formats a conversion page is about. */
   const home = () => (document.body.dataset.home ?? "").split(" ");
-  let pair = [];
+  let pair;
   let loaded = 0;
   let depth = 0;
   root.classList.add("js");
@@ -137,6 +137,7 @@
   });
   addEventListener("change", (e) => {
     if (e.target.id !== "picker") return;
+    pair ??= home();
     add(e.target.files, "pick");
     e.target.value = "";
   });
