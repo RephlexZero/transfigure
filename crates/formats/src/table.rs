@@ -74,6 +74,12 @@ pub static FORMATS: &[Format] = &[
     f("caf", &["caf"], "audio/x-caf", Audio, false),
     f("mp4", &["mp4", "m4v"], "video/mp4", Video, true),
     f("mov", &["mov", "qt"], "video/quicktime", Video, true),
+    #[cfg(feature = "video")]
+    f("webm", &["webm"], "video/webm", Video, true),
+    #[cfg(feature = "video")]
+    f("mkv", &["mkv"], "video/x-matroska", Video, true),
+    #[cfg(feature = "video")]
+    f("ts", &["ts", "mts", "m2ts"], "video/mp2t", Video, true),
     f("pdf", &["pdf"], "application/pdf", Document, false),
     f("docx", &["docx"], "application/vnd.openxmlformats-officedocument.wordprocessingml.document", Document, false),
     f("html", &["html", "htm", "xhtml"], "text/html", Document, false),
@@ -114,6 +120,14 @@ const PICTURES: &[Id] = &[
     "png", "jpg", "webp", "avif", "pdf", "gif", "tiff", "bmp", "ico", "qoi", "tga",
 ];
 const SOUNDS: &[Id] = &["mp3", "wav", "flac", "m4a", "opus", "ogg"];
+#[cfg(feature = "video")]
+const VIDEOS: &[Id] = &[
+    "mp4", "webm", "gif", "mov", "mkv", "mp3", "wav", "flac", "m4a", "opus", "ogg",
+];
+#[cfg(feature = "video")]
+const MOVING: &[Id] = &[
+    "png", "jpg", "webp", "avif", "mp4", "webm", "pdf", "tiff", "bmp", "ico", "qoi", "tga",
+];
 const DOCUMENTS: &[Id] = &["pdf", "docx", "html", "md", "txt"];
 const TABLES: &[Id] = &["xlsx", "csv", "json", "tsv"];
 const DATA: &[Id] = &["json", "yaml", "toml", "xml"];
@@ -128,8 +142,16 @@ pub fn outputs(from: Id, have: &Engines) -> Vec<Id> {
         ("pdf", _) => (&["docx", "jpg", "png", "txt", "md", "html", "webp"], &[]),
         ("json", _) => (&["yaml", "csv", "xlsx", "toml", "xml", "tsv"], &[]),
         ("base64", _) => return vec!["bin"],
+        #[cfg(feature = "video")]
+        ("gif", _) => (&[], MOVING),
         (_, Some(Image)) => (&[], PICTURES),
-        (_, Some(Audio | Video)) => (&[], SOUNDS),
+        #[cfg(feature = "video")]
+        ("mp4", _) => (&["mp3"], VIDEOS),
+        #[cfg(feature = "video")]
+        (_, Some(Video)) => (&[], VIDEOS),
+        #[cfg(not(feature = "video"))]
+        (_, Some(Video)) => (&[], SOUNDS),
+        (_, Some(Audio)) => (&[], SOUNDS),
         (_, Some(Document)) => (&[], DOCUMENTS),
         (_, Some(Table)) => (&[], TABLES),
         (_, Some(Data)) => (&[], DATA),

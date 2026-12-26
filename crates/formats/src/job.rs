@@ -28,10 +28,13 @@ pub enum Engine {
     Canvas,
     /// The browser's own sound decoder, on the page.
     Listen,
+    /// The browser writing the pictures of a .webm, in the worker.
+    #[cfg(feature = "video")]
+    Webm,
 }
 
 impl Engine {
-    pub const ALL: [Engine; 17] = [
+    pub const ALL: [Engine; 17 + cfg!(feature = "video") as usize] = [
         Engine::Image,
         Engine::Heic,
         Engine::Webp,
@@ -49,6 +52,8 @@ impl Engine {
         Engine::Browser,
         Engine::Canvas,
         Engine::Listen,
+        #[cfg(feature = "video")]
+        Engine::Webm,
     ];
 
     /// The name of its files, and of its cargo feature.
@@ -71,6 +76,8 @@ impl Engine {
             Engine::Browser => "browser",
             Engine::Canvas => "canvas",
             Engine::Listen => "listen",
+            #[cfg(feature = "video")]
+            Engine::Webm => "webm",
         }
     }
 
@@ -188,6 +195,10 @@ fn path(from: &str, to: &str, have: &Engines) -> Option<Vec<Hop>> {
     if to == "base64" || from == "base64" {
         return (to == "base64" || to == "bin").then(|| vec![hop(Engine::Archive, from, to)]);
     }
+    #[cfg(feature = "video")]
+    if let Some(hops) = film(from, to, have) {
+        return Some(hops);
+    }
     match format(from)?.kind {
         Kind::Image => picture(from, to, have),
         Kind::Audio | Kind::Video => sound(from, to),
@@ -243,6 +254,25 @@ fn sound(from: &str, to: &str) -> Option<Vec<Hop>> {
         _ => return None,
     };
     Some(vec![hop(engine, from, to)])
+}
+
+/// What the media engine does. The sound of an .mp4 or .mov stays with the
+/// audio engine, which carries it over exactly where it can.
+#[cfg(feature = "video")]
+fn film(from: &str, to: &str, have: &Engines) -> Option<Vec<Hop>> {
+    let video = is(from, Kind::Video);
+    let whole = matches!(to, "mp4" | "mov" | "mkv") || (to == "webm" && have.has(Engine::Webm));
+    if whole && (video || from == "gif") || video && matches!(to, "gif" | "jpg" | ABOUT) {
+        return have
+            .has(Engine::Media)
+            .then(|| vec![hop(Engine::Media, from, to)]);
+    }
+    if !video || matches!(from, "mp4" | "mov") {
+        return None;
+    }
+    let mut hops = vec![hop(Engine::Media, from, "pcm")];
+    hops.extend(sound("pcm", to)?);
+    Some(hops)
 }
 
 fn document(from: &str, to: &str, have: &Engines) -> Option<Vec<Hop>> {

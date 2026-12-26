@@ -62,6 +62,10 @@ pub enum Code {
     SignaturesRemoved,
     NullsDropped,
     ShapeChanged,
+    #[cfg(feature = "video")]
+    SoundLost,
+    #[cfg(feature = "video")]
+    SoundRemade,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -98,6 +102,8 @@ impl Code {
             | Code::RowsFromList
             | Code::PasswordRemoved
             | Code::FieldsRenamed => Tone::Plain,
+            #[cfg(feature = "video")]
+            Code::SoundRemade => Tone::Plain,
             _ => Tone::Loss,
         }
     }
@@ -184,6 +190,20 @@ impl Note {
                     first.unwrap_or("the picture’s colour profile can’t be used")
                 )
             }
+            #[cfg(feature = "video")]
+            Code::ToneMapped if first == Some("video") => {
+                "This is an HDR video. Its colours were adapted to an ordinary screen.".into()
+            }
+            #[cfg(feature = "video")]
+            Code::SoundLost => {
+                "This browser can’t carry over the sound of this video, so the new one is silent."
+                    .into()
+            }
+            #[cfg(feature = "video")]
+            Code::SoundRemade => format!(
+                "The sound was encoded again, as {}.",
+                first.unwrap_or("another kind")
+            ),
             Code::ToneMapped => {
                 "This is an HDR photo. Its brightness was adapted to an ordinary screen.".into()
             }

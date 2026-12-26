@@ -44,7 +44,28 @@ pub fn sniff(head: &[u8], tail: &[u8], name: &str) -> Sniffed {
             _ => (named, None),
         },
     };
+    // Most files with this ending are programs in TypeScript.
+    #[cfg(feature = "video")]
+    let (id, named, refuse) = match named {
+        Some("ts") if id != named || !stream(head) => (
+            id.filter(|id| *id != "ts"),
+            None,
+            refuse.filter(|what| *what != "a text file"),
+        ),
+        _ => (id, named, refuse),
+    };
     Sniffed { id, named, refuse }
+}
+
+/// Whether it comes in the packets of a television broadcast. Those of a
+/// camcorder have four more bytes in front.
+#[cfg(feature = "video")]
+fn stream(b: &[u8]) -> bool {
+    let every = |from: usize, size: usize| {
+        let mut starts = b.iter().skip(from).step_by(size).take(4);
+        b.len() > 3 * size + from && starts.all(|c| *c == 0x47)
+    };
+    every(0, 188) || every(4, 192)
 }
 
 fn is_text(id: &str) -> bool {
@@ -93,6 +114,11 @@ fn look(b: &[u8], tail: &[u8], named: Option<Id>) -> Seen {
         [b'O', b'g', b'g', b'S', ..] => ogg(b),
         [b'c', b'a', b'f', b'f', ..] => Is("caf"),
         [b'F', b'O', b'R', b'M', _, _, _, _, b'A', b'I', b'F', ..] => Is("aiff"),
+        #[cfg(feature = "video")]
+        [0x1a, 0x45, 0xdf, 0xa3, ..] => Is(if holds(b, b"webm") { "webm" } else { "mkv" }),
+        #[cfg(feature = "video")]
+        _ if stream(b) => Is("ts"),
+        #[cfg(not(feature = "video"))]
         [0x1a, 0x45, 0xdf, 0xa3, ..] => Refuse(if holds(b, b"webm") {
             "a WebM video"
         } else {

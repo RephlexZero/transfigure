@@ -33,6 +33,14 @@ pub fn hint(from: &str, to: &str) -> &'static str {
         "ico" => "Icons for Windows and websites, in several sizes in one file.",
         "qoi" => "Loses nothing and is very quick to open. Few programs know it.",
         "tga" => "For games and 3D tools.",
+        #[cfg(feature = "video")]
+        "mp4" => "Plays on every phone, computer and television.",
+        #[cfg(feature = "video")]
+        "webm" => "Small, and made for web pages. Some televisions and older phones can’t play it.",
+        #[cfg(feature = "video")]
+        "mov" => "For QuickTime, iMovie and Final Cut.",
+        #[cfg(feature = "video")]
+        "mkv" => "Holds almost anything, but phones and browsers often can’t play it.",
         "mp3" => "Plays everywhere. Drops what you’re unlikely to hear.",
         "wav" => "Unpacked sound for editing. Large.",
         "flac" => "Loses nothing, at about half the size of .wav.",
@@ -63,6 +71,11 @@ pub fn noun(id: &str) -> &'static str {
         ("heic" | "jpg", _) => "photo",
         (_, Some(Kind::Image)) => "picture",
         (_, Some(Kind::Audio)) => "recording",
+        #[cfg(feature = "video")]
+        (_, Some(Kind::Video)) => {
+            "The picture is only made anew when the format or size asks for it."
+        }
+        #[cfg(not(feature = "video"))]
         (_, Some(Kind::Video)) => "video",
         (_, Some(Kind::Document)) => "document",
         (_, Some(Kind::Table)) => "spreadsheet",

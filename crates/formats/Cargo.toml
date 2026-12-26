@@ -6,3 +6,7 @@ license-file.workspace = true
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }
+
+[features]
+# Offered once it has been checked on real devices. No deploy has it.
+video = []
