@@ -9,7 +9,7 @@ import {
   getFirstEncodableVideoCodec, registerEncoder,
 } from "mediabunny";
 import init, { Gif, Moving, Mp3, scale_rgb, scale_yuv } from "glue";
-import { fresh, sweep } from "./disk.js";
+import { disk, fresh, sweep } from "./disk.js";
 
 // Not HLS: a playlist would have the reader fetch what it names.
 const READS = [MP4, QTFF, MATROSKA, WEBM, MPEG_TS];
@@ -105,11 +105,24 @@ async function place(bytes) {
     const handle = bytes > IN_MEMORY && (await fresh());
     if (!handle) return memory();
     access = await handle.createSyncAccessHandle();
+    // What was written of it may be all the space there was.
+    const spoilt = async () => {
+      access.close();
+      await (await disk()).removeEntry(handle.name).catch(() => {});
+    };
     const target = new StreamTarget(
       new WritableStream({
-        write: ({ data, position }) => void access.write(data, { at: position }),
+        // A stream that fails to write is not told to abort as well.
+        write: async ({ data, position }) => {
+          try {
+            access.write(data, { at: position });
+          } catch (e) {
+            await spoilt();
+            throw e;
+          }
+        },
         close: () => (access.flush(), access.close()),
-        abort: () => access.close(),
+        abort: spoilt,
       }),
       { chunked: true, chunkSize: 4 << 20 },
     );

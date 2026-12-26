@@ -76,6 +76,54 @@ const cut = async (from, until) => {
 };
 
 const steps = {
+  // First, so that what other videos left in memory is not counted.
+  async large() {
+    const film = long(clips, "large.mov", 420e6);
+    const size = statSync(film).size;
+    const kept = () => page.evaluate(async () => {
+      const files = [];
+      for await (const file of (await navigator.storage.getDirectory()).values()) files.push((await file.getFile()).size);
+      return files;
+    });
+    const memory = () => {
+      const all = execFileSync("ps", ["-eo", "rss=,args="], { maxBuffer: 1 << 26 }).toString().split("\n");
+      return Math.max(...all.filter((l) => l.includes("--type=renderer") && l.includes("playwright")).map((l) => parseInt(l) / 1000));
+    };
+    await place(page, [film], "mp4");
+    await page.waitForTimeout(2000);
+    const before = memory();
+    let most = 0;
+    const timer = setInterval(() => (most = Math.max(most, memory())), 100);
+    const start = Date.now();
+    await main(page).click();
+    await finished(page);
+    clearInterval(timer);
+    check(!(await page.locator(".fault").count()) && most - before < 300, `${size} bytes in ${Date.now() - start} ms take ${Math.round(most - before)} MB more memory than before`);
+    check((await kept()).length === 1, `the result is on disk: ${await kept()}`);
+    const [download] = await Promise.all([page.waitForEvent("download"), main(page).click()]);
+    const made = join(out, "large.mp4");
+    await download.saveAs(made);
+    check(hashes(made, "v").length === hashes(film, "v").length && near(seconds(made), seconds(film), 0.1), `and can be saved: ${statSync(made).size} bytes, ${seconds(made)} s`);
+    rmSync(made);
+    await link(page, "Start again").click();
+    await place(page, [clip("silent.mp4")]);
+    await page.waitForTimeout(65000);
+    check((await kept()).length === 0, `once removed it is gone from the disk: ${await kept()}`);
+
+    await place(page, [film], "mp4");
+    await main(page).click();
+    await finished(page);
+    const there = (await kept()).length;
+    page.once("dialog", (d) => d.accept());
+    await page.reload();
+    await started(page);
+    await until(page, async () => {
+      for await (const _ of (await navigator.storage.getDirectory()).keys()) return false;
+      return true;
+    });
+    check(there === 1, "and so it is after a reload");
+  },
+
   async copied() {
     const made = await to("camera.mov", "mp4");
     for (const kind of ["v", "a"]) check(hashes(made, kind).join() === hashes(clip("camera.mov"), kind).join(), `.mov to .mp4 carries every ${kind} packet over as it was`);
@@ -201,51 +249,31 @@ const steps = {
     check(worst > 25, `that look the same: ${worst} dB at worst`);
   },
 
-  async large() {
+  async full() {
     const film = long(clips, "large.mov", 420e6);
-    const size = statSync(film).size;
-    const kept = () => page.evaluate(async () => {
-      const files = [];
-      for await (const file of (await navigator.storage.getDirectory()).values()) files.push((await file.getFile()).size);
-      return files;
+    const context = await chrome.newContext({ serviceWorkers: "block" });
+    // Its disk runs out of space halfway.
+    await context.route(/\/a\/worker-/, async (route) => {
+      const res = await route.fetch();
+      const small = `{ const { write } = FileSystemSyncAccessHandle.prototype;
+        FileSystemSyncAccessHandle.prototype.write = function (data, o) {
+          if (o.at > 2e8) throw new DOMException("full", "QuotaExceededError");
+          return write.call(this, data, o);
+        }; }\n`;
+      await route.fulfill({ response: res, body: small + (await res.text()) });
     });
-    const memory = () => {
-      const all = execFileSync("ps", ["-eo", "rss=,args="], { maxBuffer: 1 << 26 }).toString().split("\n");
-      return Math.max(...all.filter((l) => l.includes("--type=renderer") && l.includes("playwright")).map((l) => parseInt(l) / 1000));
-    };
-    await place(page, [film], "mp4");
-    await page.waitForTimeout(2000);
-    const before = memory();
-    let most = 0;
-    const timer = setInterval(() => (most = Math.max(most, memory())), 100);
-    const start = Date.now();
-    await main(page).click();
-    await finished(page);
-    clearInterval(timer);
-    check(!(await page.locator(".fault").count()) && most - before < 300, `${size} bytes in ${Date.now() - start} ms take ${Math.round(most - before)} MB more memory than before`);
-    check((await kept()).length === 1, `the result is on disk: ${await kept()}`);
-    const [download] = await Promise.all([page.waitForEvent("download"), main(page).click()]);
-    const made = join(out, "large.mp4");
-    await download.saveAs(made);
-    check(hashes(made, "v").length === hashes(film, "v").length && near(seconds(made), seconds(film), 0.1), `and can be saved: ${statSync(made).size} bytes, ${seconds(made)} s`);
-    rmSync(made);
-    await link(page, "Start again").click();
-    await place(page, [clip("silent.mp4")]);
-    await page.waitForTimeout(65000);
-    check((await kept()).length === 0, `once removed it is gone from the disk: ${await kept()}`);
-
-    await place(page, [film], "mp4");
-    await main(page).click();
-    await finished(page);
-    const there = (await kept()).length;
-    page.once("dialog", (d) => d.accept());
-    await page.reload();
-    await started(page);
-    await until(page, async () => {
-      for await (const _ of (await navigator.storage.getDirectory()).keys()) return false;
-      return true;
+    const tight = await context.newPage();
+    await tight.goto(site.url);
+    await started(tight);
+    const [out] = await convert(tight, [film], "mp4");
+    check(/enough free space/.test(out.failed), `a full disk is named: ${out.failed}`);
+    const left = await tight.evaluate(async () => {
+      const names = [];
+      for await (const name of (await navigator.storage.getDirectory()).keys()) names.push(name);
+      return names;
     });
-    check(there === 1, "and so it is after a reload");
+    check(left.length === 0, `and nothing half made is left on it ${left}`);
+    await context.close();
   },
 
   async stopped() {
