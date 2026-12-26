@@ -118,18 +118,24 @@ pub fn have() -> Engines {
     thread_local!(static HAVE: OnceCell<Engines> = const { OnceCell::new() });
     HAVE.with(|have| {
         *have.get_or_init(|| {
-            js::have()
-                .iter()
-                .filter_map(|name| Engine::named(&name.as_string()?))
-                .collect()
+            let all = js::have();
+            let all = all.iter().filter_map(|name| name.as_string());
+            #[cfg(feature = "video")]
+            let all = crate::film::able(all);
+            all.filter_map(|name| Engine::named(&name)).collect()
         })
     })
 }
+
+#[cfg(feature = "video")]
+pub use crate::film::ask as ask_films;
 
 #[derive(Clone, PartialEq)]
 pub struct Made {
     pub name: String,
     pub file: Held,
+    #[cfg(feature = "video")]
+    _kept: crate::film::Kept,
 }
 
 pub struct Done {
@@ -293,6 +299,8 @@ fn received(done: &JsValue) -> Done {
             Some(Made {
                 name: get(&f, "name").as_string()?,
                 file: get(&f, "blob").dyn_into::<web_sys::Blob>().ok()?.into(),
+                #[cfg(feature = "video")]
+                _kept: crate::film::Kept::of(&get(&f, "blob")),
             })
         })
         .collect();

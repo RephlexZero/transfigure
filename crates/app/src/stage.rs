@@ -200,6 +200,8 @@ fn Print(bench: Bench, id: FileId, before: Option<Shown>, after: Option<Shown>) 
                 .unwrap_or_default(),
         )
     });
+    #[cfg(feature = "video")]
+    let before = before.filter(|_| bench.state.with_untracked(|s| crate::film::compares(s, id)));
     let node = NodeRef::<html::Div>::new();
     let held = RwSignal::new(false);
     let seam = RwSignal::new(26u8);

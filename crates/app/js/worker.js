@@ -85,6 +85,14 @@ export async function perform(m, step = () => {}) {
     }
     const job = JSON.stringify({ options, order, own: own[i] ? [own[i]] : [] });
     try {
+      // An engine that has to wait for the browser goes first, by itself.
+      const { film } = engines.get(hops[0]?.engine) ?? {};
+      if (film) {
+        const done = await film(file, about, hops[0], { options, own: own[i] }, step);
+        reports.push(done.report);
+        if (!done.file) continue;
+        [input, about, hops] = [done.file, done.about, hops.slice(1)];
+      }
       const done = follow(input, about, hops, job, step);
       files.push(...done.files);
       reports.push(...done.reports);
@@ -101,7 +109,7 @@ export async function perform(m, step = () => {}) {
     const ended = (name, parts) => files.push({ name, parts });
     reports.push(run(all, about, m.route.all, JSON.stringify(m.job), ended, step));
   }
-  return { files: files.map(({ name, parts }) => ({ name, blob: new Blob(parts) })), reports };
+  return { files: files.map(({ name, parts }) => ({ name, blob: parts[0] instanceof Blob && !parts[1] ? parts[0] : new Blob(parts) })), reports };
 }
 
 if (typeof document === "undefined") {

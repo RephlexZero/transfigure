@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use formats::{Details, Job, Kind, Options, Own, PageRef, format};
+use formats::{Details, Engine, Job, Kind, Options, Own, PageRef, format};
 
 use crate::engine::{self, Held, Source, Work};
 
@@ -109,9 +109,16 @@ pub fn shot(file: Held, id: &str, [w, h]: [u32; 2]) -> Option<Shot> {
     })
 }
 
+fn is_film(file: &Source) -> bool {
+    cfg!(feature = "video")
+        && engine::have().has(Engine::Media)
+        && format(file.format).is_some_and(|f| f.kind == Kind::Video)
+}
+
 /// Has an engine make something the page can show.
 async fn made(file: &Source, to: &str) -> Option<Held> {
-    if file.file.size() > MOST_OPENED {
+    // A video is read a piece at a time.
+    if file.file.size() > MOST_OPENED && !is_film(file) {
         return None;
     }
     let job = Job {
@@ -198,6 +205,10 @@ pub async fn face(file: &Source) -> Option<(Face, Option<[u32; 2]>)> {
         (Kind::Image, _) => {
             let (shot, size) = picture(file, POSTER).await?;
             return Some((Face::Picture(shot), size));
+        }
+        (Kind::Video, _) if is_film(file) => {
+            let (shot, _) = picture(file, POSTER).await?;
+            return Some((Face::Picture(shot), None));
         }
         (Kind::Audio | Kind::Video, _) => {
             if file.file.size() > MOST_SOUND {

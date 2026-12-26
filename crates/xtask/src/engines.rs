@@ -73,6 +73,14 @@ pub const ENGINES: &[Module] = &[
         &["crates/converter/src/table", "crates/converter/src/data"],
     ),
     engine("archive", "z", false, &["crates/converter/src/archive"]),
+    #[cfg(feature = "video")]
+    Module {
+        name: "media",
+        package: "media",
+        opt: "3",
+        simd: true,
+        own: &["crates/media/src", "crates/media/Cargo.toml"],
+    },
 ];
 
 /// What every module is made of. The app needs only some of it, but it is
@@ -164,6 +172,15 @@ impl Module {
         flags
     }
 
+    /// The cargo feature it is built with.
+    pub fn feature(&self) -> Option<&'static str> {
+        match self.package {
+            "engine" => Some(self.name),
+            "transfigure-app" if cfg!(feature = "video") => Some("video"),
+            _ => None,
+        }
+    }
+
     fn compile(&self, folder: &Path) -> Outcome {
         let opt = match self.opt {
             "s" | "z" => format!("\"{}\"", self.opt),
@@ -179,12 +196,9 @@ impl Module {
             .arg("--config")
             .arg(format!("profile.release.strip={}", !names()))
             .env("CARGO_ENCODED_RUSTFLAGS", self.flags().join("\u{1f}"));
-        let made = if self.package == "engine" {
-            cargo.args(["--features", self.name]);
-            "engine"
-        } else {
-            self.package
-        };
+        if let Some(feature) = self.feature() {
+            cargo.args(["--features", feature]);
+        }
         if self.lean() {
             cargo
                 .args(["-Zbuild-std=std,panic_abort"])
@@ -197,7 +211,7 @@ impl Module {
         let target = std::env::var("CARGO_TARGET_DIR").unwrap_or_else(|_| "target".into());
         let wasm = Path::new(&target)
             .join("wasm32-unknown-unknown/release")
-            .join(format!("{made}.wasm"));
+            .join(format!("{}.wasm", self.package));
         fs::create_dir_all(folder)?;
         Bindgen::new()
             .input_path(wasm)
@@ -214,11 +228,14 @@ impl Module {
     fn fingerprint(&self) -> Outcome<String> {
         let mut hash = Sha256::new();
         hash.update(format!(
-            "{} {} {:?} {}",
+            "{} {} {:?} {}{}",
             self.name,
             self.opt,
             self.flags(),
-            names()
+            names(),
+            self.feature()
+                .filter(|f| *f != self.name)
+                .unwrap_or_default()
         ));
         let rustc = Command::new("rustc").arg("-vV").output()?;
         hash.update(rustc.stdout);

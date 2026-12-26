@@ -1,5 +1,7 @@
 [alias]
 xtask = "run --quiet --package xtask --"
+# The site with video, to try on real devices. It is never deployed.
+video = "run --quiet --package xtask --features video -- build --out dist-video"
 
 [target.wasm32-unknown-unknown]
 rustflags = ["--cfg", "getrandom_backend=\"wasm_js\""]

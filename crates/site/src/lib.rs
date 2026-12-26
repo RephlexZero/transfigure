@@ -45,12 +45,17 @@ pub fn addresses() -> Vec<String> {
         .collect()
 }
 
-/// Every engine the browser may have, for a list made before one is known.
+#[cfg(not(feature = "video"))]
+const WEBM: [Engine; 0] = [];
+#[cfg(feature = "video")]
+const WEBM: [Engine; 1] = [Engine::Webm];
+
 pub fn engines(built: impl IntoIterator<Item = String>) -> Engines {
     built
         .into_iter()
         .filter_map(|name| Engine::named(&name))
         .chain([Engine::Browser, Engine::Canvas, Engine::Listen])
+        .chain(WEBM)
         .collect()
 }
 
@@ -255,12 +260,17 @@ const PAIRS: [(Id, Id); 6] = [
     ("xlsx", "csv"),
 ];
 
-const FAMILIES: [(&str, &str); 6] = [
+const FAMILIES: &[(&str, &str)] = &[
     (
         "Images",
         "heic jpg png webp avif gif svg bmp tiff ico qoi tga dds hdr exr",
     ),
+    #[cfg(not(feature = "video"))]
     ("Sound", "mp3 m4a aac wav flac ogg opus aiff caf mp4 mov"),
+    #[cfg(feature = "video")]
+    ("Sound", "mp3 m4a aac wav flac ogg opus aiff caf"),
+    #[cfg(feature = "video")]
+    ("Video", "mp4 mov webm mkv ts"),
     ("Documents", "docx odt rtf epub pdf md html txt"),
     ("Spreadsheets", "xlsx xls ods csv tsv"),
     ("Data", "json yaml toml xml"),
@@ -279,7 +289,7 @@ fn called(id: Id) -> Option<&'static str> {
         odt=OpenDocument text;rtf=Rich Text document;epub=EPUB book;xlsx=Excel workbook;\
         csv=Comma-separated table;tsv=Tab-separated table;xls=Old Excel workbook;\
         ods=OpenDocument spreadsheet;json=JSON data;yaml=YAML data;toml=TOML data;\
-        xml=XML data;base64=Base64 text;bin=Raw bytes;zip=ZIP archive;\
+        xml=XML data;webm=WebM video;mkv=Matroska video;ts=Broadcast video;base64=Base64 text;bin=Raw bytes;zip=ZIP archive;\
         tar.gz=Gzipped tar archive;tar.xz=XZ-packed tar archive;7z=7-Zip archive";
     NAMES
         .split(';')
@@ -326,6 +336,15 @@ pub const CUTS: [(Id, &str, &str); 6] = [
     ),
 ];
 
+#[cfg(not(feature = "video"))]
+const LIMITS: &str = "It can’t read text in a scan or open copy-protected files. Word and PDF \
+                      layouts are rebuilt, so check anything with a complicated design. It \
+                      doesn’t convert video yet, but it can take the sound out of one.";
+#[cfg(feature = "video")]
+const LIMITS: &str = "It can’t read text in a scan or open copy-protected files. Word and PDF \
+                      layouts are rebuilt, so check anything with a complicated design. Which \
+                      videos it can read and write depends on this browser.";
+
 const HOME_QUESTIONS: [(&str, &str); 6] = [
     (
         "Is there a file size limit?",
@@ -347,12 +366,7 @@ const HOME_QUESTIONS: [(&str, &str); 6] = [
         "Yes. Change the size or quality in the sentence beside your files, or open the formats \
          and type a limit such as “webp 200 KB”.",
     ),
-    (
-        "What can’t it do?",
-        "It can’t read text in a scan or open copy-protected files. Word and PDF layouts are \
-         rebuilt, so check anything with a complicated design. It doesn’t convert video yet, but \
-         it can take the sound out of one.",
-    ),
+    ("What can’t it do?", LIMITS),
     (
         "What does it cost?",
         "Nothing. There are no accounts, ads, tracking or usage caps, and the source is open \

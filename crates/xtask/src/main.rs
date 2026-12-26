@@ -4,6 +4,8 @@
 mod engines;
 mod licences;
 mod site;
+#[cfg(feature = "video")]
+mod video;
 mod web;
 
 use std::error::Error;

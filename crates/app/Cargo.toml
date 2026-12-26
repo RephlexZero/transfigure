@@ -48,3 +48,7 @@ features = [
     "Url",
     "Window",
 ]
+
+[features]
+# Offered once it has been checked on real devices. No deploy has it.
+video = ["formats/video"]

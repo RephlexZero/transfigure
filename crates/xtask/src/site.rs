@@ -98,7 +98,10 @@ pub fn build(dist: &Path, only: Option<Vec<String>>) -> Outcome {
     let mut modules = BTreeMap::new();
     for module in &built {
         let wasm = fs::read(module.folder.join(format!("{}_bg.wasm", module.name)))?;
-        let js = fs::read(module.folder.join(format!("{}.js", module.name)))?;
+        let js = module.folder.join(format!("{}.js", module.name));
+        #[cfg(feature = "video")]
+        let js = crate::video::bundled(module.name, js)?;
+        let js = fs::read(js)?;
         let bytes = wasm.len();
         modules.insert(
             module.name,
@@ -168,6 +171,10 @@ pub fn build(dist: &Path, only: Option<Vec<String>>) -> Outcome {
             "crates/app/styles/{name}.css"
         ))?);
     }
+    #[cfg(feature = "video")]
+    {
+        css += &squeezed(&fs::read_to_string("crates/app/styles/video.css")?);
+    }
     let css = a.add("style", "css", css.as_bytes())?;
 
     let mut manifest = json!({
@@ -193,6 +200,11 @@ pub fn build(dist: &Path, only: Option<Vec<String>>) -> Outcome {
     for name in ["lists", "port", "pixels", "sound", "look", "plates"] {
         let url = script(name).ok_or("a script is missing")?;
         head.push(format!(r#"<link rel="modulepreload" href="{url}">"#));
+    }
+    #[cfg(feature = "video")]
+    {
+        let films = a.add("films", "js", &fs::read(crate::video::films()?)?)?;
+        head.push(format!(r#"<script type="module" src="{films}"></script>"#));
     }
     for name in ["page", "sections"] {
         let url = script(name).ok_or("a script is missing")?;

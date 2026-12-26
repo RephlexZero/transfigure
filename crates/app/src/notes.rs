@@ -27,6 +27,8 @@ fn label(pick: Pick) -> &'static str {
         Pick::Turn => "Which way round",
         Pick::Margin => "Margins",
         Pick::Pictures => "Pictures in the PDF",
+        #[cfg(feature = "video")]
+        Pick::Film(pick) => pick.label(),
     }
 }
 
@@ -497,6 +499,14 @@ fn About(bench: Bench, key: Key) -> impl IntoView {
     }
 }
 
+#[cfg(feature = "video")]
+fn clip(bench: Bench) -> impl IntoView {
+    view! { <crate::film::Clip bench /> }
+}
+
+#[cfg(not(feature = "video"))]
+fn clip(_: Bench) -> impl IntoView {}
+
 #[component]
 pub fn Notes(bench: Bench) -> impl IntoView {
     #[derive(Clone, Copy, PartialEq, Default)]
@@ -546,6 +556,7 @@ pub fn Notes(bench: Bench) -> impl IntoView {
                         <Show when=move || set.get() && !running.get()>
                             <Sentence bench />
                         </Show>
+                        {clip(bench)}
                         <Show when=move || !set.get()>
                             <p class="say">{move || bench.with(|s| s.tip())}</p>
                         </Show>

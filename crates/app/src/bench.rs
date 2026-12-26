@@ -376,6 +376,12 @@ impl Bench {
         if !self.asks(id, Which::Poster) {
             return;
         }
+        #[cfg(feature = "video")]
+        if crate::film::is_video(source.format)
+            && let Ok(report) = engine::about(&source).await
+        {
+            self.note(id, report.size, report.seconds);
+        }
         let Some((made, dim)) = face::face(&source).await else {
             return;
         };
@@ -543,6 +549,14 @@ impl Bench {
         }
         if let Some(look) = self.look(id, Which::Result) {
             look.set(Some(shown.clone()));
+        }
+        // Two moments of a video say little about all the others.
+        #[cfg(feature = "video")]
+        if self
+            .source(id)
+            .is_some_and(|s| crate::film::is_video(s.format))
+        {
+            return;
         }
         if let (Some(before), Some(after)) = (poster.as_ref().and_then(Shown::shot), shown.shot())
             && let Some(like) = engine::likeness(&before.file, &after.file).await
@@ -1330,6 +1344,8 @@ impl Bench {
         }
         self.run.update_value(|r| *r += 1);
         engine::cancel();
+        #[cfg(feature = "video")]
+        crate::film::sweep();
         self.state.update(|s| {
             s.running = false;
             s.slow = false;

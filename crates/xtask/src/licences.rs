@@ -20,6 +20,14 @@ It is built with the work of these projects:
 
 ";
 
+/// The packages that end up on a page.
+const ROOTS: &[&str] = &[
+    "transfigure-app",
+    "engine",
+    #[cfg(feature = "video")]
+    "media",
+];
+
 const NOTICES: &[&str] = &["licence", "license", "copying", "notice", "copyright"];
 
 pub fn text(dist: &Path) -> Outcome<String> {
@@ -76,6 +84,12 @@ pub fn text(dist: &Path) -> Outcome<String> {
                 add(fs::read_to_string(&path)?, whose.to_string());
             }
         }
+    }
+    #[cfg(feature = "video")]
+    {
+        let (line, terms) = crate::video::notice()?;
+        lines.insert(line);
+        add(terms, "mediabunny".into());
     }
     texts.remove(&own);
 
@@ -166,7 +180,7 @@ fn same(text: &str) -> String {
 fn packages() -> Outcome<Vec<Value>> {
     let features: Vec<String> = crate::engines::ENGINES
         .iter()
-        .map(|e| format!("engine/{}", e.name))
+        .filter_map(|e| Some(format!("engine/{}", e.feature()?)))
         .collect();
     let output = Command::new(env!("CARGO"))
         .args(["metadata", "--format-version", "1", "--locked"])
@@ -191,7 +205,7 @@ fn packages() -> Outcome<Vec<Value>> {
 
     let mut queue: Vec<String> = packages
         .values()
-        .filter(|p| matches!(p["name"].as_str(), Some("transfigure-app" | "engine")))
+        .filter(|p| p["name"].as_str().is_some_and(|n| ROOTS.contains(&n)))
         .filter(|p| ours.contains(&p["id"]))
         .map(id)
         .collect();

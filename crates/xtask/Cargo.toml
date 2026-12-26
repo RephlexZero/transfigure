@@ -12,3 +12,7 @@ serde_json = "1"
 sha2 = "0.10"
 # Writes the JavaScript side of each module; has to match `wasm-bindgen`.
 wasm-bindgen-cli-support = "=0.2.114"
+
+[features]
+# Offered once it has been checked on real devices. No deploy has it.
+video = ["formats/video", "site/video"]

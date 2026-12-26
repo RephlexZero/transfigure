@@ -62,6 +62,9 @@ pub struct File {
     pub pages: Option<u32>,
     /// What opens it. Only ever kept here.
     pub password: Option<Arc<str>>,
+    /// The part of a video to keep, in seconds, when it isn't all of it.
+    #[cfg(feature = "video")]
+    pub clip: Option<[f64; 2]>,
 }
 
 impl File {
@@ -187,6 +190,8 @@ pub struct Settings {
     pub shape: Option<Shape>,
     pub paper: Paper,
     pub pictures: Option<PdfPictures>,
+    #[cfg(feature = "video")]
+    pub film: crate::film::Settings,
 }
 
 impl Default for Settings {
@@ -199,6 +204,8 @@ impl Default for Settings {
             shape: None,
             paper: Paper::default(),
             pictures: None,
+            #[cfg(feature = "video")]
+            film: Default::default(),
         }
     }
 }
@@ -374,6 +381,8 @@ pub enum Pick {
     Turn,
     Margin,
     Pictures,
+    #[cfg(feature = "video")]
+    Film(crate::film::Pick),
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -394,6 +403,10 @@ pub fn uses_quality(from: Id, to: Id) -> bool {
 
 /// Formats that can be held to a size.
 pub fn takes_limit(from: Id, to: Id) -> bool {
+    #[cfg(feature = "video")]
+    if crate::film::takes_limit(from, to) {
+        return true;
+    }
     let picture = format(from).is_some_and(|f| f.kind == Kind::Image);
     (picture && matches!(to, "jpg" | "webp" | "avif" | "pdf")) || (from, to) == ("pdf", "pdf")
 }
@@ -460,6 +473,8 @@ impl State {
             like: None,
             pages: None,
             password: None,
+            #[cfg(feature = "video")]
+            clip: None,
         });
         self.unbind();
     }
@@ -779,9 +794,13 @@ impl State {
             },
             pictures: self.pictures(),
         };
+        #[cfg(feature = "video")]
+        let (options, own) = crate::film::job(self, file, options, file.own());
+        #[cfg(not(feature = "video"))]
+        let own = file.own();
         Job {
             options,
-            own: vec![file.own()],
+            own: vec![own],
             order: match self.alone() {
                 true => self.pages_of(&[file.id]),
                 false => Vec::new(),
@@ -1298,6 +1317,10 @@ impl State {
             }
             said.push(Text("."));
         }
+        #[cfg(feature = "video")]
+        if pictures.is_empty() {
+            said.extend(crate::film::sentence(self, limited));
+        }
         if limited {
             said.extend([Text(" "), NoLimit]);
         }
@@ -1411,6 +1434,8 @@ impl State {
                 ("72", "wide margins"),
                 ("0", "no margins"),
             ]),
+            #[cfg(feature = "video")]
+            Pick::Film(pick) => of(pick.choices()),
         }
     }
 
@@ -1450,6 +1475,8 @@ impl State {
             }
             .into(),
             Pick::Margin => fixed(f64::from(set.paper.margin), 0),
+            #[cfg(feature = "video")]
+            Pick::Film(pick) => crate::film::choice(self, pick),
         }
     }
 
@@ -1493,6 +1520,8 @@ impl State {
                 }
             }
             Pick::Margin => set.paper.margin = value.parse::<u16>().map_or(36.0, f32::from),
+            #[cfg(feature = "video")]
+            Pick::Film(pick) => set.film.choose(pick, value),
         }
         self.redo(|f| {
             let pair = (f.format.unwrap_or_default(), f.target.unwrap_or_default());
@@ -1502,6 +1531,8 @@ impl State {
                 Pick::Details => keeps_details(pair.0, pair.1),
                 Pick::Bind => pair.1 == "pdf",
                 Pick::Pictures => pair == ("pdf", "pdf"),
+                #[cfg(feature = "video")]
+                Pick::Film(_) => crate::film::is_film(f),
                 _ => f.is_picture() && pair.1 == "pdf",
             }
         });
