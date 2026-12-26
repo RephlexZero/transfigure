@@ -81,10 +81,11 @@ fn ui_09_nothing_becomes_base64_unless_asked() {
 fn the_usual_wish_comes_first_and_the_same_format_last() {
     let have = all_but(&[]);
     assert_eq!(first("heic", &have), Some("jpg"));
-    assert_eq!(first("png", &have), Some("jpg"));
-    assert_eq!(first("jpg", &have), Some("png"));
+    assert_eq!(first("png", &have), Some("webp"));
+    assert_eq!(first("jpg", &have), Some("webp"));
+    assert_eq!(first("pdf", &have), Some("docx"));
     assert_eq!(first("mov", &have), Some("mp3"));
-    assert_eq!(first("json", &have), Some("csv"));
+    assert_eq!(first("json", &have), Some("yaml"));
     let jpg = outputs("jpg", &have);
     assert_eq!(&jpg[jpg.len() - 2..], ["jpg", "base64"]);
     let mp3 = outputs("mp3", &have);

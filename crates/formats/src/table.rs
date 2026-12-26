@@ -123,9 +123,10 @@ const DATA: &[Id] = &["json", "yaml", "toml", "xml"];
 pub fn outputs(from: Id, have: &Engines) -> Vec<Id> {
     let (lead, usual): (&[Id], &[Id]) = match (from, format(from).map(|f| f.kind)) {
         ("heic" | "avif", _) => (&["jpg"], PICTURES),
+        ("jpg" | "png", _) => (&["webp"], PICTURES),
         ("md", _) => (&["html"], DOCUMENTS),
-        ("pdf", _) => (&["txt", "md", "docx", "html"], &[]),
-        ("json", _) => (&["csv", "xlsx", "yaml", "toml", "xml", "tsv"], &[]),
+        ("pdf", _) => (&["docx", "txt", "md", "html"], &[]),
+        ("json", _) => (&["yaml", "csv", "xlsx", "toml", "xml", "tsv"], &[]),
         ("base64", _) => return vec!["bin"],
         (_, Some(Image)) => (&[], PICTURES),
         (_, Some(Audio | Video)) => (&[], SOUNDS),

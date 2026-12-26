@@ -15,6 +15,8 @@ pub struct Wanted {
     /// It can hold an animation.
     pub moving: bool,
     pub details: Details,
+    /// The top of a picture that was cut short will do.
+    pub partial: bool,
 }
 
 pub fn decode(input: Vec<u8>, from: &str, wanted: Wanted) -> Result<Picture, Fault> {
@@ -114,7 +116,15 @@ fn decode_common(input: &[u8], from: &str, wanted: Wanted) -> Result<Picture, Fa
         }
         picture
     };
-    if shape.is_some_and(|s| s.open_ended) && ends_blank(&picture.image) {
+    let rows = picture.image.height();
+    if shape.is_some_and(|s| s.open_ended)
+        && let Some(kept) = rows_before_blank(&picture.image)
+    {
+        if !wanted.partial || kept == 0 {
+            let kept = kept as f32 / rows as f32;
+            return Err(Fault::Truncated { kept });
+        }
+        picture.image = picture.image.crop_imm(0, 0, picture.image.width(), kept);
         picture.notes.push(Note::new(Code::RowsMissing));
     }
     if moves && !wanted.moving {
@@ -225,16 +235,17 @@ fn jpeg_ink(input: &[u8], inverted: bool) -> Result<(u32, u32, Vec<u8>), String>
     Ok((w as u32, h as u32, ink))
 }
 
-/// Whether the last rows are one flat colour, as a decoder leaves them when
-/// the data runs out.
-fn ends_blank(img: &DynamicImage) -> bool {
-    let (w, h) = (img.width(), img.height());
-    if h < 16 {
-        return false;
-    }
-    let rows = img.crop_imm(0, h - 4, w, 4).to_rgb8();
-    let first = rows.get_pixel(0, 0);
-    rows.pixels().all(|p| p == first)
+/// Where the plain grey begins that the decoder leaves when the data runs out.
+/// The last row of blocks before it can be half made, so it isn't counted.
+fn rows_before_blank(img: &DynamicImage) -> Option<u32> {
+    let rgb = img.to_rgb8();
+    let h = rgb.height();
+    let blank = rgb
+        .rows()
+        .rev()
+        .take_while(|row| row.clone().all(|p| p.0 == [128; 3]))
+        .count() as u32;
+    (blank >= 4).then(|| (h - blank) / 16 * 16)
 }
 
 fn moves(input: &[u8], format: ImageFormat) -> bool {

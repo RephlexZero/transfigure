@@ -31,9 +31,10 @@ pub fn run(inputs: Vec<Input>, hop: &Hop, job: &Job, out: &mut dyn Sink) -> Resu
             out.begin(&names::output(name, "pdf"))?;
             let mut pdf = ImagePages::new(job.options.paper.clone());
             let mut pages = 0;
-            for mut input in inputs {
+            for (i, mut input) in inputs.into_iter().enumerate() {
                 let data = all(&mut *input.data)?;
-                each_page(data, &input.id, "pdf", &job.options, &mut |page| {
+                let partial = job.own(i).accept_partial;
+                each_page(data, &input.id, "pdf", &job.options, partial, &mut |page| {
                     add_to_pdf(&mut pdf, page, &input.id, job.options.quality)?;
                     page.picture.notes.drain(..).for_each(|n| report.note(n));
                     pages += 1;
@@ -54,7 +55,8 @@ pub fn run(inputs: Vec<Input>, hop: &Hop, job: &Job, out: &mut dyn Sink) -> Resu
         to => {
             let mut input = only(inputs)?;
             let data = all(&mut *input.data)?;
-            each_page(data, &input.id, to, &job.options, &mut |page| {
+            let partial = job.own(0).accept_partial;
+            each_page(data, &input.id, to, &job.options, partial, &mut |page| {
                 let name = names::part(&input.name, page.label, to);
                 if to == "raw" {
                     out.begin(&name)?;
@@ -99,11 +101,13 @@ fn each_page(
     from: &str,
     to: &str,
     options: &Options,
+    partial: bool,
     f: OnPage,
 ) -> Result<(), Fault> {
     let wanted = Wanted {
         moving: matches!(to, "gif" | "raw"),
         details: options.details,
+        partial,
     };
     let ready = |mut picture: Picture| {
         if let Some(edge) = options.max_edge.filter(|e| *e > 0) {

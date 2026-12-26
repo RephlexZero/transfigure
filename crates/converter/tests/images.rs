@@ -315,13 +315,24 @@ fn an_animation_says_that_only_its_first_frame_was_kept() {
 }
 
 #[test]
-fn a_photo_that_was_cut_short_says_so() {
-    let cut = convert("cut-short.jpg", "png");
-    assert!(
-        cut.notes.iter().any(|n| n.contains("cut short")),
-        "{:?}",
-        cut.notes
-    );
+fn a_photo_that_was_cut_short_says_how_much_is_there() {
+    let data = fixture("cut-short.jpg");
+    let run = |accept_partial| {
+        let own = vec![formats::Own {
+            accept_partial,
+            ..Default::default()
+        }];
+        let job = Job {
+            own,
+            ..Job::default()
+        };
+        check::run(vec![("cut.jpg".into(), "jpg", data.clone())], "png", &job)
+    };
+    // Its data ends in the row of blocks above the middle.
+    assert_eq!(run(false).unwrap_err(), Fault::Truncated { kept: 0.4375 });
+    let top = run(true).unwrap();
+    assert!(check::has(&top.report, Code::RowsMissing));
+    assert_eq!(open(&top.files[0].1).height(), 112);
     assert_eq!(
         convert("no-end-marker.jpg", "png").notes,
         Vec::<String>::new()
