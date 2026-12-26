@@ -161,7 +161,9 @@ fn foot() -> String {
 }
 
 fn wire() -> String {
-    let plates = plate("p3", "in", "online", 2.4) + &plate("p4", "out", "offline", 2.53);
+    // Both words start at the left: online, that is all that shows of the red one.
+    let red = plate("p4", "in", "offline", 2.53).replace("plate-in", "plate-out");
+    let plates = plate("p3", "in", "online", 2.4) + &red;
     fill(include_str!("html/wire.html"), &[("plates", &plates)])
 }
 
