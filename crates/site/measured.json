@@ -3,13 +3,37 @@
     "before": 53044,
     "after": 99881
   },
+  "csv-to-xlsx": {
+    "before": 170,
+    "after": 5919
+  },
+  "flac-to-mp3": {
+    "before": 40073,
+    "after": 24487
+  },
   "heic-to-jpg": {
     "before": 282084,
     "after": 323777
   },
+  "heic-to-pdf": {
+    "before": 77323,
+    "after": 133423
+  },
+  "heic-to-png": {
+    "before": 71461,
+    "after": 684808
+  },
   "jpg-to-pdf": {
     "before": 116099,
     "after": 116962
+  },
+  "jpg-to-png": {
+    "before": 116099,
+    "after": 1036249
+  },
+  "json-to-csv": {
+    "before": 485,
+    "after": 218
   },
   "m4a-to-mp3": {
     "before": 143064,
@@ -27,6 +51,14 @@
     "before": 187717,
     "after": 108611
   },
+  "ogg-to-mp3": {
+    "before": 20694,
+    "after": 24487
+  },
+  "png-to-ico": {
+    "before": 10486,
+    "after": 36475
+  },
   "png-to-jpg": {
     "before": 49776,
     "after": 55915
@@ -35,9 +67,17 @@
     "before": 49776,
     "after": 48047
   },
+  "png-to-webp": {
+    "before": 49776,
+    "after": 16292
+  },
   "svg-to-png": {
     "before": 788,
     "after": 46350
+  },
+  "tiff-to-pdf": {
+    "before": 53472,
+    "after": 80711
   },
   "wav-to-mp3": {
     "before": 396944,
@@ -50,5 +90,9 @@
   "webp-to-png": {
     "before": 44560,
     "after": 573146
+  },
+  "xlsx-to-csv": {
+    "before": 5540,
+    "after": 140
   }
 }
