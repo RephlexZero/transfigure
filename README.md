@@ -23,7 +23,8 @@ This is a structural privacy guarantee, not a policy one. There is no server rec
 |-----------------|----------------------------------------------------|------------------------------------------------|
 | Images          | HEIC/HEIF, JPG, PNG, WebP, GIF, BMP, TIFF, ICO, SVG, QOI, TGA, DDS (BC1–BC7), HDR, EXR | JPG, PNG, WebP, AVIF, PDF, GIF, BMP, TIFF, ICO, QOI, TGA |
 | Audio           | MP3, M4A (AAC/ALAC), AAC, WAV, FLAC, OGG, Opus, AIFF, CAF | MP3, WAV, FLAC                                 |
-| Documents       | DOCX, ODT, RTF, EPUB, PDF (text), Markdown, HTML, TXT | PDF, DOCX, HTML, Markdown, TXT                 |
+| Documents       | DOCX, ODT, RTF, EPUB, PDF, Markdown, HTML, TXT     | PDF, DOCX, HTML, Markdown, TXT                 |
+| PDF pages       | PDF                                                | PDF (joined, split, reordered, turned, compressed), JPG, PNG, WebP |
 | Spreadsheets    | XLSX, XLS, ODS, CSV, TSV, JSON records             | XLSX, CSV, JSON, TSV                           |
 | Structured data | JSON, YAML, TOML, XML                              | JSON, YAML, TOML, XML                          |
 | Encoding        | Any file / Base64                                  | Base64 / original bytes                        |
@@ -31,6 +32,8 @@ This is a structural privacy guarantee, not a policy one. There is no server rec
 Documents go through one shared model (headings, emphasis, links, lists, quotes, code, tables, pictures, footnotes, merged cells, fonts, colours and the direction of the text), so every document input converts to every document output. Pictures travel as the files they are: inside a DOCX, an HTML file or a PDF, or in a small Markdown file.
 
 PDFs are laid out here, with the fonts in `packs/`: Liberation and Carlito, whose letters are as wide as those of Arial, Times New Roman, Courier New and Calibri, IBM Plex, slightly changed, for Arabic and Noto for every other script. The page fetches a font from its own address when a document first needs it. The PDFs have bookmarks, working links and the structure that screen readers need.
+
+A PDF turned into a document is rebuilt from where its words sit on the page: headings, lists, columns and tables are worked out, and pictures are left out. A PDF turned into another PDF keeps its pages as they are, with bookmarks, links and form answers. Locked PDFs open with their password.
 
 Photos are turned the right way up and their colours converted to sRGB. JPG, PNG, WebP and AVIF results keep the date, camera and exposure; the location, owner, serial numbers and thumbnail are dropped. Lossless audio keeps its bit depth. The quality slider sets JPG and AVIF quality, WebP quality for photos (other pictures become lossless WebP) and MP3 bitrate.
 
@@ -62,8 +65,9 @@ transfigure/
 ├── crates/
 │   ├── formats/        # Every format, what becomes what and through which engine, notes and faults in words
 │   ├── converter/      # Readers and writers; each engine is one Cargo feature
-│   ├── paper/          # The PDF writer
-│   ├── engine/         # The WebAssembly face of converter and paper, built once per engine
+│   ├── pages/          # PDFs joined, split, reordered, turned and made smaller
+│   ├── paper/          # Pages of a PDF as pictures, and its words as a document
+│   ├── engine/         # The WebAssembly face of converter, pages and paper, built once per engine
 │   ├── app/            # The converter on the page: Leptos in src/, scripts and workers in js/, styles/, files served as they are in static/
 │   ├── site/           # Every page as HTML: the start, one for each popular conversion, licences; and the sample files
 │   ├── check/          # Runs conversions natively, along the same routes as the page, for tests
@@ -74,7 +78,7 @@ transfigure/
 └── e2e/                # Browser tests against the built site
 ```
 
-The converter is split into engines (pictures, HEIC, WebP, AVIF, SVG, sound, documents, PDF reading, PDF writing, data, archives). The page fetches one when a file first needs it, and the rest while it is idle, so that everything works offline afterwards.
+The converter is split into engines (pictures, HEIC, WebP, AVIF, SVG, sound, documents, PDF writing, PDF pages, PDF reading and drawing, data, archives). The page fetches one when a file first needs it, and the rest while it is idle, so that everything works offline afterwards.
 
 ---
 

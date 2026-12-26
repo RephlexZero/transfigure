@@ -1,15 +1,15 @@
 //! What the page knows, and what follows from it. The files themselves are
 //! elsewhere, so nothing here needs a browser and all of it can be tested.
 
-use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use crate::few::{Bag, Map, arrange};
 use formats::{
     Details, Engines, Failure, Fault, Id, Job, Kind, Options, Own, PageRef, Paper, PaperSize,
     PaperTurn, PdfPictures, Report, Shape, Sniffed, format,
 };
 
-use crate::words::{self, Fix, counted, size, split};
+use crate::words::{self, Fix, counted, fixed, size, split};
 
 pub type FileId = u32;
 /// Formats and how many files can become each, and the one all of them have.
@@ -172,7 +172,7 @@ pub struct Leaf {
 #[derive(Clone, PartialEq, Debug, Default)]
 pub struct Order {
     leaves: Vec<Leaf>,
-    of: BTreeSet<FileId>,
+    of: Bag<FileId>,
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -226,10 +226,12 @@ pub struct State {
     pub step: Option<f64>,
     pub set: Settings,
     pub suggestion: Option<(Key, Id)>,
-    pub open: BTreeSet<Id>,
+    pub open: Bag<Id>,
     pub adjusting: bool,
     pub picking: bool,
     pub order: Option<Order>,
+    /// The page is about one PDF at a time, so several aren't joined.
+    pub apart: bool,
     /// The page picked from those on the poster, by its place.
     pub leaf: Option<usize>,
     /// The one PDF made from every file.
@@ -252,10 +254,11 @@ impl Default for State {
             step: None,
             set: Settings::default(),
             suggestion: None,
-            open: BTreeSet::new(),
+            open: Bag::default(),
             adjusting: false,
             picking: false,
             order: None,
+            apart: false,
             leaf: None,
             bound: None,
             archive: "zip",
@@ -479,11 +482,9 @@ impl State {
     }
 
     pub fn items(&self) -> Vec<Item> {
-        let mut by: BTreeMap<Id, Vec<FileId>> = BTreeMap::new();
+        let mut by: Map<Id, Vec<FileId>> = Map::default();
         for file in &self.files {
-            by.entry(file.format.unwrap_or_default())
-                .or_default()
-                .push(file.id);
+            by.or_default(file.format.unwrap_or_default()).push(file.id);
         }
         let mut items = Vec::new();
         for file in &self.files {
@@ -564,7 +565,7 @@ impl State {
         match self.set.shape {
             Some(Shape::EveryPage) if !self.has_pdfs() => Shape::Each,
             Some(shape) => shape,
-            None if together => Shape::One,
+            None if together && !self.apart => Shape::One,
             None => Shape::Each,
         }
     }
@@ -624,7 +625,7 @@ impl State {
             return;
         }
         change(&mut leaves);
-        let of: BTreeSet<FileId> = self.sources().iter().map(|f| f.id).collect();
+        let of: Bag<FileId> = self.sources().iter().map(|f| (f.id, ())).collect();
         self.order = Some(Order { leaves, of });
         // The same as it came is no order at all.
         let now = self.leaves();
@@ -1019,7 +1020,7 @@ impl State {
     fn keep_words(&self, file: &File) -> String {
         match file.failure() {
             Some(Failure::Fault(Fault::Truncated { kept })) => {
-                format!("Convert the top {:.0}%", kept * 100.0)
+                format!("Convert the top {}%", fixed(f64::from(*kept) * 100.0, 0))
             }
             _ => "Convert what is there".into(),
         }
@@ -1214,7 +1215,7 @@ impl State {
             }
         }
         can.retain(|(_, n)| *n > 1);
-        can.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
+        arrange(&mut can, |(_, n)| std::cmp::Reverse(*n));
         let to = self.files.first()?.target;
         let same = to.filter(|_| self.files.iter().all(|f| f.target == to));
         (!can.is_empty()).then_some((can, same))
@@ -1448,7 +1449,7 @@ impl State {
                 PaperTurn::Landscape => "landscape",
             }
             .into(),
-            Pick::Margin => format!("{:.0}", set.paper.margin),
+            Pick::Margin => fixed(f64::from(set.paper.margin), 0),
         }
     }
 
@@ -1491,7 +1492,7 @@ impl State {
                     _ => PaperTurn::Fit,
                 }
             }
-            Pick::Margin => set.paper.margin = value.parse().unwrap_or(36.0),
+            Pick::Margin => set.paper.margin = value.parse::<u16>().map_or(36.0, f32::from),
         }
         self.redo(|f| {
             let pair = (f.format.unwrap_or_default(), f.target.unwrap_or_default());
@@ -1547,7 +1548,7 @@ impl State {
 /// What to say about losses: those first, then the rest.
 pub fn changes(report: &Report) -> Vec<String> {
     let mut notes: Vec<_> = report.notes.iter().collect();
-    notes.sort_by_key(|n| match n.code.tone() {
+    arrange(&mut notes, |n| match n.code.tone() {
         formats::Tone::Loss => 0,
         formats::Tone::Plain => 1,
         formats::Tone::Good => 2,
@@ -1776,6 +1777,18 @@ mod tests {
         state.move_leaf(0, 1);
         state.move_leaf(1, 0);
         assert!(state.order.is_none(), "back where it was is no order");
+    }
+
+    #[test]
+    fn where_one_pdf_is_the_point_several_stay_apart() {
+        let mut state = with(&["a.pdf", "b.pdf"]);
+        state.retarget(&[1, 2], "pdf");
+        assert!(state.binding());
+        state.apart = true;
+        assert!(!state.binding());
+        assert_eq!(state.choice(Pick::Pictures), "150");
+        state.set.shape = Some(Shape::One);
+        assert!(state.binding(), "until someone asks for one");
     }
 
     #[test]

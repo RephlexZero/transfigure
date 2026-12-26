@@ -9,4 +9,4 @@ A file converter that runs in the browser. `README.md` has the crates and the co
 - Files never leave the device: no server, no analytics, no outside requests. Don't loosen the content policy in `static/_headers`.
 - A push to `main` goes live.
 
-Before a commit: `cargo fmt`, `cargo clippy --all-targets -- -D warnings`, `cargo test --workspace`. For anything the page does: `cargo xtask build`, then `npm run` with `e2e:engines`, `e2e:pictures`, `e2e:sound`, `e2e:documents`, `e2e:bench`, `e2e:poster`, `e2e:a11y`, `e2e:site` and `e2e:upgrade`.
+Before a commit: `cargo fmt`, `cargo clippy --all-targets -- -D warnings`, `cargo test --workspace`. For anything the page does: `cargo xtask build`, then `npm run` with `e2e:engines`, `e2e:pictures`, `e2e:sound`, `e2e:documents`, `e2e:pages`, `e2e:bench`, `e2e:poster`, `e2e:a11y`, `e2e:site` and `e2e:upgrade`.

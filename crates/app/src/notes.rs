@@ -13,7 +13,7 @@ use crate::bench::Bench;
 use crate::dom::{self, known};
 use crate::engine::{self, Done};
 use crate::state::{Act, FileId, Key, Pick, Piece, changes, takes_limit, uses_quality};
-use crate::words::{self, Fix, capital, size, typed};
+use crate::words::{self, Fix, capital, fixed, size, typed};
 
 const MOST_CHANGES: usize = 3;
 
@@ -148,7 +148,7 @@ impl Dial {
         let mut ends = self.ends.borrow_mut();
         ends.retain(|(q, _)| *q != quality);
         ends.push((quality, bytes));
-        ends.sort_unstable();
+        crate::few::arrange(&mut ends, |end| *end);
     }
 
     fn turn(self: Rc<Self>, quality: u8) {
@@ -219,7 +219,7 @@ fn Weigh(bench: Bench, key: Key) -> impl IntoView {
     let before = move || weighed.with(|w| w.as_ref().map_or(0, |w| w.0));
     let after = move || weighed.with(|w| w.as_ref().map_or(0, |w| w.1));
     let top = move || before().max(after()).max(1) as f64;
-    let share = move |n: usize| format!("{:.4}", (n as f64 / top()).max(0.006));
+    let share = move |n: usize| fixed((n as f64 / top()).max(0.006), 4);
     let alone = match key {
         Key::File(id) => Some(id),
         Key::Group(_) => None,

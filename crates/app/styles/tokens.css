@@ -61,5 +61,6 @@ svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:2.4;stroke
 .mark{display:contents}
 .have{color:var(--blue-text)}.get{color:var(--red-text)}
 .link,.links a{display:inline-flex;align-items:center;min-height:44px;font-size:1.0625rem;font-weight:700;letter-spacing:-.015em;text-decoration:underline;text-decoration-thickness:3px;text-underline-offset:6px;text-decoration-color:var(--rule);transition:text-decoration-color .15s}
+.case-more .link{font-size:1.1875rem}
 .link:hover,.links a:hover{text-decoration-color:currentColor}
 .icon-btn{display:inline-grid;place-items:center;width:44px;height:44px;flex:none}

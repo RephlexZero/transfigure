@@ -1,7 +1,5 @@
 //! The pages on their way into a PDF: to look at, move, turn and leave out.
 
-use std::collections::BTreeMap;
-
 use leptos::html;
 use leptos::prelude::*;
 use wasm_bindgen::JsCast;
@@ -9,6 +7,7 @@ use wasm_bindgen::JsCast;
 use crate::bench::Bench;
 use crate::dom::{self, known};
 use crate::engine::seen;
+use crate::few::Map;
 use crate::state::{FileId, Leaf};
 
 /// Pages drawn at first, and how many more when the last comes into view.
@@ -17,8 +16,8 @@ const MORE: usize = 240;
 
 /// Pages side by side, so that as many as fit are seen without scrolling.
 fn columns(pages: usize, narrow: bool) -> usize {
-    let most = if narrow { 5 } else { 8 };
-    let fits = |across: &usize| across * 74 >= pages.div_ceil(*across) * 160;
+    let (most, room) = if narrow { (5, 84) } else { (8, 74) };
+    let fits = |across: &usize| across * room >= pages.div_ceil(*across) * 160;
     (3..most).find(fits).unwrap_or(most)
 }
 
@@ -38,10 +37,14 @@ fn turned(turn: u16) -> &'static str {
     }
 }
 
-fn focus_page(at: usize) {
+/// The list has the focus throughout and says which page is meant: a page that
+/// moves would lose it, and with it the next key.
+fn show_page(at: usize) {
+    if let Some(list) = dom::find(".pages") {
+        dom::focus(&list);
+    }
     request_animation_frame(move || {
-        if let Some(page) = dom::find(&format!(".page[data-at=\"{at}\"]")) {
-            dom::focus(&page);
+        if let Some(page) = dom::el(&format!("leaf-{at}")) {
             let near = web_sys::ScrollIntoViewOptions::new();
             near.set_block(web_sys::ScrollLogicalPosition::Nearest);
             page.scroll_into_view_with_scroll_into_view_options(&near);
@@ -54,7 +57,7 @@ fn Page(
     bench: Bench,
     file: FileId,
     page: u32,
-    places: dom::Known<BTreeMap<(FileId, u32), (usize, u16)>>,
+    places: dom::Known<Map<(FileId, u32), (usize, u16)>>,
     several: dom::Known<bool>,
     dragged: RwSignal<Option<usize>>,
     pick: Callback<usize>,
@@ -62,7 +65,7 @@ fn Page(
     let place = known(move || places.with(|p| p.get(&(file, page)).copied().unwrap_or_default()));
     let at = move || place.get().0;
     let chosen = known(move || bench.with(|s| s.leaf) == Some(at()));
-    let node = NodeRef::<html::Button>::new();
+    let node = NodeRef::<html::Div>::new();
     let over = RwSignal::new(false);
     dom::effect(move || {
         if let (Some(node), true) = (node.get(), bench.leafing()) {
@@ -89,23 +92,18 @@ fn Page(
         }
     };
     view! {
-        <button
-            type="button"
+        <div
+            id=move || format!("leaf-{}", at())
             role="option"
             class="page"
             class:over=move || over.get()
             node_ref=node
             draggable="true"
-            data-at=move || at().to_string()
             data-turn=move || place.get().1.to_string()
             aria-label=label
             aria-selected=move || chosen.get().to_string()
             aria-posinset=move || (at() + 1).to_string()
             aria-setsize=move || places.with(|p| p.len()).to_string()
-            tabindex=move || {
-                let first = bench.with(|s| s.leaf).unwrap_or(0) == at();
-                if first { "0" } else { "-1" }
-            }
             on:click=move |_| pick.run(at())
             on:dragstart=move |e| {
                 dragged.set(Some(place.get_untracked().0));
@@ -146,7 +144,7 @@ fn Page(
                 <span class="from">{name.clone()}</span>
             </Show>
             <b>{page + 1}</b>
-        </button>
+        </div>
     }
 }
 
@@ -157,10 +155,7 @@ pub fn Strip(bench: Bench) -> impl IntoView {
     let places = known(move || {
         leaves.with(|all| {
             let place = |(at, l): (usize, &Leaf)| ((l.file, l.page), (at, l.turn));
-            all.iter()
-                .enumerate()
-                .map(place)
-                .collect::<BTreeMap<_, _>>()
+            all.iter().enumerate().map(place).collect::<Map<_, _>>()
         })
     });
     let several = known(move || bench.with(|s| s.sources().len() > 1));
@@ -184,7 +179,7 @@ pub fn Strip(bench: Bench) -> impl IntoView {
         bench.leaf_through();
         most.update(|most| *most = (*most).max(at + MORE / 4));
         bench.state.update(|s| s.pick_leaf(at));
-        focus_page(at);
+        show_page(at);
     };
     let tell = move || {
         let words = bench.state.with_untracked(|s| {
@@ -249,7 +244,7 @@ pub fn Strip(bench: Bench) -> impl IntoView {
             pick(at.saturating_add_signed(by).min(far.max(1) as usize - 1));
         }
         if let Some(at) = chosen.get_untracked() {
-            focus_page(at);
+            show_page(at);
         }
     };
     let more = NodeRef::<html::I>::new();
@@ -285,6 +280,8 @@ pub fn Strip(bench: Bench) -> impl IntoView {
                     class="pages"
                     role="listbox"
                     aria-label="Pages, in order"
+                    tabindex="0"
+                    aria-activedescendant=move || chosen.get().map(|at| format!("leaf-{at}"))
                     style=("--fc", move || across.get().to_string())
                     on:keydown=press
                 >
@@ -315,7 +312,7 @@ pub fn Strip(bench: Bench) -> impl IntoView {
                         }
                     >
                         <label>
-                            "Number "
+                            <span>"Number "</span>
                             <input
                                 type="number"
                                 min="1"
@@ -348,7 +345,7 @@ pub fn Strip(bench: Bench) -> impl IntoView {
                             on:click=move |_| {
                                 bench.state.update(|s| s.put_back());
                                 bench.announce("The pages are as they were.");
-                                focus_page(0);
+                                show_page(0);
                             }
                         >
                             "Put them back"
@@ -369,6 +366,7 @@ mod tests {
         assert_eq!(columns(1, false), 3);
         assert_eq!(columns(12, false), 6);
         assert_eq!(columns(400, false), 8);
+        assert_eq!(columns(6, true), 4);
         assert_eq!(columns(400, true), 5);
     }
 }

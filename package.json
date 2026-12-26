@@ -6,6 +6,7 @@
     "e2e:bench": "node e2e/bench.mjs",
     "e2e:documents": "node e2e/documents.mjs",
     "e2e:engines": "node e2e/engines.mjs",
+    "e2e:pages": "node e2e/pages.mjs",
     "e2e:pictures": "node e2e/pictures.mjs",
     "e2e:poster": "node e2e/poster.mjs",
     "e2e:site": "node e2e/site.mjs",

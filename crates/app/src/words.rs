@@ -2,15 +2,36 @@
 
 use formats::{Failure, Fault, Kind, format};
 
+/// `2.50` for 2.5 and two places. The standard library's way is exact for any
+/// number there is, and as large as this whole file.
+pub fn fixed(n: f64, places: u32) -> String {
+    let one = 10_i64.pow(places);
+    let all = (n * one as f64).round() as i64;
+    let sign = if all < 0 { "-" } else { "" };
+    let (whole, rest) = (all.abs() / one, all.abs() % one);
+    match places as usize {
+        0 => format!("{sign}{whole}"),
+        wide => format!("{sign}{whole}.{rest:0wide$}"),
+    }
+}
+
+/// The number that `2.5` and `.5` write down.
+fn number(text: &str) -> Option<f64> {
+    let (whole, rest) = text.split_once('.').unwrap_or((text, ""));
+    let digits = format!("{whole}{rest}");
+    let all: u32 = digits.parse().ok()?;
+    Some(f64::from(all) / 10_f64.powi(rest.len() as i32))
+}
+
 /// Decimal units: 212 B, 6.6 KB, 821 KB, 2.3 MB.
 pub fn size(bytes: usize) -> String {
     let n = bytes as f64;
     match bytes {
         0..1000 => format!("{bytes} B"),
-        1000..9950 => format!("{:.1} KB", n / 1e3),
-        9950..999_500 => format!("{:.0} KB", n / 1e3),
-        999_500..999_950_000 => format!("{:.1} MB", n / 1e6),
-        _ => format!("{:.1} GB", n / 1e9),
+        1000..9950 => fixed(n / 1e3, 1) + " KB",
+        9950..999_500 => fixed(n / 1e3, 0) + " KB",
+        999_500..999_950_000 => fixed(n / 1e6, 1) + " MB",
+        _ => fixed(n / 1e9, 1) + " GB",
     }
 }
 
@@ -31,7 +52,7 @@ pub fn change(from: usize, to: usize) -> String {
     match ((ratio - 1.0) * 100.0).round() as i64 {
         0 => "the same size".into(),
         p if p < 0 => format!("{}% smaller", -p),
-        p if p > 200 => format!("{ratio:.0} times larger"),
+        p if p > 200 => fixed(ratio, 0) + " times larger",
         p => format!("{p}% larger"),
     }
 }
@@ -79,7 +100,7 @@ pub fn lasting(seconds: f64) -> String {
 
 /// How long a conversion took.
 pub fn took(ms: u32) -> String {
-    format!("{:.1} seconds", (f64::from(ms) / 1000.0).max(0.1))
+    fixed((f64::from(ms) / 1000.0).max(0.1), 1) + " seconds"
 }
 
 /// Ways to put a failure right.
@@ -275,7 +296,7 @@ pub fn typed(text: &str) -> Option<Typed> {
         let before = before.trim_end();
         let digits = before.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.');
         let alone = digits.is_empty() || digits.ends_with([' ', '<']);
-        if let (true, Ok(n)) = (alone, before[digits.len()..].parse::<f64>()) {
+        if let (true, Some(n)) = (alone, number(&before[digits.len()..])) {
             let unit = if text.trim_end_matches('b').ends_with('m') {
                 1e6
             } else {
@@ -300,6 +321,28 @@ pub fn typed(text: &str) -> Option<Typed> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn numbers_are_written_and_read() {
+        for (n, places, said) in [
+            (2.5, 2, "2.50"),
+            (0.04, 1, "0.0"),
+            (0.06, 1, "0.1"),
+            (-1.25, 1, "-1.3"),
+            (9.96, 1, "10.0"),
+            (41.7, 0, "42"),
+            (0.0123, 4, "0.0123"),
+        ] {
+            assert_eq!(fixed(n, places), said);
+        }
+        assert_eq!(number("2.5"), Some(2.5));
+        assert_eq!(number(".5"), Some(0.5));
+        assert_eq!(number("3."), Some(3.0));
+        assert_eq!(
+            (number(""), number("."), number("1.2.3")),
+            (None, None, None)
+        );
+    }
 
     #[test]
     fn sizes_are_short_and_never_say_1000_kb() {

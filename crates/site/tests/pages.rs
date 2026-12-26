@@ -7,7 +7,7 @@ use site::{Build, PAGES, Page, pages};
 fn build() -> Build {
     let engines = Engine::ALL
         .into_iter()
-        .filter(|e| !matches!(e, Engine::AudioMore | Engine::Pages | Engine::Media))
+        .filter(|e| !matches!(e, Engine::AudioMore | Engine::Media))
         .collect();
     let measured = include_str!("../measured.json");
     Build {
@@ -39,13 +39,11 @@ fn a_page_only_offers_what_the_converter_does() {
     for page in PAGES {
         let to = formats::outputs(page.from, &have);
         assert!(to.contains(&page.to), "{}", page.slug);
-        assert!(
-            Path::new("samples").join(page.sample).exists(),
-            "{}",
-            page.sample
-        );
-        let end = page.sample.rsplit('.').next().unwrap_or_default();
-        assert_eq!(formats::find(end).map(|f| f.id), Some(page.from));
+        for sample in page.samples {
+            assert!(Path::new("samples").join(sample).exists(), "{sample}");
+            let end = sample.rsplit('.').next().unwrap_or_default();
+            assert_eq!(formats::find(end).map(|f| f.id), Some(page.from));
+        }
     }
 }
 
@@ -133,8 +131,9 @@ fn every_page_has_numbers_measured_for_it() {
     let measured = build().measured;
     for page in PAGES {
         let one = &measured[page.slug];
-        let bytes = std::fs::metadata(Path::new("samples").join(page.sample)).expect("a sample");
-        assert_eq!(one["before"].as_u64(), Some(bytes.len()), "{}", page.slug);
+        let bytes = |f| std::fs::metadata(Path::new("samples").join(f)).map(|m| m.len());
+        let whole = page.samples.iter().map(bytes).sum::<Result<u64, _>>();
+        assert_eq!(one["before"].as_u64(), whole.ok(), "{}", page.slug);
         assert!(one["after"].as_u64().is_some(), "{}", page.slug);
     }
 }

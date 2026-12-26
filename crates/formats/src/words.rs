@@ -75,7 +75,9 @@ pub fn noun(id: &str) -> &'static str {
 pub fn tip(id: &str) -> &'static str {
     match (id, kind(id)) {
         ("base64", _) => "Unwraps the text back into the original file.",
-        ("pdf", _) => "PDFs are read as text only, without layout or pictures.",
+        ("pdf", _) => {
+            "A PDF’s layout is rebuilt from where its words sit, so check it. Its pictures are left out."
+        }
         (_, Some(Kind::Image)) => "Photos stay the right way up, and any picture can become a PDF.",
         (_, Some(Kind::Audio)) => {
             "Titles and artists come along, and lossless sound keeps its bit depth."

@@ -1,10 +1,10 @@
 //! The only Rust that talks to `js/page.js`, which hands files to the engines.
 
 use std::cell::{Cell, OnceCell};
-use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
+use crate::few::Map;
 use formats::{
     ABOUT, Code, Engine, Engines, Failure, Fault, HEAD, Hop, Id, Job, Kind, Note, Report, Route,
     Sniffed, TAIL,
@@ -215,7 +215,7 @@ async fn in_full(work: &Work, files: &[Source], route: &Route, job: &Job) -> Opt
 }
 
 /// The words kept under names in a JSON text.
-pub fn pairs(text: &str) -> BTreeMap<String, String> {
+pub fn pairs(text: &str) -> Map<String, String> {
     let kept = JSON::parse(text).ok().and_then(|v| v.dyn_into().ok());
     let all = kept
         .map(|v: Object| Object::entries(&v))

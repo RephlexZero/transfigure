@@ -8,6 +8,7 @@ use crate::engine::seen;
 use crate::face::Face;
 use crate::notes::Sentence;
 use crate::state::{Act, FileId, Ink, Key, Offer, Row as Facts};
+use crate::words::fixed;
 
 fn act_button(bench: Bench, (words, act): (String, Act)) -> impl IntoView {
     view! {
@@ -53,8 +54,8 @@ pub fn bars(heights: &[f64], every: usize) -> String {
     );
     for (i, v) in some.iter().enumerate() {
         let h = (v * 98.0).max(3.0);
-        let (x, y) = (i as f64 * 10.0 + 1.5, 50.0 - h / 2.0);
-        out += &format!(r#"<rect x="{x}" y="{y:.1}" width="6.4" height="{h:.1}"/>"#);
+        let (y, h) = (fixed(50.0 - h / 2.0, 1), fixed(h, 1));
+        out += &format!(r#"<rect x="{i}1.5" y="{y}" width="6.4" height="{h}"/>"#);
     }
     out + "</svg>"
 }
@@ -139,9 +140,8 @@ fn Row(bench: Bench, key: Key, #[prop(optional)] nested: bool, at: usize) -> imp
     let phase = known(move || row.with(|r| r.as_ref().map_or("ready", |r| r.phase)));
     let running = known(move || bench.with(|s| s.running));
     let current = known(move || bench.with(|s| s.shown == Some(key)).then_some("true"));
-    let share = move |f: fn(&Facts) -> f64| {
-        move || row.with(|r| format!("{:.4}", r.as_ref().map_or(1.0, f)))
-    };
+    let share =
+        move |f: fn(&Facts) -> f64| move || row.with(|r| fixed(r.as_ref().map_or(1.0, f), 4));
     let est = move || row.with(|r| format!("{}ms", r.as_ref().map_or(0, |r| r.est)));
     let fresh = RwSignal::new(!nested);
     set_timeout(
@@ -214,7 +214,7 @@ fn Row(bench: Bench, key: Key, #[prop(optional)] nested: bool, at: usize) -> imp
                                             .state
                                             .update(|s| {
                                                 if !s.open.remove(id) {
-                                                    s.open.insert(id);
+                                                    s.open.add(id);
                                                 }
                                             });
                                     }

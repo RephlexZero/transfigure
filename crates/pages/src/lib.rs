@@ -43,7 +43,8 @@ fn open(
     report: &mut Report,
 ) -> Result<(Vec<u8>, Source), Fault> {
     let bytes = all(&mut *input.data)?;
-    let source = Source::open(&bytes, job.own(at).password.as_deref())?;
+    let mut source = Source::open(&bytes, job.own(at).password.as_deref())?;
+    source.signed = form::unsign(&mut source.doc);
     if source.locked {
         report.note(Note::new(Code::PasswordRemoved));
     }
@@ -77,6 +78,7 @@ fn alone(input: Input, job: &Job, out: &mut dyn Sink, report: &mut Report) -> Re
     let picks = picks(&job.order, std::slice::from_ref(&source));
     let same_pages =
         picks.len() == source.pages.len() && picks.iter().enumerate().all(|(i, p)| p.page == i);
+    let signed = source.signed;
     let same = same_pages && picks.iter().all(|p| p.turn == 0) && !source.locked;
     report.pages = Some(picks.len() as u32);
 
@@ -99,6 +101,8 @@ fn alone(input: Input, job: &Job, out: &mut dyn Sink, report: &mut Report) -> Re
     report.untouched = kept;
     if kept {
         report.note(Note::new(Code::CopiedExactly));
+    } else if signed {
+        report.note(Note::new(Code::SignaturesRemoved));
     }
     let moved = !same_pages || picks.iter().any(|p| p.turn != 0);
     let name = match moved {
@@ -126,6 +130,9 @@ fn together(
     for (i, input) in inputs.into_iter().enumerate() {
         sources.push(open(input, job, i, report)?.1);
     }
+    if sources.iter().any(|s| s.signed) {
+        report.note(Note::new(Code::SignaturesRemoved));
+    }
     let picks = picks(&job.order, &sources);
     let doc = assemble::assemble(&mut sources, &picks, false, report)?;
     drop(sources);
@@ -139,6 +146,9 @@ fn apart(input: Input, job: &Job, out: &mut dyn Sink, report: &mut Report) -> Re
     let name = input.name.clone();
     let (_, source) = open(input, job, 0, report)?;
     let picks = picks(&job.order, std::slice::from_ref(&source));
+    if source.signed {
+        report.note(Note::new(Code::SignaturesRemoved));
+    }
     let digits = source.pages.len().to_string().len();
     let mut sources = [source];
     // What each page loses by standing alone is no news: they were asked for.

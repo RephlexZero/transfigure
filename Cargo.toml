@@ -35,6 +35,8 @@ symphonia-codec-alac = { path = "vendor/symphonia-codec-alac" }
 # A shift that overflows in debug builds and mis-sets a bit in release builds
 # (see vendor/opus-decoder/CHANGES.txt).
 opus-decoder = { path = "vendor/opus-decoder" }
+# Leptos streams to servers with it; this site has none (see its CHANGES.txt).
+wasm-streams = { path = "vendor/wasm-streams" }
 
 [profile.release]
 opt-level = "z"

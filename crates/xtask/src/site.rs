@@ -137,7 +137,8 @@ pub fn build(dist: &Path, only: Option<Vec<String>>) -> Outcome {
             .collect::<Outcome<Vec<_>>>()?,
     );
     for page in site::PAGES {
-        samples.insert(page.slug, vec![put(page.sample)?]);
+        let own = page.samples.iter().map(|f| put(f));
+        samples.insert(page.slug, own.collect::<Outcome<Vec<_>>>()?);
     }
 
     let have = site::engines(built.iter().map(|m| m.name.to_string()));

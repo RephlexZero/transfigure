@@ -14,7 +14,8 @@ const site = await serve(root);
 const chrome = await browser();
 const MEASURED = "crates/site/measured.json";
 const pages = readdirSync(root).filter((f) => f.endsWith(".html")).map((f) => f.replace(".html", "").replace(/^index$/, ""));
-const landings = pages.filter((p) => /-to-/.test(p));
+const about = (p) => readFileSync(join(root, `${p || "index"}.html`), "utf8").match(/data-home="(\w+) (\w+)"/);
+const landings = pages.filter((p) => p && about(p));
 const samples = readdirSync("crates/site/samples").filter((f) => f !== "CREDITS.txt").map((f) => `crates/site/samples/${f}`);
 const manifest = JSON.parse(readFileSync(join(root, "index.html"), "utf8").match(/id="manifest">(.*?)<\/script>/)[1]);
 const DESK = { viewport: { width: 1440, height: 900 }, reducedMotion: "reduce" };
@@ -106,17 +107,18 @@ async function measured() {
     await page.goto(site.url + path);
     await started(page);
     await page.getByRole("button", { name: "Try with a sample" }).click();
-    await page.waitForSelector("#stage .pick");
+    await page.waitForSelector("#stage :is(.pick, .leaf)");
     const label = await main(page).textContent();
     await main(page).click();
     await finished(page);
     const out = await saved(page, () => main(page).click());
-    const to = path.split("-to-")[1];
-    const before = (await page.evaluate(() => performance.getEntriesByType("resource").filter((e) => /\/a\/sample-/.test(e.name)).map((e) => e.decodedBodySize)))[0];
-    now[path] = { before, after: out.bytes.length };
-    const was = told[path] ?? (write ? { before, after: out.bytes.length } : {});
+    const to = about(path)[2];
+    const before = (await page.evaluate(() => performance.getEntriesByType("resource").filter((e) => /\/a\/sample-/.test(e.name)).map((e) => e.decodedBodySize))).reduce((a, b) => a + b, 0);
+    const files = Number((await main(page).textContent()).match(/Save (\d+) files/)?.[1] ?? 1);
+    now[path] = { before, after: out.bytes.length, ...(files > 1 ? { files } : {}) };
+    const was = told[path] ?? (write ? now[path] : {});
     const close = write || Math.abs(out.bytes.length - was.after) <= was.after * 0.01;
-    check(close && was.before === before && out.name.endsWith(`.${to}`), `/${path}: ${label.trim()}, ${before} to ${out.bytes.length} bytes`);
+    check(close && was.before === before && was.files === now[path].files && out.name.endsWith(files > 1 ? ".zip" : `.${to}`), `/${path}: ${label.trim()}, ${before} to ${out.bytes.length} bytes`);
     check(said.length === 0, `/${path}: nothing in the console ${said.join(" | ")}`);
     await page.close();
   }
@@ -217,7 +219,7 @@ async function budgets() {
   const kinds = { page: /^\/$/, style: /css$/, app: /\/a\/app-/, fonts: /woff2$/, scripts: /\/a\/(?!app-).*js$/ };
   const sizes = Object.fromEntries(Object.entries(kinds).map(([k, t]) => [k, sum(t)]));
   const total = sum(/./);
-  check(total <= 420_000, `${total} bytes before the converter answers: ${JSON.stringify(sizes)}`);
+  check(total <= 390_000, `${total} bytes before the converter answers: ${JSON.stringify(sizes)}`);
   const shift = await page.evaluate(
     () =>
       new Promise((ok) => {

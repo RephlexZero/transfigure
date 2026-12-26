@@ -17,6 +17,7 @@ use crate::list::bars;
 use crate::picker::Picker;
 use crate::state::{FileId, Key};
 use crate::strip::Strip;
+use crate::words::fixed;
 
 const MOST_BESIDE: usize = 5;
 
@@ -120,7 +121,7 @@ fn Listen(
                 } else {
                     0.0
                 };
-                style(&head, "left", &format!("{:.3}%", share * 100.0));
+                style(&head, "left", &(fixed(share * 100.0, 3) + "%"));
             }
             follow(node, head, playing, me);
         });
@@ -306,9 +307,10 @@ fn Plates(bench: Bench, id: FileId, face: Option<Shown>) -> impl IntoView {
     // A picture that stops partway is printed only as far as it goes.
     let kept = known(move || {
         bench.with(|s| match s.file(id)?.failure()? {
-            Failure::Fault(Fault::Truncated { kept }) if *kept > 0.0 => {
-                Some(format!("inset(0 -20% {:.2}% -20%)", 100.0 - kept * 100.0))
-            }
+            Failure::Fault(Fault::Truncated { kept }) if *kept > 0.0 => Some(format!(
+                "inset(0 -20% {}% -20%)",
+                fixed(f64::from(100.0 - kept * 100.0), 2)
+            )),
             _ => None,
         })
     });
@@ -499,7 +501,7 @@ fn Frame(
             on:click=move |_| match (more, key) {
                 (Some(_), Key::Group(format)) => {
                     bench.state.update(|s| {
-                        s.open.insert(format);
+                        s.open.add(format);
                     });
                 }
                 _ => bench.show(Key::File(id)),
@@ -661,7 +663,7 @@ pub fn Stage(bench: Bench) -> impl IntoView {
             dom::toggle(el, "tall", ratio < 0.95);
             dom::toggle(el, "leaves", strip.get());
         }
-        style(&sheet, "--ar", &format!("{ratio:.4}"));
+        style(&sheet, "--ar", &fixed(ratio, 4));
     });
     dom::effect(move || {
         let Some(stage) = dom::el("stage") else {

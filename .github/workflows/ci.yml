@@ -69,6 +69,9 @@ jobs:
       - name: Documents
         run: npm run e2e:documents
 
+      - name: PDF pages
+        run: npm run e2e:pages
+
       - name: Deploys and offline use
         run: npm run e2e:upgrade
 
@@ -107,7 +110,7 @@ jobs:
 
       - name: ty
         run: |
-          for script in crates/converter/tests/fixtures/generate.py packs/arabic.py; do
+          for script in crates/converter/tests/fixtures/generate.py packs/arabic.py packs/kerning.py; do
             uv sync --script "$script"
             uvx ty@0.0.84 check --python "$(uv python find --script "$script")" "$script"
           done

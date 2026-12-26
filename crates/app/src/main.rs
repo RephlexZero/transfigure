@@ -3,6 +3,7 @@ mod dom;
 mod early;
 mod engine;
 mod face;
+mod few;
 mod head;
 mod list;
 mod notes;
@@ -16,6 +17,7 @@ mod words;
 use leptos::prelude::*;
 
 fn main() {
+    #[cfg(debug_assertions)]
     console_error_panic_hook::set_once();
     // Mounting would do this, but the first effects come before that.
     let _ = leptos::task::Executor::init_wasm_bindgen();

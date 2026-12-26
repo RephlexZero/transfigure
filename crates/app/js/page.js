@@ -60,11 +60,6 @@ function compile(name) {
   return module;
 }
 
-/** Download and compile engines ahead of the files that need them. */
-export function warm(names) {
-  for (const name of names) if (manifest.engines[name]) compile(name);
-}
-
 function retire(slot) {
   clearTimeout(slot.idle);
   slot.worker.terminate();
@@ -328,7 +323,7 @@ async function start() {
 
 const idle = globalThis.requestIdleCallback ?? ((f) => setTimeout(f, 500));
 globalThis.transfigure = {
-  have, lanes, warm, run, cancel, keep_offline, working, samples,
+  have, lanes, run, cancel, keep_offline, working, samples,
   drawing, halftone, leaf, plate, press, roll, rows, seen, wave, words,
 };
 early.retry = start;
@@ -336,5 +331,7 @@ start().then(() =>
   idle(() => {
     hire();
     if (!pool.length && !inline) spawn();
+    // The list of requests is set in it. Asking now keeps it off that list.
+    document.fonts.load('500 1em "JetBrains Mono"');
   }),
 );

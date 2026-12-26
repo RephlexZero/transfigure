@@ -157,7 +157,7 @@ fn mast(home: bool, own: bool) -> String {
 fn foot() -> String {
     let links: Vec<String> = PAGES
         .iter()
-        .map(|p| format!(r#"<a href="/{}">.{} to .{}</a>"#, p.slug, p.from, p.to))
+        .map(|p| format!(r#"<a href="/{}">{}</a>"#, p.slug, p.name()))
         .collect();
     fill(
         include_str!("html/foot.html"),
@@ -349,9 +349,9 @@ const HOME_QUESTIONS: [(&str, &str); 6] = [
     ),
     (
         "What can’t it do?",
-        "It can’t read text in a scan or open copy-protected files. PDFs are read as text, so \
-         layout and pictures aren’t kept. It doesn’t convert video yet, but it can take the sound \
-         out of one.",
+        "It can’t read text in a scan or open copy-protected files. Word and PDF layouts are \
+         rebuilt, so check anything with a complicated design. It doesn’t convert video yet, but \
+         it can take the sound out of one.",
     ),
     (
         "What does it cost?",
@@ -361,7 +361,7 @@ const HOME_QUESTIONS: [(&str, &str); 6] = [
 ];
 
 const HOME_TITLE: &str = "Transfigure: convert files without an upload";
-const HOME_DESCRIPTION: &str = "Convert HEIC, images, audio, documents, spreadsheets and data in \
+const HOME_DESCRIPTION: &str = "Convert HEIC, images, audio, PDFs, documents, spreadsheets and data in \
                                 your browser. Files never leave your device. Free, open source, \
                                 no account.";
 
@@ -528,13 +528,14 @@ pub fn size(bytes: u64) -> String {
 /// The page's own sample, before and after, as last measured in a browser.
 fn example(build: &Build, page: &Page) -> Option<String> {
     let of = |key: &str| build.measured[page.slug][key].as_u64();
-    let (before, after) = (of("before")?, of("after")?);
-    Some(format!(
-        "{} is {} here and becomes {}. Press “Try with a sample” to see it done.",
-        page.sample,
-        size(before),
-        size(after)
-    ))
+    let (before, after) = (size(of("before")?), size(of("after")?));
+    let names = page.samples.join(" and ");
+    let what = match (page.samples.len(), of("files")) {
+        (1, None) => format!("{names} is {before} here and becomes {after}"),
+        (1, Some(n)) => format!("{names} is {before} here and becomes {n} files, {after} together"),
+        _ => format!("{names} are {before} together and become one file of {after}"),
+    };
+    Some(format!("{what}. Press “Try with a sample” to see it done."))
 }
 
 fn landing(build: &Build, page: &Page) -> String {
@@ -556,11 +557,26 @@ fn landing(build: &Build, page: &Page) -> String {
         .related
         .iter()
         .filter_map(|slug| PAGES.iter().find(|p| p.slug == *slug))
-        .map(|p| format!(r#"<a href="/{}">.{} to .{}</a>"#, p.slug, p.from, p.to))
+        .map(|p| format!(r#"<a href="/{}">{}</a>"#, p.slug, p.name()))
         .collect();
+    let (what, heading) = match page.slug {
+        "merge-pdf" => (
+            "What happens when PDFs become one".into(),
+            "Questions about merging PDFs".into(),
+        ),
+        "compress-pdf" => (
+            "What changes when a .pdf gets smaller".into(),
+            "Questions about smaller PDFs".into(),
+        ),
+        _ => (
+            format!("What changes when .{from} becomes .{to}"),
+            format!("Questions about .{from} and .{to}"),
+        ),
+    };
     let why = fill(
         include_str!("html/why.html"),
         &[
+            ("what", &what),
             ("from", from),
             ("to", to),
             ("have", &figure(from, "in")),
@@ -571,7 +587,6 @@ fn landing(build: &Build, page: &Page) -> String {
             ("others", &format!("Close by: {}", others.join(" "))),
         ],
     );
-    let heading = format!("Questions about .{from} and .{to}");
     let body = sheet(Sheet {
         home: &format!("{from} {to}"),
         samples: page.slug,
@@ -646,14 +661,22 @@ fn missing(build: &Build) -> String {
 }
 
 fn becomes(from: Id, have: &Engines) -> String {
+    let page = |to| PAGES.iter().filter(move |p| p.from == from && p.to == to);
     let each: Vec<String> = formats::outputs(from, have)
         .into_iter()
-        .map(
-            |to| match PAGES.iter().find(|p| p.from == from && p.to == to) {
-                Some(p) => format!(r#"<a href="/{}">.{to}</a>"#, p.slug),
-                None => format!(".{to}"),
-            },
-        )
+        .map(|to| match page(to).count() {
+            0 => format!(".{to}"),
+            1 => page(to)
+                .map(|p| format!(r#"<a href="/{}">.{to}</a>"#, p.slug))
+                .collect(),
+            // Several things to do that end in the same format.
+            _ => {
+                let all: Vec<String> = page(to)
+                    .map(|p| format!(r#"<a href="/{}">{}</a>"#, p.slug, p.name()))
+                    .collect();
+                format!(".{to} ({})", all.join(", "))
+            }
+        })
         .collect();
     each.join(" ")
 }

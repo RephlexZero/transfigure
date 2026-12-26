@@ -16,10 +16,21 @@ pub struct Page {
     pub about: [&'static str; 2],
     /// What happens to each part of the file.
     pub ledger: &'static [(&'static str, &'static str)],
-    /// The file in `samples/` to try it with, whose sizes the page tells.
-    pub sample: &'static str,
+    /// The files in `samples/` to try it with, whose sizes the page tells.
+    pub samples: &'static [&'static str],
     pub questions: &'static [(&'static str, &'static str)],
     pub related: &'static [&'static str],
+}
+
+impl Page {
+    /// What a link to it says.
+    pub fn name(&self) -> String {
+        match self.slug {
+            "merge-pdf" => "Merge PDFs".into(),
+            "compress-pdf" => "Compress a PDF".into(),
+            _ => format!(".{} to .{}", self.from, self.to),
+        }
+    }
 }
 
 pub static PAGES: &[Page] = &[
@@ -58,7 +69,7 @@ pub static PAGES: &[Page] = &[
                 "Untouched. Transfigure reads it and writes a new file.",
             ),
         ],
-        sample: "Red boat.heic",
+        samples: &["Red boat.heic"],
         questions: &[
             (
                 "Will the photos be the right way up?",
@@ -118,7 +129,7 @@ pub static PAGES: &[Page] = &[
                 "A moving .webp gives its first frame, and the page tells you so.",
             ),
         ],
-        sample: "Beach huts.webp",
+        samples: &["Beach huts.webp"],
         questions: &[
             (
                 "Why did the website give me a .webp?",
@@ -170,7 +181,7 @@ pub static PAGES: &[Page] = &[
                 "The date and camera come along if the .webp has them. The place does not.",
             ),
         ],
-        sample: "Beach huts.webp",
+        samples: &["Beach huts.webp"],
         questions: &[
             (
                 "A form wants a .jpg under 200 KB. Can I set that?",
@@ -223,7 +234,7 @@ pub static PAGES: &[Page] = &[
                 "Stays a picture. You can read it, but not search or copy it.",
             ),
         ],
-        sample: "Pier.jpg",
+        samples: &["Pier.jpg"],
         questions: &[
             (
                 "How do I get one PDF and not five?",
@@ -275,7 +286,7 @@ pub static PAGES: &[Page] = &[
                 "A 16-bit .png is brought down to the 8 bits a .jpg can hold.",
             ),
         ],
-        sample: "Plot plan.png",
+        samples: &["Plot plan.png"],
         questions: &[
             (
                 "My .jpg came out bigger. How?",
@@ -324,7 +335,7 @@ pub static PAGES: &[Page] = &[
                 "The same to within a moment. The short silence that encoders add at the start is taken off.",
             ),
         ],
-        sample: "Choir rehearsal.m4a",
+        samples: &["Choir rehearsal.m4a"],
         questions: &[
             (
                 "Do voice memos work?",
@@ -380,7 +391,7 @@ pub static PAGES: &[Page] = &[
                 "Show the white of the page behind them.",
             ),
         ],
-        sample: "Plot plan.png",
+        samples: &["Plot plan.png"],
         questions: &[
             (
                 "Can I get a page exactly as big as the picture?",
@@ -432,7 +443,7 @@ pub static PAGES: &[Page] = &[
                 "The title and artist in the .wav are carried over where there are any.",
             ),
         ],
-        sample: "Choir rehearsal.wav",
+        samples: &["Choir rehearsal.wav"],
         questions: &[
             (
                 "Will I hear the difference?",
@@ -485,7 +496,7 @@ pub static PAGES: &[Page] = &[
                 "Never run and never fetched. A drawing can’t phone home from here.",
             ),
         ],
-        sample: "Flower.svg",
+        samples: &["Flower.svg"],
         questions: &[
             (
                 "Can I make a bigger .png than the drawing says?",
@@ -534,7 +545,7 @@ pub static PAGES: &[Page] = &[
                 "Settled before saving, so it doesn’t depend on the program that opens it.",
             ),
         ],
-        sample: "Harbour.avif",
+        samples: &["Harbour.avif"],
         questions: &[
             (
                 "Where do .avif files come from?",
@@ -576,7 +587,7 @@ pub static PAGES: &[Page] = &[
             ),
             ("Rate and channels", "Stay as they were."),
         ],
-        sample: "Choir rehearsal.mp3",
+        samples: &["Choir rehearsal.mp3"],
         questions: &[
             (
                 "Does this improve the quality?",
@@ -625,7 +636,7 @@ pub static PAGES: &[Page] = &[
                 "High unless you change it. It can’t be better than the sound the camera recorded.",
             ),
         ],
-        sample: "Sea front.mp4",
+        samples: &["Sea front.mp4"],
         questions: &[
             (
                 "Do videos from an iPhone work?",
@@ -678,7 +689,7 @@ pub static PAGES: &[Page] = &[
                 "Greek, Cyrillic, Arabic, Hebrew, Chinese, Japanese and more are drawn with fonts that travel inside the file.",
             ),
         ],
-        sample: "Garden notes.md",
+        samples: &["Garden notes.md"],
         questions: &[
             (
                 "Which kind of Markdown is it?",
@@ -698,6 +709,183 @@ pub static PAGES: &[Page] = &[
             ),
         ],
         related: &["jpg-to-pdf", "png-to-pdf"],
+    },
+    Page {
+        slug: "merge-pdf",
+        from: "pdf",
+        to: "pdf",
+        title: "Merge PDF files without uploading them: Transfigure",
+        description: "Join PDF files into one in your browser, then move, turn or leave out pages. Bookmarks and form answers are kept. No upload, no account, free.",
+        heading: "Merge PDFs without an upload",
+        facts: "Contracts and statements stay on this device.",
+        lede: "Add the files and press the button. If the order is wrong, or a page is upside down, put it right first.",
+        about: [
+            "Separate files, each with its own pages, bookmarks and form fields.",
+            "The same pages in one file, one after the other, in the order you see.",
+        ],
+        ledger: &[
+            (
+                "The pages",
+                "Copied as they are, at the size they were. Text stays text, and nothing is drawn again.",
+            ),
+            (
+                "The order",
+                "The order of the files, until you move something. Press “Show the pages” to see every page and move, turn or leave out any of them.",
+            ),
+            (
+                "Bookmarks and links",
+                "They come along and lead to the same pages as before. A bookmark to a page you left out goes with it.",
+            ),
+            (
+                "Forms",
+                "Fields keep their answers. If two files use the same field name, one is renamed so that they don’t share an answer.",
+            ),
+            (
+                "Signatures",
+                "A digital signature covers one exact file, so it can’t survive a merge. The page says when it has taken one off.",
+            ),
+        ],
+        samples: &["Open day.pdf", "Harbour walk.pdf"],
+        questions: &[
+            (
+                "How do I change the order of the pages?",
+                "Show the pages and drag one, or pick it and use Earlier and Later. You can also type the number it should have.",
+            ),
+            (
+                "Can I take pages out or split a file?",
+                "Yes. Pick a page and choose “Leave out”. To take a file apart, change “one PDF” in the sentence to “a PDF for every page”.",
+            ),
+            (
+                "One of my files has a password. Will it merge?",
+                "Yes, once you type the password. It’s used here for that file only, and the merged copy has none.",
+            ),
+            (
+                "Can I add photos to the same PDF?",
+                "Yes. Drop them in with the PDFs and choose .pdf for everything. Each picture gets a page.",
+            ),
+            (
+                "Is there a limit?",
+                "There’s none set. PDFs are opened whole, so very large ones need as much memory as they take up.",
+            ),
+        ],
+        related: &["compress-pdf", "pdf-to-jpg", "jpg-to-pdf"],
+    },
+    Page {
+        slug: "compress-pdf",
+        from: "pdf",
+        to: "pdf",
+        title: "Compress a PDF and keep its text sharp: Transfigure",
+        description: "Make a PDF smaller in your browser by packing its pictures tighter. The text stays text, and the file never leaves your device. Free, no account.",
+        heading: "Compress a PDF, text untouched",
+        facts: "The file is made smaller here, on this device.",
+        lede: "For a PDF that is too big to send. Photos and scans inside it shrink to what a printed page needs, and the words are left alone.",
+        about: [
+            "Often holds photos at several times the detail that paper or a screen can show.",
+            "The same pages with lighter pictures. It looks the same at normal size, and less sharp if you zoom far into a photo.",
+        ],
+        ledger: &[
+            (
+                "Pictures",
+                "Reduced to 150 dots an inch and saved as JPEG, but only where that makes them smaller.",
+            ),
+            (
+                "Text and drawings",
+                "Not touched. Letters stay sharp at any zoom, and can still be searched and copied.",
+            ),
+            (
+                "What stays as it is",
+                "Pictures for four-colour printing, JPEG 2000 pictures, and drawings with few colours.",
+            ),
+            (
+                "Left-overs",
+                "Things in the file that no page uses any more are dropped.",
+            ),
+            (
+                "If nothing can be saved",
+                "A PDF that is mostly text may hardly shrink. You never get one that is larger.",
+            ),
+        ],
+        samples: &["Harbour walk.pdf"],
+        questions: &[
+            (
+                "How do I get it under a size limit?",
+                "Open the formats and type the limit, such as “pdf 2 MB”. The pictures are reduced until it fits, and if it can’t fit, the page says how small it gets.",
+            ),
+            (
+                "Will my scans still be readable?",
+                "At 150 dots an inch, ordinary print reads well. Look at the result before you send it, above all if the writing is tiny.",
+            ),
+            (
+                "Why did my file hardly change?",
+                "It has few pictures, or they were small already. Text takes little room, and there’s nothing in it to throw away.",
+            ),
+            (
+                "Can I compress several at once?",
+                "Yes. Each gets its own smaller copy, and you can save them all as one .zip.",
+            ),
+            (
+                "Does it change the original?",
+                "No. You get a new file, and the one you chose stays as it was.",
+            ),
+        ],
+        related: &["merge-pdf", "pdf-to-jpg", "png-to-pdf"],
+    },
+    Page {
+        slug: "pdf-to-jpg",
+        from: "pdf",
+        to: "jpg",
+        title: "Convert PDF to JPG, a picture for each page: Transfigure",
+        description: "Turn every page of a PDF into a JPG in your browser, sharp enough to print. Pick the pages you want. Nothing is uploaded. Free, no account.",
+        heading: "PDF to JPG, a picture for each page",
+        facts: "Pages are drawn on your own device.",
+        lede: "For slides, chat or a website that only takes pictures. Every page becomes a .jpg, or only the ones you pick.",
+        about: [
+            "Pages with text, drawings and photos, which stay sharp at any size. Not everything can show one.",
+            "One flat picture. It opens anywhere, but the words in it can’t be selected any more.",
+        ],
+        ledger: &[
+            (
+                "Each page",
+                "Becomes a .jpg of its own, named after the file and the page number.",
+            ),
+            (
+                "How sharp",
+                "Drawn at 200 dots an inch, so an A4 page is 1,654 by 2,339 pixels. Enormous pages are drawn smaller, to fit in memory.",
+            ),
+            (
+                "Fonts",
+                "The ones inside the PDF. If it relies on a font it doesn’t hold, one with letters of the same width stands in.",
+            ),
+            (
+                "Notes and forms",
+                "Filled-in answers and marks on the page are drawn as they look in a reader.",
+            ),
+            ("Links", "Gone, because a picture can’t hold any."),
+        ],
+        samples: &["Harbour walk.pdf"],
+        questions: &[
+            (
+                "Can I convert only some pages?",
+                "Yes. All of them are shown when you add the file. Pick one you don’t need and choose “Leave out”.",
+            ),
+            (
+                "Should I use .png instead?",
+                "For pages of text or line drawings, yes: the letters have cleaner edges. For photos .jpg is much smaller.",
+            ),
+            (
+                "Can I get the photos out of the PDF as they were?",
+                "No. You get pictures of whole pages, not the separate photos on them.",
+            ),
+            (
+                "What if the PDF is locked?",
+                "The page asks for the password, uses it for that file and forgets it.",
+            ),
+            (
+                "How do I save them all?",
+                "One press. Several pages are saved together as one .zip.",
+            ),
+        ],
+        related: &["merge-pdf", "compress-pdf", "heic-to-jpg"],
     },
     Page {
         slug: "heic-to-pdf",
@@ -734,7 +922,7 @@ pub static PAGES: &[Page] = &[
                 "They share one .pdf, a page each, in the order of the list.",
             ),
         ],
-        sample: "IMG_2041.heic",
+        samples: &["IMG_2041.heic"],
         questions: &[
             (
                 "Do I get one PDF or one for each photo?",
@@ -791,7 +979,7 @@ pub static PAGES: &[Page] = &[
                 "Much bigger than the .heic. You see both sizes before you save.",
             ),
         ],
-        sample: "IMG_2043.heic",
+        samples: &["IMG_2043.heic"],
         questions: &[
             (
                 "Why is the .png so much bigger?",
@@ -851,7 +1039,7 @@ pub static PAGES: &[Page] = &[
                 "They come along. The place and the owner’s name are left out.",
             ),
         ],
-        sample: "Pier.jpg",
+        samples: &["Pier.jpg"],
         questions: &[
             (
                 "Will the picture look better?",
@@ -902,7 +1090,7 @@ pub static PAGES: &[Page] = &[
             ("Date and camera", "Come along, if the .png has them."),
             ("The size", "You see both sizes before you save."),
         ],
-        sample: "Plot plan.png",
+        samples: &["Plot plan.png"],
         questions: &[
             (
                 "Is it really lossless?",
@@ -959,7 +1147,7 @@ pub static PAGES: &[Page] = &[
                 "Reduced first, and the largest icon is 256 pixels.",
             ),
         ],
-        sample: "Flower icon.png",
+        samples: &["Flower icon.png"],
         questions: &[
             (
                 "Can I choose the sizes?",
@@ -1012,7 +1200,7 @@ pub static PAGES: &[Page] = &[
             ),
             ("Surround", "Mixed down to stereo, and the page says so."),
         ],
-        sample: "Choir rehearsal.flac",
+        samples: &["Choir rehearsal.flac"],
         questions: &[
             (
                 "Will it sound worse than the .flac?",
@@ -1065,7 +1253,7 @@ pub static PAGES: &[Page] = &[
             ),
             ("Surround", "Mixed down to stereo, and the page says so."),
         ],
-        sample: "Choir rehearsal.ogg",
+        samples: &["Choir rehearsal.ogg"],
         questions: &[
             (
                 "Will the .mp3 be bigger than the .ogg?",
@@ -1125,7 +1313,7 @@ pub static PAGES: &[Page] = &[
                 "Stays a picture. It can be read, but not searched or selected.",
             ),
         ],
-        sample: "Allotment scan.tiff",
+        samples: &["Allotment scan.tiff"],
         questions: &[
             (
                 "How many pages will I get?",
@@ -1185,7 +1373,7 @@ pub static PAGES: &[Page] = &[
                 "Kept as it is and counted, because a spreadsheet may run text that begins with = or @ when it opens the file.",
             ),
         ],
-        sample: "Plot log.json",
+        samples: &["Plot log.json"],
         questions: &[
             (
                 "My JSON isn’t a list of records. What happens?",
@@ -1242,7 +1430,7 @@ pub static PAGES: &[Page] = &[
                 "Stays text. A cell that begins with = is never run as a formula.",
             ),
         ],
-        sample: "Seed order.csv",
+        samples: &["Seed order.csv"],
         questions: &[
             (
                 "Why did a whole column stay as text?",
@@ -1302,7 +1490,7 @@ pub static PAGES: &[Page] = &[
                 "Written plainly, so £3.20 becomes 3.2. A format that only pads with zeros, such as 00042, keeps its zeros.",
             ),
         ],
-        sample: "Plot sheets.xlsx",
+        samples: &["Plot sheets.xlsx"],
         questions: &[
             (
                 "Can I get just one sheet?",

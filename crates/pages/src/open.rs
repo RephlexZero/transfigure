@@ -22,6 +22,8 @@ pub struct Source {
     pub places: HashMap<Vec<u8>, Object>,
     /// It took a password to open.
     pub locked: bool,
+    /// Signatures were taken off.
+    pub signed: bool,
 }
 
 impl Source {
@@ -91,6 +93,7 @@ impl Source {
             pages,
             places,
             locked: opened,
+            signed: false,
         })
     }
 }

@@ -68,9 +68,10 @@
   [data-kind=sheet] .pick>.word{top:0;left:calc(var(--pw) - var(--rl));width:auto}
   .picking .art{z-index:50}
   /* pages to put in order need the room, however many files they come from */
-  .sheet.leaves,.sheet.many.leaves{--maxw:100vw;--maxh:46svh;--rl:27vw;--rr:0px;--foot:58px;--rt:calc(var(--band) + var(--ph) - 30px);--sh:calc(var(--rt) + 30px + 128px);--wl:calc(27vw + 14px);--bw:calc(100vw - var(--wl) - 16px);--bh:calc((var(--sh) - var(--band) - var(--ph) - var(--foot) - 4px)/.9)}
+  .sheet.leaves,.sheet.many.leaves{--maxw:100vw;--ph:min(46svh,84vw);--rl:27vw;--rr:0px;--foot:58px;--rt:calc(var(--band) + var(--ph));--sh:calc(var(--rt) + 128px);--wl:calc(27vw + 14px);--bw:calc(100vw - var(--wl) - 16px);--bh:calc((var(--sh) - var(--band) - var(--ph) - var(--foot) - 4px)/.9)}
   .leaves .pick>.word{top:0;left:0;width:100%}
-  .hold{gap:0 16px;font-size:1rem}
+  .hold{gap:0 14px;font-size:1rem}
+  .hold input{width:2.9em}.hold label span{position:absolute;clip-path:inset(50%)}
   .many .title{margin-top:14px}
   .many .reds .plate-out{--tx:-16px;--ty:-.24em}
   .many .links{order:5}.many .list{order:6;padding-bottom:16px}

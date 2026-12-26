@@ -9,6 +9,7 @@ use wasm_bindgen::prelude::Closure;
 use crate::bench::Bench;
 use crate::dom::{self, el, escaped, icon, known, set, style};
 use crate::state::{ARCHIVES, Look, Title};
+use crate::words::fixed;
 
 /// Lets a long name break after `_`, `-` and `.`.
 fn soft(name: &str) -> String {
@@ -118,7 +119,7 @@ pub fn drive(bench: Bench) {
         };
         let to = |share: f64, time: String| {
             style(&b, "--t", &time);
-            style(&b, "--p", &format!("{share:.1}"));
+            style(&b, "--p", &fixed(share, 1));
         };
         match (running, whole, step) {
             (false, ..) => to(0.0, "0s".into()),

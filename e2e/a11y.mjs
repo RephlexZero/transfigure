@@ -3,6 +3,7 @@
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { browser, check, finished, main, place, started } from "./lib.mjs";
+import { pdf } from "./pdf.mjs";
 import { serve } from "./serve.mjs";
 
 const axe = readFileSync(createRequire(import.meta.url).resolve("axe-core/axe.min.js"), "utf8");
@@ -50,6 +51,17 @@ const STATES = {
     await main(page).click();
     await page.waitForSelector(".fault");
   },
+  "a locked file": async (page) => {
+    await place(page, ["e2e/files/userpw.pdf"], "pdf");
+    await main(page).click();
+    await page.waitForSelector(".fault input[type=password]");
+  },
+  "pages in order": async (page) => {
+    await place(page, [pdf("a", 3), pdf("b", 2)], "pdf");
+    await page.locator(".page").nth(2).click();
+    await page.getByRole("button", { name: "Turn" }).click();
+    await page.waitForSelector(".page img");
+  },
   files: (page) => place(page, many),
   "files done": async (page) => {
     await place(page, many);
@@ -91,6 +103,7 @@ try {
     await look(`loading, ${colorScheme}`, desk, null, "", (page) => page.route("**/a/app-*.wasm", () => {}));
     await look(`failed loading, ${colorScheme}`, desk, null, "", (page) => page.route("**/a/app-*.wasm", (route) => route.abort()));
     await look(`forced colours, ${colorScheme}`, { ...desk, forcedColors: "active" }, STATES["files done"]);
+    await look(`forced colours with pages, ${colorScheme}`, { ...desk, forcedColors: "active" }, STATES["pages in order"]);
   }
 } finally {
   await chrome.close();

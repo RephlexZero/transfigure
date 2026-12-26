@@ -1,0 +1,8 @@
+A stand-in for wasm-streams 0.4.2 by Mattias Buelens
+(https://github.com/MattiasBuelens/wasm-streams), MIT or Apache-2.0 licence.
+None of its code is here, only the names of what Leptos calls.
+
+Leptos streams the bodies of server functions with it. This site has no server
+and no server functions, so nothing reaches these calls, but the original
+exports classes to JavaScript, which keeps all of it in the app that everyone
+downloads. Calling one of them stops with an error.

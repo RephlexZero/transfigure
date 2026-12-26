@@ -1,7 +1,7 @@
 //! Everything that happens: files in, conversions, results out.
 
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::VecDeque;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
@@ -16,12 +16,13 @@ use web_sys::js_sys;
 use crate::dom::{self, focus_main};
 use crate::engine::{self, Held, Made, Source, Work};
 use crate::face::{self, Face, Shown, Url};
+use crate::few::{self, Bag, Map};
 use crate::state::{ARCHIVES, Act, FileId, Key, Outcome, Phase, State};
 use crate::words::{Typed, counted, split, typed};
 use crate::{early, prefs};
 
 /// What was on the bench before it was cleared, to be put back.
-type Cleared = (State, BTreeMap<FileId, Blobs>, Vec<Made>);
+type Cleared = (State, Map<FileId, Blobs>, Vec<Made>);
 type Look = ArcRwSignal<Option<Shown>>;
 type Sheet = ArcRwSignal<Option<Arc<Url>>>;
 
@@ -46,15 +47,15 @@ enum Which {
 #[derive(Clone, Copy)]
 pub struct Bench {
     pub state: RwSignal<State>,
-    blobs: StoredValue<BTreeMap<FileId, Blobs>>,
+    blobs: StoredValue<Map<FileId, Blobs>>,
     bound: StoredValue<Vec<Made>>,
     next: StoredValue<FileId>,
     /// Goes up with every start and stop, so that late work can tell.
     run: StoredValue<u32>,
     /// Milliseconds a byte for each pair, from files already finished.
-    rates: StoredValue<BTreeMap<(Id, Id), f64>>,
+    rates: StoredValue<Map<(Id, Id), f64>>,
     /// The output last chosen for each format.
-    outputs: StoredValue<BTreeMap<String, String>>,
+    outputs: StoredValue<Map<String, String>>,
     back: StoredValue<Option<Cleared>>,
     /// One line for everyone, or only for screen readers.
     pub status: RwSignal<(String, bool)>,
@@ -63,11 +64,11 @@ pub struct Bench {
     /// A format the pointer rests on, shown but not chosen.
     pub trying: RwSignal<Option<Id>>,
     /// Files whose result has no picture of itself.
-    plain: RwSignal<BTreeSet<FileId>>,
+    plain: RwSignal<Bag<FileId>>,
     /// PDFs whose pages are being counted, or were.
-    counted: StoredValue<BTreeSet<FileId>>,
+    counted: StoredValue<Bag<FileId>>,
     /// Small pictures of pages, and those still to be drawn.
-    leaves: StoredValue<BTreeMap<(FileId, u32), Sheet>>,
+    leaves: StoredValue<Map<(FileId, u32), Sheet>>,
     undrawn: StoredValue<Vec<(FileId, u32)>>,
     drawing: StoredValue<bool>,
     /// Someone wants to see the pages, not just their numbers.
@@ -115,9 +116,16 @@ fn write(id: &str, text: &str) {
     }
 }
 
+fn apart() -> bool {
+    dom::find("body[data-samples=compress-pdf]").is_some()
+}
+
 impl Bench {
     pub fn new() -> Self {
-        let mut state = State::default();
+        let mut state = State {
+            apart: apart(),
+            ..State::default()
+        };
         if let Some(quality) = prefs::load("quality").and_then(|v| v.parse().ok())
             && (10..=100).contains(&quality)
         {
@@ -525,7 +533,7 @@ impl Bench {
         };
         let Some(shown) = shown else {
             return self.plain.update(|plain| {
-                plain.insert(id);
+                plain.add(id);
             });
         };
         // It may have been converted again meanwhile.
@@ -557,7 +565,7 @@ impl Bench {
                 continue;
             }
             self.counted.update_value(|c| {
-                c.insert(id);
+                c.add(id);
             });
             spawn_local(self.count(id));
         }
@@ -583,7 +591,7 @@ impl Bench {
             f.pages = None;
         });
         self.counted.update_value(|c| {
-            c.insert(id);
+            c.add(id);
         });
         spawn_local(async move {
             let Some(source) = self.source(id) else {
@@ -637,7 +645,7 @@ impl Bench {
     fn sheet(self, file: FileId, page: u32) -> Sheet {
         let made = self
             .leaves
-            .try_update_value(|all| all.entry((file, page)).or_default().clone());
+            .try_update_value(|all| all.or_default((file, page)).clone());
         made.unwrap_or_default()
     }
 
@@ -852,9 +860,9 @@ impl Bench {
             s.remove(&ids);
         });
         self.blobs
-            .update_value(|all| all.retain(|id, _| !ids.contains(id)));
+            .update_value(|all| all.retain(|id| !ids.contains(id)));
         self.leaves
-            .update_value(|all| all.retain(|(id, _), _| !ids.contains(id)));
+            .update_value(|all| all.retain(|(id, _)| !ids.contains(id)));
         focus_main();
     }
 
@@ -867,7 +875,7 @@ impl Bench {
         if count == 0 {
             return;
         }
-        self.leaves.update_value(BTreeMap::clear);
+        self.leaves.update_value(few::Map::clear);
         self.undrawn.update_value(Vec::clear);
         self.leafing.set(false);
         let blobs = self.blobs.try_update_value(std::mem::take);
@@ -879,6 +887,7 @@ impl Bench {
             },
             archive: old.archive,
             cleared: count,
+            apart: old.apart,
             ..State::default()
         });
         self.back.set_value(Some((
@@ -971,7 +980,7 @@ impl Bench {
         self.show(Key::File(id));
         if let Some(Key::Group(format)) = group {
             self.state.update(|s| {
-                s.open.insert(format);
+                s.open.add(format);
             });
         }
         let smooth = !self.still.get_untracked();

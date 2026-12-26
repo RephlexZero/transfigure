@@ -177,18 +177,18 @@ html:not(.js) :is(.go,.links,.pause,#pairs,.menu-btn,#formats,#cuts,.log,#wire-l
 /* the pages of a PDF, with what can be done to the one that is picked */
 .strip{display:flex!important;flex-direction:column;background:var(--paper)}
 .pages{flex:1;min-height:0;display:grid;gap:4px;grid-template-columns:repeat(var(--fc),1fr);align-content:start;overflow-y:auto;overscroll-behavior:contain;padding:4px 0}
-.page{position:relative;aspect-ratio:.74;overflow:clip;isolation:isolate;background:var(--blue);color:var(--on-plate);content-visibility:auto}
+.page{position:relative;aspect-ratio:.74;overflow:clip;background:var(--blue);color:var(--on-plate);content-visibility:auto}
 .page img{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;background:#fff;transition:rotate .2s var(--glide),opacity .18s}
 .page .duo{object-fit:contain}
 .page[data-turn="90"] img{rotate:90deg;scale:.74}.page[data-turn="180"] img{rotate:180deg}.page[data-turn="270"] img{rotate:270deg;scale:.74}
 .page:is(:hover,[aria-selected=true]) .peek{opacity:1}
 .page b{position:absolute;left:8px;bottom:6px;font-size:1.75rem;line-height:1;letter-spacing:-.05em}
 .page:has(img) b{left:0;bottom:0;padding:3px 7px 5px;background:var(--blue);font-size:1.0625rem;letter-spacing:-.03em}
-.page .from{position:absolute;inset:0 0 auto;z-index:1;padding:4px 7px;background:var(--blue);font-size:.8125rem;font-weight:700;line-height:1.25;text-align:left;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.page .from{position:absolute;inset:0 0 auto;padding:4px 7px;background:var(--blue);font-size:.8125rem;font-weight:700;line-height:1.25;text-align:left;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .page[aria-selected=true]::after{content:"";position:absolute;inset:0;border:5px solid var(--ink)}
 .page[aria-selected=true] b{background:var(--ink);color:var(--on-ink);left:0;bottom:0;padding:3px 9px 7px 11px}
 .page.over{box-shadow:-6px 0 0 var(--red)}
-.page:focus-visible{outline-offset:-8px;outline-color:var(--on-ink)}
+.pages:focus-visible{outline-offset:-4px}.pages:focus-visible [aria-selected=true]{outline:3px solid var(--on-ink);outline-offset:-8px}
 .more-pages{grid-column:1/-1;height:1px}
 .hold{flex:none;display:flex;flex-wrap:wrap;align-items:center;gap:0 20px;min-height:52px;padding:2px var(--edge);background:var(--slab);color:var(--on-slab);font-size:1.0625rem}
 .hold :is(button,label){min-height:48px;display:inline-flex;align-items:center;gap:8px;font-weight:800;letter-spacing:-.02em}
@@ -250,4 +250,4 @@ html:not(.js) :is(.go,.links,.pause,#pairs,.menu-btn,#formats,#cuts,.log,#wire-l
 .fault :focus-visible{outline-color:#fff}
 .unlock{display:flex;gap:10px;flex-wrap:wrap}
 .unlock input{flex:1 1 9rem;min-width:0;max-width:18rem;min-height:48px;padding:0 14px;border:0;background:#fff;color:#00212d;font-size:1.0625rem}
-.unlock button{min-height:48px;padding:0 18px 2px;background:var(--red);color:var(--on-plate);font-size:1.125rem;font-weight:800;letter-spacing:-.025em}
+.unlock button{min-height:48px;padding:0 18px 2px;background:var(--red);color:var(--on-plate);font-size:1.1875rem;font-weight:800;letter-spacing:-.025em}

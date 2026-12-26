@@ -3,9 +3,13 @@
     "before": 53044,
     "after": 99881
   },
+  "compress-pdf": {
+    "before": 645217,
+    "after": 162913
+  },
   "csv-to-xlsx": {
     "before": 170,
-    "after": 5919
+    "after": 5916
   },
   "flac-to-mp3": {
     "before": 40073,
@@ -43,6 +47,10 @@
     "before": 252,
     "after": 23293
   },
+  "merge-pdf": {
+    "before": 668015,
+    "after": 652271
+  },
   "mp3-to-wav": {
     "before": 145102,
     "after": 793880
@@ -54,6 +62,11 @@
   "ogg-to-mp3": {
     "before": 20694,
     "after": 24487
+  },
+  "pdf-to-jpg": {
+    "before": 645217,
+    "after": 499163,
+    "files": 3
   },
   "png-to-ico": {
     "before": 10486,

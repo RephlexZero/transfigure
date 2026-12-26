@@ -509,3 +509,53 @@ fn a_lock_written_into_the_trailer_opens_as_well() {
     let doc = Document::load_mem(&made[0].1).expect("loads");
     assert!(!doc.is_encrypted() && doc.page_iter().count() > 0);
 }
+
+#[test]
+fn a_signature_goes_only_when_the_file_changes() {
+    let mut doc = sample("s", 2);
+    let page = doc.page_iter().next().expect("a page");
+    let mark = doc.add_object(dictionary! {
+        "Type" => "Sig", "Filter" => "Adobe.PPKLite",
+        "ByteRange" => vec![0.into(), 1.into(), 2.into(), 3.into()],
+    });
+    let field = doc.add_object(dictionary! {
+        "Type" => "Annot", "Subtype" => "Widget", "FT" => "Sig", "V" => mark, "P" => page,
+        "T" => Object::string_literal("sign here"),
+        "Rect" => vec![0.into(), 0.into(), 9.into(), 9.into()],
+    });
+    let form = dictionary! { "Fields" => vec![field.into()], "SigFlags" => 3 };
+    doc.catalog_mut().expect("a catalog").set("AcroForm", form);
+    doc.get_dictionary_mut(page)
+        .expect("a page")
+        .set("Annots", vec![field.into()]);
+    doc.compress();
+    let signed = bytes(doc);
+    let has = |file: &[u8]| {
+        let doc = open(file);
+        let mut all = doc.objects.values();
+        all.any(|o| {
+            o.as_dict()
+                .is_ok_and(|d| d.has(b"ByteRange") || d.has(b"SigFlags"))
+        })
+    };
+    assert!(has(&signed));
+    let told = |r: &Report| r.notes.iter().any(|n| n.code == Code::SignaturesRemoved);
+    let turned = Job {
+        order: order(&[(0, 0, 90), (0, 1, 0)]).order,
+        ..as_they_are()
+    };
+    let every = Job {
+        options: Options {
+            shape: Shape::EveryPage,
+            ..as_they_are().options
+        },
+        ..Job::default()
+    };
+    for job in [&turned, &order(&[(0, 1, 0), (0, 0, 0)]), &every] {
+        let (made, report) = run(&[("a.pdf", &signed)], "pdf", job).expect("made");
+        assert!(told(&report) && made.iter().all(|(_, file)| !has(file)));
+    }
+    let (made, report) = run(&[("a.pdf", &signed)], "pdf", &as_they_are()).expect("made");
+    assert_eq!(report.untouched, has(&made[0].1));
+    assert_eq!(report.untouched, !told(&report));
+}

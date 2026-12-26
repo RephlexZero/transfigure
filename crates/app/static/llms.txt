@@ -20,7 +20,8 @@ API and no backend: all conversion happens client-side in WebAssembly.
 
 - Images: HEIC/HEIF (iPhone photos), JPG, PNG, WebP, GIF, BMP, TIFF, ICO, SVG, QOI, TGA, DDS, HDR, EXR → JPG, PNG, WebP, AVIF, PDF, GIF, BMP, TIFF, ICO, QOI, TGA (EXIF orientation and colour profiles applied; the date and camera are kept, the location, owner and serial numbers are not)
 - Audio: MP3, M4A (AAC and ALAC), AAC, WAV, FLAC, OGG Vorbis, Opus, AIFF, CAF → MP3, WAV, FLAC, with the tags and the cover
-- Documents: DOCX, ODT, RTF, EPUB, PDF (text extraction), Markdown, HTML, TXT → PDF, DOCX, HTML, Markdown, TXT, in any alphabet, preserving headings, emphasis, links, lists, tables, footnotes and pictures
+- Documents: DOCX, ODT, RTF, EPUB, PDF, Markdown, HTML, TXT → PDF, DOCX, HTML, Markdown, TXT, in any alphabet, preserving headings, emphasis, links, lists, tables, footnotes and pictures; a PDF is rebuilt from where its words sit, without its pictures
+- PDF pages: merge, split, reorder, rotate, delete and compress PDFs, open locked ones with their password, and turn pages into JPG, PNG or WebP
 - Spreadsheets: XLSX, XLS, ODS, CSV (comma or semicolon), TSV, JSON records → XLSX, CSV, JSON, TSV; every sheet is converted
 - Structured data: JSON ↔ YAML ↔ TOML ↔ XML
 - Encoding: any file ↔ Base64

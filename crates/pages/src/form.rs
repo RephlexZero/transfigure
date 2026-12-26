@@ -93,6 +93,40 @@ fn look(
     keep
 }
 
+/// Takes the digital signatures off, and says whether there were any. One
+/// vouches for the exact bytes it was made for, so on any other file it is
+/// only a warning.
+pub fn unsign(doc: &mut Document) -> bool {
+    let signs = |field: &Dictionary| dict(doc, field, b"V").is_some_and(|v| v.has(b"ByteRange"));
+    let signed: Vec<ObjectId> = doc
+        .objects
+        .iter()
+        .filter(|(_, o)| o.as_dict().is_ok_and(signs))
+        .map(|(id, _)| *id)
+        .collect();
+    for id in &signed {
+        if let Ok(field) = doc.get_dictionary_mut(*id) {
+            field.remove(b"V");
+            field.remove(b"Lock");
+        }
+    }
+    if let Ok(catalog) = doc.catalog_mut() {
+        catalog.remove(b"Perms");
+        let form = catalog.get(b"AcroForm").and_then(Object::as_reference);
+        let form = match form {
+            Ok(id) => doc.get_dictionary_mut(id).ok(),
+            Err(_) => doc
+                .catalog_mut()
+                .ok()
+                .and_then(|c| c.get_mut(b"AcroForm").ok()?.as_dict_mut().ok()),
+        };
+        if let Some(form) = form {
+            form.remove(b"SigFlags");
+        }
+    }
+    !signed.is_empty()
+}
+
 /// A field without the boxes that were left out.
 pub fn field(doc: &Document, field: &Dictionary, kept: &HashSet<ObjectId>) -> Dictionary {
     let mut field = field.clone();
