@@ -36,7 +36,7 @@ Photos are turned the right way up and their colours converted to sRGB. JPG, PNG
 
 A workbook with several sheets becomes one CSV per sheet, and a TIFF with several pages one picture per page. When something can’t be carried over, the result says what was lost; when the result would be damaged, the conversion is refused with the reason.
 
-Batch conversion is supported — drop multiple files or whole folders at once and convert them all in a single click. Files convert in parallel in background workers and a run can be cancelled. Images can be scaled down to a longest side, and results are previewed next to the original. Converted files can be downloaded individually or packaged as a ZIP, tar.gz, tar.xz or 7z archive (duplicate names get numbered).
+Batch conversion is supported — drop multiple files or whole folders at once and convert them all in a single click. Files convert in parallel in background workers and a run can be cancelled. Pictures can be scaled down to a longest side or kept under a size, and a line slides between the original and the result. “Looks the same” and the like come from comparing the two pictures, not from the quality asked for. Converted files can be downloaded individually or packaged as a ZIP, tar.gz, tar.xz or 7z archive (duplicate names get numbered).
 
 ---
 
@@ -64,9 +64,10 @@ transfigure/
 │   ├── converter/      # Readers and writers; each engine is one Cargo feature
 │   ├── paper/          # The PDF writer
 │   ├── engine/         # The WebAssembly face of converter and paper, built once per engine
-│   ├── app/            # The page: Leptos in src/, scripts and workers in js/, styles/, files served as they are in static/
+│   ├── app/            # The converter on the page: Leptos in src/, scripts and workers in js/, styles/, files served as they are in static/
+│   ├── site/           # Every page as HTML: the start, one for each popular conversion, licences; and the sample files
 │   ├── check/          # Runs conversions natively, along the same routes as the page, for tests
-│   ├── xtask/          # Builds the site
+│   ├── xtask/          # Builds the site, and checks the live one
 │   └── og-gen/         # Draws the picture shown in link previews
 ├── packs/              # Fonts for PDFs, fetched when a document needs them
 ├── vendor/             # Patched copies of dependencies, each with its CHANGES.txt
@@ -92,7 +93,9 @@ Built engines are kept in `~/.cache/transfigure-engines` and reused while nothin
 
 ### Test in a browser
 
-`npm run e2e:engines` tries what can go wrong with the engines: a lost download, a crash, stopping, no workers, no connection. `e2e:pictures`, `e2e:sound` and `e2e:documents` cover what the browser itself does for each: drawing SVGs, decoding surround and HE-AAC, and fetching fonts. `CHROME` names the browser to run, and is needed wherever Google Chrome stable isn't installed:
+`npm run e2e:engines` tries what can go wrong with the engines: a lost download, a crash, stopping, no workers, no connection. `e2e:pictures`, `e2e:sound` and `e2e:documents` cover what the browser itself does for each: drawing SVGs, decoding surround and HE-AAC, and fetching fonts. `e2e:bench` uses the page as a visitor does, by mouse and by keyboard, and holds the layout to its measurements. `e2e:poster` checks that the original and the result shown are the real ones, `e2e:a11y` runs axe over every state, and `e2e:site` covers the pages: without JavaScript, offline, their links, their sizes and the count of requests. The example sizes on the conversion pages are measured: after a change to a converter, `npm run e2e:site -- dist measured --write` writes the new ones down.
+
+`CHROME` names the browser to run, and is needed wherever Google Chrome stable isn't installed:
 
 ```sh
 CHROME=/usr/bin/google-chrome-beta npm run e2e:engines
@@ -103,6 +106,10 @@ Returning visitors run the old service worker first. After a release build, this
 ```sh
 CHROME=/usr/bin/google-chrome-beta npm run e2e:upgrade -- path/to/old-dist
 ```
+
+### Deploy
+
+A push to `main` runs every check, then puts up the build that was checked. Before that, `cargo xtask carry https://transfigure.ing` adds the files of the live build, for tabs still open on it; afterwards `cargo xtask live https://transfigure.ing` compares each page with what was built and reports any script, cookie or header added on the way.
 
 ### Test the converter
 
@@ -143,4 +150,4 @@ uv run crates/converter/tests/fixtures/generate.py
 
 ## License
 
-Licensed under GNU Affero General Public License v3.0 only (AGPL-3.0-only). See [LICENSE](LICENSE). The licences of everything it is built with are written to `licences.txt` in each build.
+Licensed under GNU Affero General Public License v3.0 only (AGPL-3.0-only). See [LICENSE](LICENSE). The licences of everything it is built with are on the `/licences` page of each build.

@@ -2,13 +2,18 @@
   "private": true,
   "license": "AGPL-3.0-only",
   "scripts": {
+    "e2e:a11y": "node e2e/a11y.mjs",
+    "e2e:bench": "node e2e/bench.mjs",
     "e2e:documents": "node e2e/documents.mjs",
     "e2e:engines": "node e2e/engines.mjs",
     "e2e:pictures": "node e2e/pictures.mjs",
+    "e2e:poster": "node e2e/poster.mjs",
+    "e2e:site": "node e2e/site.mjs",
     "e2e:sound": "node e2e/sound.mjs",
     "e2e:upgrade": "node e2e/upgrade.mjs"
   },
   "devDependencies": {
+    "axe-core": "4.13.0",
     "playwright-core": "1.66.1",
     "wrangler": "4.173.1"
   }

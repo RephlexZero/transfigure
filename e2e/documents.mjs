@@ -42,7 +42,7 @@ try {
     });
     await until(page, async () => (await Promise.all((await caches.keys()).map(async (n) => (await (await caches.open(n)).keys()).map((r) => r.url)))).flat().some((u) => /\/xml-|\/webp-/.test(u)));
     const before = await usual();
-    check(before.every((f) => f.startsWith("LiberationSans-")), `only the usual fonts are kept unasked: ${before}`);
+    check(before.length === 4 && before.every((f) => /^(LiberationSans|Carlito)-(Regular|Bold)$/.test(f)), `only the usual fonts are kept unasked: ${before}`);
     await convert(page, [md("greek.md", "日本語です\n")], "pdf");
     await context.setOffline(true);
     await page.close();

@@ -51,8 +51,13 @@ const SAMPLES: &[&str] = &[
     "Open day.pdf",
 ];
 
-/// The fonts that most PDFs need.
-const USUAL: &[&str] = &["LiberationSans-Regular", "LiberationSans-Bold"];
+/// The fonts that most PDFs need: those of plain documents, and of Word's own default for many years.
+const USUAL: &[&str] = &[
+    "LiberationSans-Regular",
+    "LiberationSans-Bold",
+    "Carlito-Regular",
+    "Carlito-Bold",
+];
 
 /// The host refuses files above 25 MiB; ours stay well below.
 const LARGEST: u64 = 20 << 20;
@@ -165,6 +170,7 @@ pub fn build(dist: &Path, only: Option<Vec<String>>) -> Outcome {
     let mut manifest = json!({
         "app": app,
         "worker": script("worker"),
+        "port": script("port"),
         "press": script("press"),
         "engines": modules,
         "cuts": a.add("cuts", "jpg", &fs::read("crates/site/cuts.jpg")?)?,

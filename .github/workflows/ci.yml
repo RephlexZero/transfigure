@@ -72,6 +72,26 @@ jobs:
       - name: Deploys and offline use
         run: npm run e2e:upgrade
 
+      - name: The page in use
+        run: npm run e2e:bench
+
+      - name: The poster
+        run: npm run e2e:poster
+
+      - name: Accessibility
+        run: npm run e2e:a11y
+
+      - name: The pages
+        run: npm run e2e:site
+
+      # A deploy puts up this very build.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist
+          path: dist
+          retention-days: 7
+          if-no-files-found: error
+
   python:
     name: Python lint (ruff, ty)
     runs-on: ubuntu-latest

@@ -26,13 +26,20 @@ export function hire() {
   return worker;
 }
 
-/** Have `press.js` do something with a picture. */
-export function press(job, blob, more = {}) {
-  return new Promise((ok, no) => {
-    const id = ++last;
-    orders.set(id, { ok, no });
-    hire().postMessage({ id, job, blob, ...more });
-  });
+/** Have `press.js` do something with a picture. Where it can't be had, the
+ *  picture is still shown, just not made smaller first. */
+export async function press(job, blob, more = {}) {
+  try {
+    return await new Promise((ok, no) => {
+      const id = ++last;
+      orders.set(id, { ok, no });
+      hire().postMessage({ id, job, blob, ...more });
+    });
+  } catch (e) {
+    if (e !== "press" || job !== "copy") throw e;
+    const { width: w, height: h } = await createImageBitmap(blob);
+    return { w, h };
+  }
 }
 
 /** A colour from the stylesheet. */

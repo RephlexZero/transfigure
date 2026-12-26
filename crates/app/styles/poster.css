@@ -179,6 +179,10 @@ html:not(.js) :is(.go,.links,.pause,#pairs,.menu-btn,#formats,#cuts,.log,#wire-l
 /* the controls printed on the red plate */
 .pick{position:absolute;z-index:3;left:var(--rl);right:var(--rr);top:var(--rt);bottom:0;color:var(--on-plate)}
 .pick>.word{position:absolute;inset:0;width:100%}
+/* the small pictures under the red plate can still be pressed */
+[data-kind=sheet] .pick{pointer-events:none}
+[data-kind=sheet] .pick>*{pointer-events:auto}
+[data-kind=sheet] .pick>.word{top:calc(var(--band) + var(--ph) - var(--rt));height:auto}
 .pick :focus-visible{outline-color:var(--on-plate);outline-offset:-4px}
 .also{position:absolute;left:calc(var(--wl) - var(--rl) - 11px);right:14px;bottom:18px;display:flex;height:52px}
 .also div{display:flex;flex-wrap:wrap;overflow:hidden}

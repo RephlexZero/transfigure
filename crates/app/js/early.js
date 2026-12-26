@@ -7,6 +7,8 @@
   const keep = (s) => ($(s).dataset.start ??= $(s).innerHTML);
   const many = (n, one) => `${n} ${one}${n === 1 ? "" : "s"}`;
   const root = document.documentElement;
+  /** The two formats a conversion page is about. */
+  const home = () => (document.body.dataset.home ?? "").split(" ");
   let pair = [];
   let loaded = 0;
   let depth = 0;
@@ -124,14 +126,13 @@
     if (!holds(e)) return;
     depth = 0;
     e.preventDefault();
-    pair = [];
+    pair = home();
     add(await walk(e.dataTransfer), "drop");
   });
   addEventListener("paste", (e) => {
     const { files } = e.clipboardData ?? {};
-    pair = [];
+    pair = home();
     if (files?.length) add(files, "paste");
-    else if (!e.target.closest?.("input, textarea")) early.text?.(e.clipboardData.getData("text/plain"));
   });
   addEventListener("change", (e) => {
     if (e.target.id !== "picker") return;
@@ -157,7 +158,7 @@
   }
   function press() {
     if (loaded < 0) (early.retry ?? again)();
-    else if (!early.files.length) early.pick(...(document.body.dataset.home ?? "").split(" "));
+    else if (!early.files.length) early.pick(...home());
   }
   addEventListener("error", (e) => e.target.tagName === "SCRIPT" && early.load(-1), true);
 })();

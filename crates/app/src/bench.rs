@@ -745,15 +745,16 @@ impl Bench {
     }
 
     pub fn samples(self) {
-        let body = document().body();
-        let which = body.and_then(|b| b.get_attribute("data-samples"));
-        let which = which.unwrap_or_else(|| "all".into());
+        let said = |name: &str| document().body().and_then(|b| b.get_attribute(name));
+        let which = said("data-samples").unwrap_or_else(|| "all".into());
+        // A conversion page's sample becomes what the page is about.
+        let to = said("data-home").and_then(|h| Some(h.split_once(' ')?.1.to_string()));
         spawn_local(async move {
             let files = engine::samples(&which).await;
             if files.is_empty() {
                 self.say("The samples didn’t load. Check your connection.");
             } else {
-                self.take(files, "pick", None);
+                self.take(files, "pick", to);
             }
         });
     }

@@ -143,11 +143,15 @@ impl Module {
         done(folder)
     }
 
-    fn compile(&self, folder: &Path) -> Outcome {
-        let mut flags = vec!["--cfg".to_string(), "getrandom_backend=\"wasm_js\"".into()];
+    fn flags(&self) -> Vec<&'static str> {
+        let mut flags = vec!["--cfg", "getrandom_backend=\"wasm_js\""];
         if self.simd {
-            flags.extend(["-C".into(), "target-feature=+simd128".into()]);
+            flags.extend(["-C", "target-feature=+simd128"]);
         }
+        flags
+    }
+
+    fn compile(&self, folder: &Path) -> Outcome {
         let opt = match self.opt {
             "s" | "z" => format!("\"{}\"", self.opt),
             number => number.into(),
@@ -161,7 +165,7 @@ impl Module {
             .arg(format!("profile.release.opt-level={opt}"))
             .arg("--config")
             .arg(format!("profile.release.strip={}", !names()))
-            .env("CARGO_ENCODED_RUSTFLAGS", flags.join("\u{1f}"));
+            .env("CARGO_ENCODED_RUSTFLAGS", self.flags().join("\u{1f}"));
         let made = if self.package == "engine" {
             cargo.args(["--features", self.name]);
             "engine"
@@ -191,10 +195,10 @@ impl Module {
     fn fingerprint(&self) -> Outcome<String> {
         let mut hash = Sha256::new();
         hash.update(format!(
-            "{} {} {} {}",
+            "{} {} {:?} {}",
             self.name,
             self.opt,
-            self.simd,
+            self.flags(),
             names()
         ));
         let rustc = Command::new("rustc").arg("-vV").output()?;

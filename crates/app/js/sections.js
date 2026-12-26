@@ -206,7 +206,7 @@ addEventListener("online", net);
 addEventListener("offline", net);
 
 const size = (n) => (n < 1000 ? `${n} B` : n < 1e6 ? `${(n / 1e3).toFixed(n < 1e4 ? 1 : 0)} KB` : `${(n / 1e6).toFixed(1)} MB`);
-const parts = new Map([[manifest.worker, "workers"]]);
+const parts = new Map([manifest.worker, manifest.port].map((url) => [url, "workers"]));
 for (const [name, e] of Object.entries(manifest.engines)) parts.set(e.js, name).set(e.wasm, name);
 for (const [name, url] of Object.entries(packs)) parts.set(url, `font ${name}`);
 const WHAT = [

@@ -20,7 +20,7 @@ jobs:
     uses: ./.github/workflows/ci.yml
 
   deploy:
-    name: Build & Deploy to Cloudflare Pages
+    name: Deploy to Cloudflare Pages
     needs: checks
     runs-on: ubuntu-latest
     permissions:
@@ -42,10 +42,29 @@ jobs:
       - name: Install wrangler, as pinned in package-lock.json
         run: npm ci
 
-      - name: Build
-        run: cargo xtask build
+      - name: The build that was tested
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: dist
+
+      - name: Bring along the files of the live build, for tabs still open on it
+        # A live site that is broken must not keep its mend from going up.
+        continue-on-error: true
+        run: cargo xtask carry https://transfigure.ing
 
       - name: Deploy to Cloudflare Pages
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
         run: npx wrangler pages deploy dist --project-name=transfigure --branch=main
+
+      # Only reports for now: the host adds things of its own, which a deploy
+      # can't change.
+      - name: Is the live site what was built?
+        continue-on-error: true
+        run: |
+          for wait in 15 30 60; do
+            sleep $wait
+            cargo xtask live https://transfigure.ing && exit 0
+          done
+          exit 1

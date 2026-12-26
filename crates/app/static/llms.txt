@@ -4,9 +4,9 @@
 > compiled to WebAssembly. No uploads, no accounts, no tracking, no server —
 > files never leave the user's device. Free forever, open source (AGPL-3.0).
 
-Transfigure is a single-page web app (https://transfigure.ing). There is no
-API and no backend: all conversion happens client-side in WebAssembly, so
-there is nothing to call or crawl beyond the page itself.
+Transfigure is a web app (https://transfigure.ing), with a page for each
+popular conversion, such as https://transfigure.ing/heic-to-jpg. There is no
+API and no backend: all conversion happens client-side in WebAssembly.
 
 ## Key facts
 
@@ -24,7 +24,7 @@ there is nothing to call or crawl beyond the page itself.
 - Spreadsheets: XLSX, XLS, ODS, CSV (comma or semicolon), TSV, JSON records → XLSX, CSV, JSON, TSV; every sheet is converted
 - Structured data: JSON ↔ YAML ↔ TOML ↔ XML
 - Encoding: any file ↔ Base64
-- Images can be scaled down to a chosen longest side
+- Pictures can be scaled down to a chosen longest side, or kept under a file size
 - Batch output: ZIP, TAR.GZ, TAR.XZ, 7Z
 
 ## Docs

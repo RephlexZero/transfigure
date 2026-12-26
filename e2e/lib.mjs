@@ -78,7 +78,8 @@ export async function place(page, files, to) {
   await page.waitForFunction(empty);
   await page.setInputFiles("#picker", files);
   await page.waitForSelector(files.length > 1 ? "[data-row]" : "#stage .pick");
-  for (const all of await page.getByRole("button", { name: "Show all" }).all()) await all.click();
+  const closed = page.locator("#list").getByRole("button", { name: "Show all" });
+  while (await closed.count()) await closed.first().click();
   if (!to) return;
   if (files.length > 1) {
     for (const row of await rows(page)) await row.locator("select").selectOption(to);

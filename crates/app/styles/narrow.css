@@ -20,6 +20,7 @@
   .mast nav{position:absolute;inset:var(--band) 0 auto;margin:0;padding:8px var(--edge) 20px;display:none;flex-direction:column;background:var(--blue);color:var(--on-plate)}
   .mast nav a{min-height:54px;padding:0;font-size:1.875rem;font-weight:800;letter-spacing:-.045em}
   .mast nav :focus-visible{outline-color:var(--on-plate)}
+  .brand{font-size:min(1.5rem,8vw)}
   .menu-btn{display:inline-grid;margin-right:max(-6px,calc((14vw - 44px)/2 - var(--edge)))}
   .menu-btn svg{width:26px;height:26px}
   .menu-btn[aria-expanded=true]+nav{display:flex}
@@ -38,7 +39,7 @@
   .go{order:9;position:sticky;bottom:0;z-index:7;margin-top:auto;padding:10px var(--edge) max(10px,env(safe-area-inset-bottom));background:var(--paper)}
   .links{padding-bottom:10px;min-height:54px}
   .nth{display:inline}
-  .main{font-size:1.5rem;padding-inline:16px}
+  .main{font-size:min(1.5rem,7.6vw);padding-inline:16px}
   .pack select{width:6.6rem;padding:0 30px 0 14px;font-size:1.125rem}
   /* first screen */
   #hero-plates{position:relative;height:min(112vw,52svh);--ph:min(112vw,52svh)}
@@ -64,6 +65,7 @@
     --wl:calc(var(--pw) + 10px);--bw:calc(100vw - var(--wl) - 16px);--bh:calc((var(--sh) - var(--rt) - 22px)/.9)}
   .many .stage .tab,.many .seam svg{display:none}
   .many .also,[data-view=bench] .many .notes{display:none}
+  [data-kind=sheet] .pick>.word{top:0;left:calc(var(--pw) - var(--rl));width:auto}
   .picking .art{z-index:50}
   .many .title{margin-top:14px}
   .many .reds .plate-out{--tx:-16px;--ty:-.24em}

@@ -117,7 +117,8 @@
 .terms h1{font-size:var(--h1);margin-bottom:28px}
 .terms h2{margin:56px 0 20px;font-size:clamp(1.75rem,3vw,2.5rem)}
 .terms p{max-width:44em;margin-bottom:14px}
-.terms ul{columns:22rem;column-gap:40px;font-size:.9375rem;color:var(--soft);overflow-wrap:anywhere}
+.terms h1,.terms p{overflow-wrap:anywhere}
+.terms ul{columns:min(22rem,100%);column-gap:40px;font-size:.9375rem;color:var(--soft);overflow-wrap:anywhere}
 .terms li{break-inside:avoid;padding:3px 0}
 .terms details{border-top:1px solid var(--rule)}
 .terms summary{padding:12px 0;font-weight:700;cursor:pointer;overflow-wrap:anywhere}
