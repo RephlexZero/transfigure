@@ -5,8 +5,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use formats::{
-    Details, Engines, Failure, Fault, Id, Job, Kind, Options, Own, Paper, PaperSize, PaperTurn,
-    Report, Shape, Sniffed, format,
+    Details, Engines, Failure, Fault, Id, Job, Kind, Options, Own, PageRef, Paper, PaperSize,
+    PaperTurn, PdfPictures, Report, Shape, Sniffed, format,
 };
 
 use crate::words::{self, Fix, counted, size, split};
@@ -58,6 +58,10 @@ pub struct File {
     pub seconds: Option<f64>,
     /// How alike the original and the result look, once compared.
     pub like: Option<f64>,
+    /// How many pages a PDF has, once counted.
+    pub pages: Option<u32>,
+    /// What opens it. Only ever kept here.
+    pub password: Option<Arc<str>>,
 }
 
 impl File {
@@ -118,6 +122,13 @@ impl File {
         self.kind() == Some(Kind::Image)
     }
 
+    fn own(&self) -> Own {
+        Own {
+            accept_partial: self.partial,
+            ..Own::default()
+        }
+    }
+
     /// The facts under its name: 2.3 MB, 4032 by 3024.
     pub fn facts(&self) -> String {
         let mut facts = size(self.size);
@@ -126,6 +137,9 @@ impl File {
         }
         if let Some(seconds) = self.seconds {
             facts += &format!(", {}", words::lasting(seconds));
+        }
+        if let Some(pages) = self.pages {
+            facts += &format!(", {}", counted(pages as usize, "page"));
         }
         facts
     }
@@ -144,6 +158,23 @@ pub struct Item {
     pub files: Vec<FileId>,
 }
 
+/// One page on its way into a PDF. The page is counted from 0.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Leaf {
+    pub file: FileId,
+    pub page: u32,
+    /// Clockwise, in degrees.
+    pub turn: u16,
+}
+
+/// Pages put in an order by hand, and the files they came from. The pages of
+/// other files follow as they are.
+#[derive(Clone, PartialEq, Debug, Default)]
+pub struct Order {
+    leaves: Vec<Leaf>,
+    of: BTreeSet<FileId>,
+}
+
 #[derive(Clone, PartialEq, Debug)]
 pub struct Settings {
     pub quality: u8,
@@ -152,8 +183,10 @@ pub struct Settings {
     /// Most bytes for each file; 0 is no limit.
     pub limit: u64,
     pub details: Details,
-    pub bind: bool,
+    /// Nothing until someone chose.
+    pub shape: Option<Shape>,
     pub paper: Paper,
+    pub pictures: Option<PdfPictures>,
 }
 
 impl Default for Settings {
@@ -163,8 +196,9 @@ impl Default for Settings {
             edge: 0,
             limit: 0,
             details: Details::Useful,
-            bind: true,
+            shape: None,
             paper: Paper::default(),
+            pictures: None,
         }
     }
 }
@@ -195,7 +229,10 @@ pub struct State {
     pub open: BTreeSet<Id>,
     pub adjusting: bool,
     pub picking: bool,
-    /// The one PDF made from every picture.
+    pub order: Option<Order>,
+    /// The page picked from those on the poster, by its place.
+    pub leaf: Option<usize>,
+    /// The one PDF made from every file.
     pub bound: Option<Arc<Outcome>>,
     pub archive: &'static str,
     pub packing: bool,
@@ -218,6 +255,8 @@ impl Default for State {
             open: BTreeSet::new(),
             adjusting: false,
             picking: false,
+            order: None,
+            leaf: None,
             bound: None,
             archive: "zip",
             packing: false,
@@ -242,6 +281,8 @@ pub enum Act {
     ShowFailed,
     KeepTop(FileId),
     Again(FileId),
+    /// Ask for its password.
+    Unlock(FileId),
     NoLimit,
 }
 
@@ -329,6 +370,7 @@ pub enum Pick {
     Paper,
     Turn,
     Margin,
+    Pictures,
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -342,7 +384,7 @@ pub enum Piece {
 /// Formats that take a quality. A .webp made from exact pixels stays exact.
 pub fn uses_quality(from: Id, to: Id) -> bool {
     match to {
-        "webp" => matches!(from, "jpg" | "heic" | "avif" | "webp"),
+        "webp" => matches!(from, "jpg" | "heic" | "avif" | "webp" | "pdf"),
         _ => matches!(to, "jpg" | "avif" | "mp3"),
     }
 }
@@ -350,7 +392,7 @@ pub fn uses_quality(from: Id, to: Id) -> bool {
 /// Formats that can be held to a size.
 pub fn takes_limit(from: Id, to: Id) -> bool {
     let picture = format(from).is_some_and(|f| f.kind == Kind::Image);
-    picture && matches!(to, "jpg" | "webp" | "avif" | "pdf")
+    (picture && matches!(to, "jpg" | "webp" | "avif" | "pdf")) || (from, to) == ("pdf", "pdf")
 }
 
 fn keeps_details(from: Id, to: Id) -> bool {
@@ -413,12 +455,14 @@ impl State {
             dim: None,
             seconds: None,
             like: None,
+            pages: None,
+            password: None,
         });
         self.unbind();
     }
 
     /// Back to separate files, because something about them changed.
-    fn unbind(&mut self) {
+    pub fn unbind(&mut self) {
         self.bound = None;
         for file in &mut self.files {
             if file.phase == Phase::Bound {
@@ -429,6 +473,7 @@ impl State {
 
     pub fn remove(&mut self, ids: &[FileId]) {
         self.files.retain(|f| !ids.contains(&f.id));
+        self.leaf = None;
         self.unbind();
         self.settle();
     }
@@ -500,10 +545,150 @@ impl State {
         }
     }
 
-    /// Every picture becomes one PDF.
+    /// Every file becomes one PDF.
     pub fn binding(&self) -> bool {
-        let pictures = |f: &File| f.is_picture() && f.target == Some("pdf");
-        self.set.bind && self.files.len() > 1 && self.files.iter().all(pictures)
+        self.shape() == Shape::One && self.files.len() > 1 && self.all_pdf()
+    }
+
+    fn all_pdf(&self) -> bool {
+        self.files.iter().all(|f| f.target == Some("pdf"))
+    }
+
+    fn has_pdfs(&self) -> bool {
+        self.files.iter().any(|f| f.format == Some("pdf"))
+    }
+
+    /// Pictures and PDFs most often go together, documents seldom do.
+    fn shape(&self) -> Shape {
+        let together = self.has_pdfs() || self.files.iter().all(File::is_picture);
+        match self.set.shape {
+            Some(Shape::EveryPage) if !self.has_pdfs() => Shape::Each,
+            Some(shape) => shape,
+            None if together => Shape::One,
+            None => Shape::Each,
+        }
+    }
+
+    /// A PDF by itself is made smaller unless it is taken apart or put in
+    /// another order. Pages from several files stay as they were.
+    fn pictures(&self) -> PdfPictures {
+        let smaller = self.shape() != Shape::EveryPage && !self.binding() && self.order.is_none();
+        self.set.pictures.unwrap_or(match smaller {
+            true => PdfPictures::Dpi150,
+            false => PdfPictures::AsTheyAre,
+        })
+    }
+
+    // ── Pages ───────────────────────────────────────────
+
+    /// The PDFs whose pages can be moved about: one, or all that become one.
+    pub fn sources(&self) -> Vec<&File> {
+        let to = |f: &File| matches!(f.target, Some("pdf" | "jpg" | "png" | "webp"));
+        let fits = |f: &&File| f.format == Some("pdf") && to(f);
+        let fit: Vec<&File> = self
+            .files
+            .iter()
+            .filter(|f| f.failure().is_none())
+            .collect();
+        match (self.alone() || self.binding()) && fit.iter().all(fits) {
+            true => fit,
+            false => Vec::new(),
+        }
+    }
+
+    /// Those pages, in order. None until all of them are counted.
+    pub fn leaves(&self) -> Vec<Leaf> {
+        let sources = self.sources();
+        if sources.iter().any(|f| f.pages.is_none()) {
+            return Vec::new();
+        }
+        let there = |id: FileId| sources.iter().any(|f| f.id == id);
+        let order = self.order.as_ref();
+        let kept = order.into_iter().flat_map(|o| &o.leaves);
+        let mut leaves: Vec<Leaf> = kept.filter(|l| there(l.file)).copied().collect();
+        for file in &sources {
+            if !order.is_some_and(|o| o.of.contains(&file.id)) {
+                leaves.extend((0..file.pages.unwrap_or(0)).map(|page| Leaf {
+                    file: file.id,
+                    page,
+                    turn: 0,
+                }));
+            }
+        }
+        leaves
+    }
+
+    fn arrange(&mut self, change: impl FnOnce(&mut Vec<Leaf>)) {
+        let mut leaves = self.leaves();
+        if leaves.is_empty() || self.running {
+            return;
+        }
+        change(&mut leaves);
+        let of: BTreeSet<FileId> = self.sources().iter().map(|f| f.id).collect();
+        self.order = Some(Order { leaves, of });
+        // The same as it came is no order at all.
+        let now = self.leaves();
+        let order = self.order.take();
+        if self.leaves() != now {
+            self.order = order;
+        }
+        self.redo(|f| f.format == Some("pdf"));
+    }
+
+    /// Puts the page at one place in another, and keeps hold of it.
+    pub fn move_leaf(&mut self, from: usize, to: usize) {
+        self.arrange(|leaves| {
+            if from < leaves.len() {
+                let leaf = leaves.remove(from);
+                leaves.insert(to.min(leaves.len()), leaf);
+            }
+        });
+        self.pick_leaf(to);
+    }
+
+    pub fn turn_leaf(&mut self, at: usize) {
+        self.arrange(|leaves| {
+            if let Some(leaf) = leaves.get_mut(at) {
+                leaf.turn = (leaf.turn + 90) % 360;
+            }
+        });
+    }
+
+    /// The last page stays: a PDF needs one.
+    pub fn drop_leaf(&mut self, at: usize) {
+        self.arrange(|leaves| {
+            if leaves.len() > 1 && at < leaves.len() {
+                leaves.remove(at);
+            }
+        });
+        self.pick_leaf(at);
+    }
+
+    pub fn pick_leaf(&mut self, at: usize) {
+        self.leaf = self.leaves().len().checked_sub(1).map(|last| at.min(last));
+    }
+
+    pub fn put_back(&mut self) {
+        self.order = None;
+        self.leaf = None;
+        self.redo(|f| f.format == Some("pdf"));
+    }
+
+    /// The order for an engine that was given these files.
+    fn pages_of(&self, files: &[FileId]) -> Vec<PageRef> {
+        if self.order.is_none() {
+            return Vec::new();
+        }
+        let place = |id| files.iter().position(|f| *f == id);
+        let leaves = self.leaves().into_iter();
+        let refs = leaves.filter_map(|l| {
+            Some(PageRef {
+                file: place(l.file)? as u32,
+                page: l.page,
+                turn: l.turn,
+            })
+        });
+        refs.collect()
     }
 
     /// Makes finished files that `touched` names wait again.
@@ -587,17 +772,39 @@ impl State {
             max_bytes: (set.limit > 0 && takes_limit(from, to)).then_some(set.limit),
             details: set.details,
             paper: set.paper.clone(),
-            shape: Shape::Each,
-            ..Options::default()
+            shape: match (from, to, self.shape()) {
+                ("pdf", "pdf", Shape::EveryPage) => Shape::EveryPage,
+                _ => Shape::Each,
+            },
+            pictures: self.pictures(),
         };
-        let own = vec![Own {
-            accept_partial: file.partial,
-            ..Own::default()
-        }];
         Job {
             options,
-            own,
-            ..Job::default()
+            own: vec![file.own()],
+            order: match self.alone() {
+                true => self.pages_of(&[file.id]),
+                false => Vec::new(),
+            },
+        }
+    }
+
+    /// What several files become one PDF with.
+    pub fn joint(&self, ids: &[FileId]) -> Job {
+        let files: Vec<&File> = ids.iter().filter_map(|id| self.file(*id)).collect();
+        let limited = files
+            .iter()
+            .any(|f| takes_limit(f.format.unwrap_or_default(), "pdf"));
+        Job {
+            options: Options {
+                max_bytes: (self.set.limit > 0 && limited).then_some(self.set.limit),
+                details: self.set.details,
+                paper: self.set.paper.clone(),
+                shape: Shape::One,
+                pictures: self.pictures(),
+                ..Options::default()
+            },
+            own: files.iter().map(|f| f.own()).collect(),
+            order: self.pages_of(ids),
         }
     }
 
@@ -817,6 +1024,7 @@ impl State {
             .map(|fix| match fix {
                 Fix::KeepTop => (self.keep_words(file), Act::KeepTop(file.id)),
                 Fix::Again => ("Try again".into(), Act::Again(file.id)),
+                Fix::Unlock => ("Type its password".into(), Act::Unlock(file.id)),
             })
             .collect()
     }
@@ -1022,31 +1230,42 @@ impl State {
             })
             .collect();
         let sound = pairs.iter().any(|(_, to)| *to == "mp3");
-        let limited = self.set.limit > 0 && pictures.iter().any(|(f, t)| takes_limit(f, t));
+        let limited = self.set.limit > 0 && pairs.iter().any(|(f, t)| takes_limit(f, t));
+        let drawn = |(from, to): &&(Id, Id)| *from == "pdf" && matches!(*to, "jpg" | "webp");
         let mut said = Vec::new();
-        if !pictures.is_empty() && pictures.iter().all(|(_, to)| *to == "pdf") {
-            if alone {
+        let whole = self.all_pdf() && !pairs.is_empty() && (!alone || self.has_pdfs());
+        if whole || (!pictures.is_empty() && pictures.iter().all(|(_, to)| *to == "pdf")) {
+            if alone && !whole {
                 said.extend([Text("Put it on "), Piece::Pick(Pick::Paper)]);
             } else {
                 said.push(Text("Make "));
-                // One PDF from pictures only, so not beside other files.
-                match pictures.len() == self.files.len() {
-                    true => said.push(Piece::Pick(Pick::Bind)),
-                    false => said.push(Text("a PDF each")),
+                // One PDF from everything, so not beside other results.
+                said.push(match whole {
+                    true => Piece::Pick(Pick::Bind),
+                    false => Text("a PDF each"),
+                });
+                if !pictures.is_empty() {
+                    let only = pictures.len() == pairs.len();
+                    said.push(Text(if only { ", on " } else { ", pictures on " }));
+                    said.push(Piece::Pick(Pick::Paper));
                 }
-                said.extend([Text(", on "), Piece::Pick(Pick::Paper)]);
             }
-            if self.set.paper.size != PaperSize::Picture {
+            if !pictures.is_empty() && self.set.paper.size != PaperSize::Picture {
                 said.extend([Text(", "), Piece::Pick(Pick::Turn)]);
                 said.extend([Text(", with "), Piece::Pick(Pick::Margin)]);
             }
             if limited {
-                said.extend([
-                    Text(if alone { ", under " } else { ", each under " }),
-                    Limit,
-                ]);
+                let one = alone || self.binding();
+                said.extend([Text(if one { ", under " } else { ", each under " }), Limit]);
             }
             said.push(Text("."));
+            if whole && self.has_pdfs() && !limited {
+                said.extend([
+                    Text(" Keep the pictures "),
+                    Piece::Pick(Pick::Pictures),
+                    Text("."),
+                ]);
+            }
         } else if !pictures.is_empty() {
             let lossy = pictures.iter().any(|(f, t)| uses_quality(f, t));
             said.extend([
@@ -1081,6 +1300,13 @@ impl State {
                 (false, false) => " Save it all in ",
             }));
             said.extend([Piece::Pick(Pick::Quality), Text(" quality.")]);
+        }
+        if said.is_empty() && pairs.iter().any(|p| drawn(&p)) {
+            said.extend([
+                Text("Make a picture of every page, in "),
+                Piece::Pick(Pick::Quality),
+                Text(" quality."),
+            ]);
         }
         said
     }
@@ -1141,7 +1367,21 @@ impl State {
                 ("all", "with everything about it"),
                 ("none", "with nothing extra"),
             ]),
-            Pick::Bind => of(&[("one", "one PDF"), ("each", "a PDF each")]),
+            Pick::Bind => {
+                let mut all: Vec<_> = of(&[
+                    ("one", "one PDF"),
+                    ("each", "a PDF each"),
+                    ("pages", "a PDF for every page"),
+                ]);
+                if self.alone() {
+                    all.remove(1);
+                }
+                if !self.has_pdfs() {
+                    all.pop();
+                }
+                all
+            }
+            Pick::Pictures => of(&[("150", "at 150 dots an inch"), ("keep", "as they are")]),
             Pick::Paper if self.alone() => of(&[
                 ("a4", "an A4 page"),
                 ("letter", "a Letter page"),
@@ -1176,7 +1416,18 @@ impl State {
                 Details::None => "none",
             }
             .into(),
-            Pick::Bind => if set.bind { "one" } else { "each" }.into(),
+            Pick::Bind => match self.shape() {
+                Shape::One => "one",
+                Shape::EveryPage => "pages",
+                Shape::Each if self.alone() => "one",
+                Shape::Each => "each",
+            }
+            .into(),
+            Pick::Pictures => match self.pictures() {
+                PdfPictures::Dpi150 => "150",
+                PdfPictures::AsTheyAre => "keep",
+            }
+            .into(),
             Pick::Paper => match set.paper.size {
                 PaperSize::A4 => "a4",
                 PaperSize::Letter => "letter",
@@ -1205,7 +1456,19 @@ impl State {
                     _ => Details::Useful,
                 }
             }
-            Pick::Bind => set.bind = value == "one",
+            Pick::Bind => {
+                set.shape = Some(match value {
+                    "one" => Shape::One,
+                    "pages" => Shape::EveryPage,
+                    _ => Shape::Each,
+                });
+            }
+            Pick::Pictures => {
+                set.pictures = Some(match value {
+                    "150" => PdfPictures::Dpi150,
+                    _ => PdfPictures::AsTheyAre,
+                });
+            }
             Pick::Paper => {
                 set.paper.size = match value {
                     "letter" => PaperSize::Letter,
@@ -1228,6 +1491,8 @@ impl State {
                 Pick::Edge => f.is_picture() && !matches!(pair.1, "pdf" | "base64"),
                 Pick::Quality => uses_quality(pair.0, pair.1),
                 Pick::Details => keeps_details(pair.0, pair.1),
+                Pick::Bind => pair.1 == "pdf",
+                Pick::Pictures => pair == ("pdf", "pdf"),
                 _ => f.is_picture() && pair.1 == "pdf",
             }
         });
@@ -1291,7 +1556,7 @@ mod tests {
     fn have() -> Engines {
         Engine::ALL
             .into_iter()
-            .filter(|e| !matches!(e, Engine::AudioMore | Engine::Pages | Engine::Media))
+            .filter(|e| !matches!(e, Engine::AudioMore | Engine::Media))
             .collect()
     }
 
@@ -1421,6 +1686,116 @@ mod tests {
         assert_eq!(label(&state), "Convert 2 to .pdf");
         let mixed = with(&["a.jpg", "b.docx"]);
         assert!(!mixed.binding());
+    }
+
+    #[test]
+    fn pdfs_become_one_too() {
+        let mut state = with(&["a.pdf", "b.pdf"]);
+        assert!(!state.binding(), "a PDF turns into a document first");
+        state.retarget(&[1, 2], "pdf");
+        assert_eq!(label(&state), "Make one .pdf");
+        assert_eq!(read(&state), "Make one PDF. Keep the pictures as they are.");
+        assert!(state.leaves().is_empty(), "nobody has counted yet");
+        state.file_mut(1).expect("a file").pages = Some(2);
+        state.file_mut(2).expect("a file").pages = Some(1);
+        assert_eq!(state.leaves().len(), 3);
+        assert_eq!(state.joint(&[1, 2]).order, []);
+        state.choose(Pick::Bind, "pages");
+        assert_eq!(
+            state.job(state.file(2).expect("a file")).options.shape,
+            Shape::EveryPage
+        );
+        assert!(state.sources().is_empty());
+
+        let mut mixed = with(&["a.pdf", "b.docx", "c.jpg"]);
+        mixed.retarget(&[1, 2, 3], "pdf");
+        assert!(mixed.binding());
+        assert_eq!(
+            read(&mixed),
+            "Make one PDF, pictures on A4 pages, turned to fit, with small margins. \
+             Keep the pictures as they are."
+        );
+        let mut letters = with(&["a.docx", "b.md"]);
+        letters.retarget(&[1, 2], "pdf");
+        assert_eq!(read(&letters), "Make a PDF each.");
+        assert_eq!(letters.choices(Pick::Bind).len(), 2);
+    }
+
+    fn places(state: &State) -> Vec<(FileId, u32, u16)> {
+        state
+            .leaves()
+            .iter()
+            .map(|l| (l.file, l.page, l.turn))
+            .collect()
+    }
+
+    #[test]
+    fn pages_move_turn_and_leave() {
+        let mut state = with(&["a.pdf"]);
+        state.retarget(&[1], "pdf");
+        state.file_mut(1).expect("a file").pages = Some(3);
+        assert_eq!(
+            read(&state),
+            "Make one PDF. Keep the pictures at 150 dots an inch."
+        );
+        finish(&mut state, 1, 10);
+        state.move_leaf(0, 2);
+        assert_eq!(places(&state), [(1, 1, 0), (1, 2, 0), (1, 0, 0)]);
+        assert_eq!((state.leaf, state.waiting()), (Some(2), vec![1]));
+        assert_eq!(state.choice(Pick::Pictures), "keep");
+        state.turn_leaf(2);
+        state.drop_leaf(0);
+        assert_eq!(places(&state), [(1, 2, 0), (1, 0, 90)]);
+        let order = state.job(state.file(1).expect("a file")).order;
+        assert_eq!(
+            order
+                .iter()
+                .map(|p| (p.file, p.page, p.turn))
+                .collect::<Vec<_>>(),
+            [(0, 2, 0), (0, 0, 90)]
+        );
+        state.drop_leaf(0);
+        state.drop_leaf(0);
+        assert_eq!(places(&state), [(1, 0, 90)], "one page always stays");
+        state.put_back();
+        assert_eq!(places(&state).len(), 3);
+        assert_eq!(state.choice(Pick::Pictures), "150");
+        state.move_leaf(0, 1);
+        state.move_leaf(1, 0);
+        assert!(state.order.is_none(), "back where it was is no order");
+    }
+
+    #[test]
+    fn a_file_added_later_follows_the_pages_there_were() {
+        let mut state = with(&["a.pdf", "b.pdf"]);
+        state.retarget(&[1, 2], "pdf");
+        for id in 1..=2 {
+            state.file_mut(id).expect("a file").pages = Some(2);
+        }
+        state.move_leaf(3, 0);
+        state.drop_leaf(1);
+        let seen = Sniffed {
+            id: Some("pdf"),
+            named: Some("pdf"),
+            refuse: None,
+        };
+        state.add(3, "c.pdf", 10, seen, Some("pdf"), &have());
+        state.file_mut(3).expect("a file").pages = Some(1);
+        assert_eq!(places(&state), [(2, 1, 0), (1, 1, 0), (2, 0, 0), (3, 0, 0)]);
+        // The engine counts the files it was given.
+        let files: Vec<u32> = state.joint(&[2, 3]).order.iter().map(|p| p.file).collect();
+        assert_eq!(files, [0, 0, 1]);
+        state.remove(&[2]);
+        assert_eq!(places(&state), [(1, 1, 0), (3, 0, 0)]);
+    }
+
+    #[test]
+    fn a_locked_pdf_asks_for_its_password() {
+        let mut state = with(&["a.pdf"]);
+        state.file_mut(1).expect("a file").phase =
+            Phase::Failed(Fault::Locked { tried: false }.into());
+        let row = state.row(Key::File(1), false).expect("a row");
+        assert_eq!(row.fixes, [("Type its password".into(), Act::Unlock(1))]);
     }
 
     #[test]

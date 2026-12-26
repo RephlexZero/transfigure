@@ -6,7 +6,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
-use formats::{Failure, Id, Job, Kind, Own, Shape, format};
+use formats::{Failure, Id, Job, Kind, format};
 use futures::{FutureExt, StreamExt, stream};
 use leptos::prelude::*;
 use wasm_bindgen::JsCast;
@@ -15,7 +15,7 @@ use web_sys::js_sys;
 
 use crate::dom::{self, focus_main};
 use crate::engine::{self, Held, Made, Source, Work};
-use crate::face::{self, Face, Shown};
+use crate::face::{self, Face, Shown, Url};
 use crate::state::{ARCHIVES, Act, FileId, Key, Outcome, Phase, State};
 use crate::words::{Typed, counted, split, typed};
 use crate::{early, prefs};
@@ -23,6 +23,7 @@ use crate::{early, prefs};
 /// What was on the bench before it was cleared, to be put back.
 type Cleared = (State, BTreeMap<FileId, Blobs>, Vec<Made>);
 type Look = ArcRwSignal<Option<Shown>>;
+type Sheet = ArcRwSignal<Option<Arc<Url>>>;
 
 /// What belongs to a file and can't be compared or copied cheaply.
 #[derive(Clone)]
@@ -63,6 +64,14 @@ pub struct Bench {
     pub trying: RwSignal<Option<Id>>,
     /// Files whose result has no picture of itself.
     plain: RwSignal<BTreeSet<FileId>>,
+    /// PDFs whose pages are being counted, or were.
+    counted: StoredValue<BTreeSet<FileId>>,
+    /// Small pictures of pages, and those still to be drawn.
+    leaves: StoredValue<BTreeMap<(FileId, u32), Sheet>>,
+    undrawn: StoredValue<Vec<(FileId, u32)>>,
+    drawing: StoredValue<bool>,
+    /// Someone wants to see the pages, not just their numbers.
+    leafing: RwSignal<bool>,
     /// Files have just arrived.
     pub fresh: RwSignal<bool>,
     pub still: ReadSignal<bool>,
@@ -73,6 +82,15 @@ pub struct Bench {
 const FLOOD_MS: u64 = 310;
 const LOOK_MS: u64 = 900;
 const READERS: usize = 16;
+const LEAVES_AT_ONCE: usize = 8;
+
+fn ask_password() {
+    request_animation_frame(|| {
+        if let Some(field) = dom::el("password") {
+            dom::focus(&field);
+        }
+    });
+}
 
 pub fn wait(ms: u64) -> impl Future<Output = ()> {
     let (done, waited) = futures::channel::oneshot::channel();
@@ -127,6 +145,11 @@ impl Bench {
             struck: RwSignal::new(None),
             trying: RwSignal::new(None),
             plain: RwSignal::default(),
+            counted: StoredValue::default(),
+            leaves: StoredValue::default(),
+            undrawn: StoredValue::default(),
+            drawing: StoredValue::new(false),
+            leafing: RwSignal::new(false),
             fresh: RwSignal::new(false),
             still: dom::media("(prefers-reduced-motion: reduce)"),
             dark: dom::media("(prefers-color-scheme: dark)"),
@@ -223,13 +246,20 @@ impl Bench {
             }
             // One file waits a moment for its picture, so that the poster
             // doesn't change under the visitor's eyes.
+            let wanted = |format: Id| {
+                to.clone()
+                    .or_else(|| self.outputs.with_value(|o| o.get(format).cloned()))
+            };
+            // A PDF that stays one is shown as its pages.
+            let pages = |format| format == "pdf" && wanted(format).as_deref() == Some("pdf");
             if let ([(id, path, held, seen)], true) = (found.as_slice(), first)
-                && let Some(format) = seen.id.filter(|_| seen.refuse.is_none())
+                && let Some(format) = seen.id.filter(|id| seen.refuse.is_none() && !pages(id))
             {
                 let source = Source {
                     name: path.clone(),
                     format,
                     file: held.clone(),
+                    password: None,
                 };
                 let ready = self.fetch_poster(*id, source);
                 futures::select! {
@@ -243,10 +273,7 @@ impl Bench {
             self.back.set_value(None);
             self.state.update(|s| {
                 for (id, path, held, seen) in found {
-                    let wanted = to.clone().or_else(|| {
-                        let format = seen.id?;
-                        self.outputs.with_value(|o| o.get(format).cloned())
-                    });
+                    let wanted = seen.id.map_or(to.clone(), wanted);
                     s.add(id, &path, held.size(), seen, wanted.as_deref(), &have);
                 }
                 s.cleared = 0;
@@ -320,15 +347,21 @@ impl Bench {
     }
 
     fn source(self, id: FileId) -> Option<Source> {
-        let (name, format) = self.state.with_untracked(|s| {
+        let (name, format, password) = self.state.with_untracked(|s| {
             let file = s.file(id)?;
             // Any file can be written as text, whatever it is.
-            Some((file.path.to_string(), file.format.unwrap_or("bin")))
+            let format = file.format.unwrap_or("bin");
+            Some((file.path.to_string(), format, file.password.clone()))
         })?;
         let file = self
             .blobs
             .with_value(|all| all.get(&id).map(|b| b.original.clone()))?;
-        Some(Source { name, format, file })
+        Some(Source {
+            name,
+            format,
+            file,
+            password,
+        })
     }
 
     async fn fetch_poster(self, id: FileId, source: Source) {
@@ -464,6 +497,7 @@ impl Bench {
             name: made.name,
             format: to,
             file: made.file,
+            password: None,
         })
     }
 
@@ -475,9 +509,9 @@ impl Bench {
             .state
             .with_untracked(|s| s.file(id).and_then(|f| f.kind()) == Some(Kind::Image));
         let poster = self.look(id, Which::Poster).and_then(|l| l.get_untracked());
-        let words = self
-            .source(id)
-            .filter(|s| format(s.format).is_some_and(|f| f.kind == Kind::Document));
+        let words = self.source(id).filter(|s| {
+            s.format != "pdf" && format(s.format).is_some_and(|f| f.kind == Kind::Document)
+        });
         let shown = if made.format == "pdf" && picture {
             poster.clone().map(|p| Shown(Arc::new(Face::Framed(p.0))))
         } else if made.format == "pdf"
@@ -507,6 +541,162 @@ impl Bench {
             && self.first_made(id).is_some_and(same)
         {
             self.edit(id, |f| f.like = Some(like));
+        }
+    }
+
+    // ── Pages ───────────────────────────────────────────
+
+    /// Counts the pages of PDFs that are to be shown as pages.
+    pub fn count_pages(self) {
+        let new: Vec<FileId> = self.state.with(|s| {
+            let sources = s.sources().into_iter().filter(|f| f.pages.is_none());
+            sources.map(|f| f.id).collect()
+        });
+        for id in new {
+            if self.counted.with_value(|c| c.contains(&id)) {
+                continue;
+            }
+            self.counted.update_value(|c| {
+                c.insert(id);
+            });
+            spawn_local(self.count(id));
+        }
+    }
+
+    async fn count(self, id: FileId) {
+        let Some(source) = untrack(|| self.source(id)) else {
+            return;
+        };
+        let said = engine::about(&source).await;
+        self.edit(id, |f| match said {
+            Ok(report) => f.pages = report.pages,
+            Err(why) if f.phase == Phase::Ready => f.phase = Phase::Failed(why),
+            Err(_) => {}
+        });
+    }
+
+    /// Tries a password. It is kept with the file for as long as the file is
+    /// on the bench.
+    pub fn unlock(self, id: FileId, password: String) {
+        self.edit(id, |f| {
+            f.password = Some(password.into());
+            f.pages = None;
+        });
+        self.counted.update_value(|c| {
+            c.insert(id);
+        });
+        spawn_local(async move {
+            let Some(source) = self.source(id) else {
+                return;
+            };
+            let said = engine::about(&source).await;
+            let opened = said.is_ok();
+            self.state.update(|s| {
+                s.unbind();
+                if let Some(f) = s.file_mut(id) {
+                    f.phase = match said {
+                        Ok(report) => {
+                            f.pages = report.pages;
+                            Phase::Ready
+                        }
+                        Err(why) => Phase::Failed(why),
+                    };
+                }
+            });
+            if opened {
+                self.blobs.update_value(|all| {
+                    if let Some(b) = all.get_mut(&id) {
+                        b.asked[Which::Poster as usize] = false;
+                    }
+                });
+                self.announce("It’s open.");
+                focus_main();
+            } else {
+                ask_password();
+            }
+        });
+    }
+
+    /// Whether pages are shown as they look. Where the renderer is needed
+    /// anyway they always are; for putting PDFs together it is only fetched
+    /// when someone wants to see them.
+    pub fn leafing(self) -> bool {
+        self.leafing.get() || self.with(|s| s.files.iter().any(|f| f.target != Some("pdf")))
+    }
+
+    pub fn leaf_through(self) {
+        if !self.leafing.get_untracked() {
+            self.leafing.set(true);
+        }
+    }
+
+    pub fn leaf(self, file: FileId, page: u32) -> Option<Arc<Url>> {
+        self.sheet(file, page).get()
+    }
+
+    fn sheet(self, file: FileId, page: u32) -> Sheet {
+        let made = self
+            .leaves
+            .try_update_value(|all| all.entry((file, page)).or_default().clone());
+        made.unwrap_or_default()
+    }
+
+    pub fn want_leaf(self, file: FileId, page: u32) {
+        let new = self.sheet(file, page).with_untracked(Option::is_none);
+        if !new || self.undrawn.with_value(|u| u.contains(&(file, page))) {
+            return;
+        }
+        self.undrawn.update_value(|u| u.push((file, page)));
+        if self.drawing.get_value() {
+            return;
+        }
+        self.drawing.set_value(true);
+        spawn_local(async move {
+            // Those that come into view together are drawn together.
+            wait(40).await;
+            while let Some((file, pages)) = self.next_leaves() {
+                self.draw(file, &pages).await;
+            }
+            self.drawing.set_value(false);
+        });
+    }
+
+    fn next_leaves(self) -> Option<(FileId, Vec<u32>)> {
+        let mut next = None;
+        self.undrawn.update_value(|undrawn| {
+            let Some((file, _)) = undrawn.first().copied() else {
+                return;
+            };
+            let mut pages = Vec::new();
+            undrawn.retain(|(f, page)| {
+                let now = *f == file && pages.len() < LEAVES_AT_ONCE;
+                if now {
+                    pages.push(*page);
+                }
+                !now
+            });
+            next = Some((file, pages));
+        });
+        next
+    }
+
+    async fn draw(self, file: FileId, pages: &[u32]) {
+        let Some(source) = self.source(file) else {
+            return;
+        };
+        let made = face::leaves(&source, pages).await;
+        if made.len() == pages.len() {
+            for (page, url) in pages.iter().zip(made) {
+                self.sheet(file, *page).set(Some(Arc::new(url)));
+            }
+        } else if pages.len() > 1 {
+            // One that can't be drawn keeps its number, the others show.
+            for page in pages {
+                let made = face::leaves(&source, &[*page]).await;
+                if let Some(url) = made.into_iter().next() {
+                    self.sheet(file, *page).set(Some(Arc::new(url)));
+                }
+            }
         }
     }
 
@@ -663,6 +853,8 @@ impl Bench {
         });
         self.blobs
             .update_value(|all| all.retain(|id, _| !ids.contains(id)));
+        self.leaves
+            .update_value(|all| all.retain(|(id, _), _| !ids.contains(id)));
         focus_main();
     }
 
@@ -675,6 +867,9 @@ impl Bench {
         if count == 0 {
             return;
         }
+        self.leaves.update_value(BTreeMap::clear);
+        self.undrawn.update_value(Vec::clear);
+        self.leafing.set(false);
         let blobs = self.blobs.try_update_value(std::mem::take);
         let bound = self.bound.try_update_value(std::mem::take);
         self.state.set(State {
@@ -740,6 +935,10 @@ impl Bench {
                 self.again(id);
             }
             Act::Again(id) => self.again(id),
+            Act::Unlock(id) => {
+                self.show(Key::File(id));
+                ask_password();
+            }
             Act::NoLimit => self.set_limit(0),
         }
     }
@@ -793,7 +992,11 @@ impl Bench {
     fn again(self, id: FileId) {
         focus_main();
         self.edit(id, |f| f.phase = Phase::Ready);
+        self.counted.update_value(|c| {
+            c.remove(&id);
+        });
         if self.state.with_untracked(State::binding) {
+            self.state.update(State::unbind);
             self.convert_all();
         } else {
             self.convert(vec![id]);
@@ -978,8 +1181,8 @@ impl Bench {
         outcome
     }
 
-    /// One PDF from every picture. One that can't be read is left out, and
-    /// says why.
+    /// One PDF from every file. One that can't be read is left out, and says
+    /// why.
     fn bind(self, mut queue: Vec<FileId>) {
         let Some(run) = self.begin(&queue) else {
             return;
@@ -1003,18 +1206,7 @@ impl Bench {
                     }
                 });
                 let sources: Vec<Source> = queue.iter().filter_map(|id| self.source(*id)).collect();
-                let job = self.state.with_untracked(|s| {
-                    let mut job = s.file(first).map(|f| s.job(f)).unwrap_or_default();
-                    job.options.shape = Shape::One;
-                    job.own = queue
-                        .iter()
-                        .map(|id| Own {
-                            accept_partial: s.file(*id).is_some_and(|f| f.partial),
-                            ..Own::default()
-                        })
-                        .collect();
-                    job
-                });
+                let job = self.state.with_untracked(|s| s.joint(&queue));
                 let work = self.work(first, est, run);
                 let result = engine::convert(work, &sources, "pdf", job).await;
                 if self.run.get_value() != run {
@@ -1270,6 +1462,7 @@ impl Bench {
                 name: made.name,
                 format: "bin",
                 file: made.file,
+                password: None,
             })
             .collect();
         spawn_local(async move {

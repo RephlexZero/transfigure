@@ -4,7 +4,7 @@
 mod port;
 
 use converter::io::{Input, Sink};
-#[cfg(feature = "paper")]
+#[cfg(any(feature = "paper", feature = "pages"))]
 use formats::Engine;
 use formats::{Fault, Hop, Job, Report};
 use wasm_bindgen::prelude::*;
@@ -63,7 +63,9 @@ fn convert(port: Port, files: &str, hop: &str, job: &str) -> Result<Report, Faul
 fn dispatch(inputs: Vec<Input>, hop: &Hop, job: &Job, out: &mut dyn Sink) -> Result<Report, Fault> {
     match hop.engine {
         #[cfg(feature = "paper")]
-        Engine::Paper | Engine::Pages => paper::run(inputs, hop, job, out),
+        Engine::Paper => paper::run(inputs, hop, job, out),
+        #[cfg(feature = "pages")]
+        Engine::Pages => pages::run(inputs, hop, job, out),
         _ => converter::run(inputs, hop, job, out),
     }
 }

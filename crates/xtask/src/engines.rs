@@ -65,6 +65,7 @@ pub const ENGINES: &[Module] = &[
         &["crates/converter/src/pdf", "crates/converter/src/doc"],
     ),
     engine("paper", "3", true, &["crates/paper"]),
+    engine("pages", "s", true, &["crates/pages"]),
     engine(
         "data",
         "s",

@@ -16,6 +16,7 @@ use crate::face::{Face, Shown};
 use crate::list::bars;
 use crate::picker::Picker;
 use crate::state::{FileId, Key};
+use crate::strip::Strip;
 
 const MOST_BESIDE: usize = 5;
 
@@ -626,7 +627,10 @@ fn Controls(bench: Bench, key: Key) -> impl IntoView {
 #[component]
 pub fn Stage(bench: Bench) -> impl IntoView {
     let key = known(move || bench.with(|s| s.shown));
+    let strip = known(move || bench.with(|s| !s.sources().is_empty()));
+    dom::effect(move || bench.count_pages());
     let face = known(move || match key.get()? {
+        _ if strip.get() => None,
         Key::File(id) => bench.poster(id),
         Key::Group(_) => None,
     });
@@ -643,6 +647,7 @@ pub fn Stage(bench: Bench) -> impl IntoView {
             return;
         };
         let (kind, ratio) = match (key.get(), face.get()) {
+            _ if strip.get() => ("sheet", 1.6),
             (Some(Key::Group(_)), _) => {
                 let across = columns(count.get());
                 let down = count.get().div_ceil(across).clamp(1, 4);
@@ -654,6 +659,7 @@ pub fn Stage(bench: Bench) -> impl IntoView {
         for el in [&sheet, &stage] {
             dom::set(el, "data-kind", Some(kind));
             dom::toggle(el, "tall", ratio < 0.95);
+            dom::toggle(el, "leaves", strip.get());
         }
         style(&sheet, "--ar", &format!("{ratio:.4}"));
     });
@@ -688,6 +694,11 @@ pub fn Stage(bench: Bench) -> impl IntoView {
         {move || {
             let key = key.get()?;
             let plates = match key {
+                _ if strip.get() => view! {
+                    <Strip bench />
+                    <Reds bench key />
+                }
+                .into_any(),
                 Key::File(id) => view! { <Plates bench id face=face.get() /> }.into_any(),
                 Key::Group(_) => view! { <Sheet bench key /> }.into_any(),
             };

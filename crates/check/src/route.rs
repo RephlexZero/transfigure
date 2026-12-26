@@ -26,6 +26,7 @@ pub fn engines() -> Engines {
         Engine::Doc,
         Engine::Pdf,
         Engine::Paper,
+        Engine::Pages,
         Engine::Data,
         Engine::Archive,
     ]
@@ -144,7 +145,7 @@ fn follow(
     };
     let (name, id, data) = start;
     // Only documents ask for fonts, and nothing else has to be kept for it.
-    let again = (hop.engine == Engine::Pdf).then(|| data.clone());
+    let again = matches!(hop.engine, Engine::Pdf | Engine::Paper).then(|| data.clone());
     let made = step(vec![Input::new(&*name, &*id, data)], hop, job);
     let (made, mut report) = match (made, again) {
         // What the page does when a document needs more fonts.
@@ -181,6 +182,7 @@ fn step(inputs: Vec<Input>, hop: &Hop, job: &Job) -> Result<(Made, Report), Faul
     let mut out = Files::default();
     let report = match hop.engine {
         Engine::Paper => paper::run(inputs, hop, job, &mut out)?,
+        Engine::Pages => pages::run(inputs, hop, job, &mut out)?,
         _ => converter::run(inputs, hop, job, &mut out)?,
     };
     let made = out

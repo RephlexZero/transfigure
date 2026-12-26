@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/formats",
     "crates/converter",
+    "crates/pages",
     "crates/paper",
     "crates/check",
     "crates/engine",

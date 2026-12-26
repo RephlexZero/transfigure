@@ -1,0 +1,12 @@
+[package]
+name = "pages"
+version.workspace = true
+edition.workspace = true
+license-file.workspace = true
+
+[dependencies]
+formats = { path = "../formats" }
+converter = { path = "../converter" }
+lopdf = { version = "0.48", default-features = false }
+image = { version = "0.25.10", default-features = false, features = ["jpeg"] }
+jpeg-encoder = "0.7.1"

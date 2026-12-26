@@ -53,10 +53,8 @@ impl dyn Sink + '_ {
 }
 
 /// Lets anything that writes bytes write into an output file.
-#[cfg(any(feature = "image", feature = "heic"))]
-pub(crate) struct Pipe<'a>(pub &'a mut dyn Sink);
+pub struct Pipe<'a>(pub &'a mut dyn Sink);
 
-#[cfg(any(feature = "image", feature = "heic"))]
 impl std::io::Write for Pipe<'_> {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
         self.0

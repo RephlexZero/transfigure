@@ -34,6 +34,7 @@ pub enum Code {
     OrderUncertain,
     EncodingGuessed,
     CharactersDropped,
+    LettersUnknown,
     QuotesIgnored,
     HiddenSheets,
     AllSheetsHidden,
@@ -260,6 +261,10 @@ impl Note {
             Code::CharactersDropped => {
                 with("Some characters can’t be stored in the new format, so they were left out")
             }
+            Code::LettersUnknown => format!(
+                "{} left out, because this PDF doesn’t say which letters they stand for.",
+                counted("character was", "characters were")
+            ),
             Code::QuotesIgnored => {
                 "A quotation mark was never closed, so it was read as an ordinary character.".into()
             }

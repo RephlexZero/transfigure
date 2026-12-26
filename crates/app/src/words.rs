@@ -87,6 +87,7 @@ pub fn took(ms: u32) -> String {
 pub enum Fix {
     KeepTop,
     Again,
+    Unlock,
 }
 
 /// What a failed file has to say: one line for its row, and a panel.
@@ -204,12 +205,18 @@ pub fn explain(why: &Failure, ending: &str, to: &str) -> Trouble {
             format!("Nothing in it can be read as text, so there was nothing to put in the .{to}."),
             &[],
         ),
+        Fault::Locked { tried } if ending == ".pdf" => trouble(
+            "It’s locked with a password",
+            match tried {
+                true => "That password didn’t open it",
+                false => "This PDF is locked",
+            },
+            "Type its password to open it. It’s used here, for this file, and never saved.".into(),
+            &[Fix::Unlock],
+        ),
         Fault::Locked { .. } => trouble(
             "It’s locked with a password",
-            &match ending {
-                ".pdf" => "This PDF is locked".to_string(),
-                _ => "This file is locked".to_string(),
-            },
+            "This file is locked",
             "It needs a password, and Transfigure can’t ask for one yet. Open it in the program \
              you usually use, save a copy without the password, and add that."
                 .into(),

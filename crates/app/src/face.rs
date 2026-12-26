@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use formats::{Details, Job, Kind, Options, Own, format};
+use formats::{Details, Job, Kind, Options, Own, PageRef, format};
 
 use crate::engine::{self, Held, Source, Work};
 
@@ -86,6 +86,7 @@ impl Shown {
 
 pub const POSTER: u32 = 1500;
 pub const THUMB: u32 = 640;
+const LEAF: u32 = 360;
 /// Larger files are shown by their name alone.
 const MOST_SOUND: usize = 60_000_000;
 const MOST_OPENED: usize = 60_000_000;
@@ -163,6 +164,31 @@ pub async fn page(file: &Source) -> Option<Face> {
     };
     let parts = engine::leaf(&html).await?;
     (!parts.is_empty()).then_some(Face::Page(parts))
+}
+
+/// Pages of a PDF as small pictures, in the order they were asked for.
+pub async fn leaves(file: &Source, pages: &[u32]) -> Vec<Url> {
+    let job = Job {
+        options: Options {
+            max_edge: Some(LEAF),
+            quality: Some(75),
+            ..Options::default()
+        },
+        order: pages
+            .iter()
+            .map(|page| PageRef {
+                page: *page,
+                ..PageRef::default()
+            })
+            .collect(),
+        ..Job::default()
+    };
+    let files = std::slice::from_ref(file);
+    let done = engine::convert(Work::aside(), files, "jpg", job).await;
+    let made = done.map(|d| d.files).unwrap_or_default();
+    made.iter()
+        .filter_map(|made| Url::of(&made.file, mime("jpg")))
+        .collect()
 }
 
 /// The picture on a poster, a page, rows or a waveform.

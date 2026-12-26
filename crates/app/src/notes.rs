@@ -13,7 +13,7 @@ use crate::bench::Bench;
 use crate::dom::{self, known};
 use crate::engine::{self, Done};
 use crate::state::{Act, FileId, Key, Pick, Piece, changes, takes_limit, uses_quality};
-use crate::words::{self, capital, size, typed};
+use crate::words::{self, Fix, capital, size, typed};
 
 const MOST_CHANGES: usize = 3;
 
@@ -26,6 +26,7 @@ fn label(pick: Pick) -> &'static str {
         Pick::Paper => "Paper",
         Pick::Turn => "Which way round",
         Pick::Margin => "Margins",
+        Pick::Pictures => "Pictures in the PDF",
     }
 }
 
@@ -410,13 +411,39 @@ fn Fault(bench: Bench, id: FileId) -> impl IntoView {
             if s.alone() {
                 all.retain(|(_, act)| matches!(act, Act::Again(_)));
             }
+            all.retain(|(_, act)| !matches!(act, Act::Unlock(_)));
             all
         })
     });
+    let locked =
+        known(move || trouble.with(|t| t.as_ref().is_some_and(|t| t.fixes == [Fix::Unlock])));
+    let password = NodeRef::<html::Input>::new();
     view! {
         <div class="fault" role="alert">
             <h2>{move || trouble.get().map(|t| t.title)}</h2>
             <p>{move || trouble.get().map(|t| t.body)}</p>
+            <Show when=move || locked.get()>
+                <form
+                    class="unlock"
+                    on:submit=move |e| {
+                        e.prevent_default();
+                        if let Some(field) = password.get_untracked() {
+                            bench.unlock(id, field.value());
+                        }
+                    }
+                >
+                    <input
+                        id="password"
+                        type="password"
+                        aria-label="Password"
+                        autocomplete="off"
+                        spellcheck="false"
+                        required
+                        node_ref=password
+                    />
+                    <button type="submit">"Open it"</button>
+                </form>
+            </Show>
             <Show when=move || !fixes.with(Vec::is_empty)>
                 <div class="fix">
                     {move || {

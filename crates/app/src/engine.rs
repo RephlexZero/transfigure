@@ -3,6 +3,7 @@
 use std::cell::{Cell, OnceCell};
 use std::collections::BTreeMap;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use formats::{
     ABOUT, Code, Engine, Engines, Failure, Fault, HEAD, Hop, Id, Job, Kind, Note, Report, Route,
@@ -142,6 +143,7 @@ pub struct Source {
     pub name: String,
     pub format: Id,
     pub file: Held,
+    pub password: Option<Arc<str>>,
 }
 
 /// Converts files, one result for each or one from all of them. Fails with
@@ -267,7 +269,12 @@ async fn run(
     set(&task, "files", &blobs);
     set(&task, "about", &object(&about));
     set(&task, "route", &object(route));
-    set(&task, "job", &object(job));
+    let mut job = job.clone();
+    job.own.resize(files.len(), Default::default());
+    for (own, file) in job.own.iter_mut().zip(files) {
+        own.password = file.password.as_deref().map(Into::into);
+    }
+    set(&task, "job", &object(&job));
     let hear = work.hear.as_ref().map(|hear| {
         let hear = hear.clone();
         Closure::<dyn Fn(f64, f64)>::new(move |done, total| hear(done, total))
@@ -461,6 +468,7 @@ pub async fn pixels(file: &Source, to: &str, job: &Job) -> Result<Pixels, Failur
             format: "raw",
             file: raw.file,
             name: file.name.clone(),
+            password: None,
         },
     })
 }

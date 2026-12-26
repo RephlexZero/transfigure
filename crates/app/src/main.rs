@@ -10,6 +10,7 @@ mod picker;
 mod prefs;
 mod stage;
 mod state;
+mod strip;
 mod words;
 
 use leptos::prelude::*;

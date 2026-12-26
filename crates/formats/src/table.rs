@@ -125,7 +125,7 @@ pub fn outputs(from: Id, have: &Engines) -> Vec<Id> {
         ("heic" | "avif", _) => (&["jpg"], PICTURES),
         ("jpg" | "png", _) => (&["webp"], PICTURES),
         ("md", _) => (&["html"], DOCUMENTS),
-        ("pdf", _) => (&["docx", "txt", "md", "html"], &[]),
+        ("pdf", _) => (&["docx", "jpg", "png", "txt", "md", "html", "webp"], &[]),
         ("json", _) => (&["yaml", "csv", "xlsx", "toml", "xml", "tsv"], &[]),
         ("base64", _) => return vec!["bin"],
         (_, Some(Image)) => (&[], PICTURES),

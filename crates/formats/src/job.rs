@@ -191,7 +191,7 @@ fn path(from: &str, to: &str, have: &Engines) -> Option<Vec<Hop>> {
     match format(from)?.kind {
         Kind::Image => picture(from, to, have),
         Kind::Audio | Kind::Video => sound(from, to),
-        Kind::Document => document(from, to),
+        Kind::Document => document(from, to, have),
         Kind::Table | Kind::Data => {
             (to == ABOUT || data_target(from, to)).then(|| vec![hop(Engine::Data, from, to)])
         }
@@ -245,18 +245,22 @@ fn sound(from: &str, to: &str) -> Option<Vec<Hop>> {
     Some(vec![hop(engine, from, to)])
 }
 
-fn document(from: &str, to: &str) -> Option<Vec<Hop>> {
+fn document(from: &str, to: &str, have: &Engines) -> Option<Vec<Hop>> {
     let read = if from == "pdf" {
         Engine::Paper
     } else {
         Engine::Doc
     };
     Some(match (from, to) {
+        // Counting pages takes no renderer.
+        ("pdf", ABOUT) if have.has(Engine::Pages) => vec![hop(Engine::Pages, from, to)],
         (_, ABOUT) => vec![hop(read, from, to)],
         ("pdf", "pdf") => vec![hop(Engine::Pages, from, to)],
         ("pdf", "docx" | "html" | "md" | "txt") => {
             vec![hop(read, from, "doc"), hop(Engine::Doc, "doc", to)]
         }
+        ("pdf", "jpg" | "png") => vec![hop(read, from, "raw"), hop(Engine::Image, "raw", to)],
+        ("pdf", "webp") => vec![hop(read, from, "raw"), hop(Engine::Webp, "raw", to)],
         (_, "pdf") => vec![hop(read, from, "doc"), hop(Engine::Pdf, "doc", to)],
         (_, "docx" | "html" | "md" | "txt") if from != to => vec![hop(read, from, to)],
         _ => return None,
