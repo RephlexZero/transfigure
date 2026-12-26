@@ -9,6 +9,9 @@ export const browser = () =>
 /** Collect whatever the page complains about. */
 export function listen(page) {
   const said = [];
+  // Playwright doesn't wait for the browser to hand it the file dialog, so
+  // asking only just before a key is pressed can be too late.
+  page.on("filechooser", () => {});
   page.on("console", (m) => m.type() === "error" && said.push(m.text()));
   page.on("pageerror", (e) => said.push(String(e)));
   return said;

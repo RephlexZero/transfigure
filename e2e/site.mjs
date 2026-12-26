@@ -237,10 +237,11 @@ async function budgets() {
   await page.goto(site.url);
   await started(page);
   await page.waitForFunction(() => globalThis.answered);
-  const late = await page.evaluate(() =>
-    performance.getEntriesByType("resource").filter((r) => r.startTime > answered).map((r) => new URL(r.name).pathname),
+  await page.waitForLoadState("networkidle");
+  const early = await page.evaluate(() =>
+    performance.getEntriesByType("resource").filter((r) => r.startTime <= answered).map((r) => new URL(r.name).pathname),
   );
-  for (const path of late) seen.delete(path);
+  for (const path of seen.keys()) if (path !== "/" && !early.includes(path)) seen.delete(path);
   const quick = { params: { [constants.BROTLI_PARAM_QUALITY]: 4 } };
   const packed = (path) => (/woff2|png|^\/$/.test(path) ? seen.get(path) : brotliCompressSync(seen.get(path), quick)).length;
   const sum = (test) => [...seen.keys()].filter((p) => test.test(p)).reduce((n, p) => n + packed(p), 0);
