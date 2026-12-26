@@ -204,6 +204,53 @@ async function offline() {
 }
 
 /** The sheet leaves room for two lines; a third pushes the links onto a plate. */
+/** The public build says nothing about videos, and can do no more with one
+ *  than take the sound out of it. */
+async function no_video() {
+  const names = readdirSync(root, { recursive: true });
+  const parts = names.filter((f) => /(^|\/)(media|films)-/.test(f));
+  check(parts.length === 0 && !("media" in manifest.engines) && !("films" in manifest), `no engine, script or entry for videos ${parts}`);
+  const bad = [];
+  for (const name of names.filter((f) => /\.(html|js|css|txt|xml|wasm|webmanifest)$|_headers$/.test(f))) {
+    const text = readFileSync(join(root, name), "latin1").replaceAll(/webmanifest|720px/g, "");
+    for (const word of ["webm", "mediabunny", "VideoEncoder", "VideoDecoder", "without sound", "720p"]) {
+      // The app names the kinds it refuses, and the engines that take the sound
+      // out of a video know more kinds than they are given.
+      if (/^a\/(?!app-).*wasm$/.test(name) || (word === "webm" && name.endsWith(".wasm"))) continue;
+      if (text.toLowerCase().includes(word.toLowerCase())) bad.push(`${name}: ${word}`);
+    }
+  }
+  check(bad.length === 0, `none of its files speaks of making one ${bad}`);
+  check(!pages.some((p) => /-to-(mp4|mov|webm|mkv|gif)$/.test(p)), "no page offers one");
+
+  for (const [size, options] of [["desktop", DESK], ["phone", PHONE]]) {
+    const context = await chrome.newContext({ ...options, serviceWorkers: "block" });
+    const page = await context.newPage();
+    const said = listen(page);
+    await page.goto(site.url);
+    await started(page);
+    for (const name of ["video.mp4", "video.mov"]) {
+      const film = { name, mimeType: "", buffer: readFileSync(`crates/converter/tests/fixtures/audio/${name}`) };
+      await place(page, [film]);
+      await page.locator(".pick .word").click();
+      const offered = await page.locator(".case-all .types button").allTextContents();
+      const sound = ["mp3", "wav", "flac", "ogg", "aiff", "m4a", "base64"];
+      const other = offered.map((t) => t.trim().replace(/^\./, "")).filter((t) => !sound.includes(t));
+      check(offered.length > 1 && other.length === 0, `${size}: ${name} is offered ${offered.map((t) => t.trim()).join(" ")}`);
+      await page.waitForFunction(() => document.activeElement.closest(".case-all"));
+      await page.keyboard.press("Escape");
+      check((await page.locator('[aria-label="Start time"], [aria-label="Picture size"], [aria-label="Picture quality"]').count()) === 0, "with nothing to trim or resize");
+      const [made] = await convert(page, [film], "mp3");
+      check(made.bytes?.length > 500, `its sound still becomes ${made.name ?? made.failed}, ${made.bytes?.length} bytes`);
+    }
+    await place(page, [{ name: "clip.webm", mimeType: "video/webm", buffer: Buffer.from("\x1a\x45\xdf\xa3\x42\x82\x84webm", "latin1") }]);
+    const words = await page.locator("#notes").textContent();
+    check(/can’t read/.test(words), `a .webm is refused by name: ${words}`);
+    check(said.length === 0, `nothing in the console ${said.join(" | ")}`);
+    await context.close();
+  }
+}
+
 async function headings() {
   for (const width of [1024, 1440]) {
     const page = await (await chrome.newContext({ ...DESK, viewport: { width, height: 900 } })).newPage();
@@ -263,7 +310,7 @@ async function budgets() {
   await context.close();
 }
 
-const all = { without_js, links, measured, counter, offline, headings, budgets };
+const all = { without_js, links, measured, counter, offline, headings, no_video, budgets };
 try {
   for (const name of only?.split(",") ?? Object.keys(all)) {
     console.log(`\n# ${name}`);
