@@ -21,6 +21,7 @@ const NOT_KEPT: &[&str] = &[
     "/404.html",
     "/_headers",
     "/_redirects",
+    "/favicon.ico",
     "/llms.txt",
     "/og.png",
     "/robots.txt",

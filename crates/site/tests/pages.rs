@@ -191,3 +191,19 @@ fn the_formats_page_has_a_title_of_its_own_and_is_found() {
         }
     }
 }
+
+#[test]
+fn search_engines_find_a_picture_icon_before_the_drawn_one() {
+    let served = Path::new("../app/static");
+    for (file, html) in made() {
+        let icons: Vec<&str> = html
+            .split("<link rel=\"icon\" href=\"/")
+            .skip(1)
+            .filter_map(|s| s.split('"').next())
+            .collect();
+        assert_eq!(icons, ["icon-192.png", "icon.svg"], "{file}");
+        assert!(icons.iter().all(|icon| served.join(icon).exists()));
+    }
+    let ico = std::fs::read(served.join("favicon.ico")).expect("favicon.ico");
+    assert_eq!(ico[..4], [0, 0, 1, 0]);
+}
