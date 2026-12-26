@@ -21,7 +21,7 @@ fn act_button(bench: Bench, (words, act): (String, Act)) -> impl IntoView {
 #[component]
 fn Stamp(bench: Bench, id: FileId) -> impl IntoView {
     let node = NodeRef::<leptos::html::Span>::new();
-    Effect::new(move |_| {
+    dom::effect(move || {
         if let Some(node) = node.get() {
             let ask = wasm_bindgen::closure::Closure::once_into_js(move || bench.want_thumb(id));
             seen(&node, wasm_bindgen::JsCast::unchecked_ref(&ask));
@@ -61,7 +61,7 @@ pub fn bars(heights: &[f64], every: usize) -> String {
 
 #[component]
 fn Thumb(bench: Bench, key: Key, row: dom::Known<Option<Facts>>, nested: bool) -> impl IntoView {
-    let four = known(move |_| {
+    let four = known(move || {
         bench.with(|s| {
             let files = s.members(key);
             files.iter().take(4).map(|f| f.id).collect::<Vec<_>>()
@@ -84,7 +84,7 @@ fn Thumb(bench: Bench, key: Key, row: dom::Known<Option<Facts>>, nested: bool) -
             _ => None,
         }
     };
-    let pictured = known(move |_| {
+    let pictured = known(move || {
         bench.with(|s| {
             let id = s.members(key).first().and_then(|f| f.format);
             id.is_some_and(crate::engine::is_picture)
@@ -121,24 +121,24 @@ fn Thumb(bench: Bench, key: Key, row: dom::Known<Option<Facts>>, nested: bool) -
 
 #[component]
 fn Row(bench: Bench, key: Key, #[prop(optional)] nested: bool, at: usize) -> impl IntoView {
-    let row = known(move |_| bench.with(|s| s.row(key, nested)));
+    let row = known(move || bench.with(|s| s.row(key, nested)));
     let part = move |f: fn(&Facts) -> String| {
-        known(move |_| row.with(|r| r.as_ref().map(f).unwrap_or_default()))
+        known(move || row.with(|r| r.as_ref().map(f).unwrap_or_default()))
     };
     let base = part(|r| r.base.clone());
     let end = part(|r| r.end.clone());
     let title = part(|r| r.title.clone());
     let called = part(|r| r.called.clone());
-    let meta = known(move |_| row.with(|r| r.as_ref().map(|r| r.meta.clone()).unwrap_or_default()));
-    let offer = known(move |_| row.with(|r| r.as_ref().map_or(Offer::Nothing, |r| r.offer)));
+    let meta = known(move || row.with(|r| r.as_ref().map(|r| r.meta.clone()).unwrap_or_default()));
+    let offer = known(move || row.with(|r| r.as_ref().map_or(Offer::Nothing, |r| r.offer)));
     let formats =
-        known(move |_| row.with(|r| r.as_ref().map(|r| r.formats.clone()).unwrap_or_default()));
-    let target = known(move |_| row.with(|r| r.as_ref().and_then(|r| r.target)));
+        known(move || row.with(|r| r.as_ref().map(|r| r.formats.clone()).unwrap_or_default()));
+    let target = known(move || row.with(|r| r.as_ref().and_then(|r| r.target)));
     let fixes =
-        known(move |_| row.with(|r| r.as_ref().map(|r| r.fixes.clone()).unwrap_or_default()));
-    let phase = known(move |_| row.with(|r| r.as_ref().map_or("ready", |r| r.phase)));
-    let running = known(move |_| bench.with(|s| s.running));
-    let current = known(move |_| bench.with(|s| s.shown == Some(key)).then_some("true"));
+        known(move || row.with(|r| r.as_ref().map(|r| r.fixes.clone()).unwrap_or_default()));
+    let phase = known(move || row.with(|r| r.as_ref().map_or("ready", |r| r.phase)));
+    let running = known(move || bench.with(|s| s.running));
+    let current = known(move || bench.with(|s| s.shown == Some(key)).then_some("true"));
     let share = move |f: fn(&Facts) -> f64| {
         move || row.with(|r| format!("{:.4}", r.as_ref().map_or(1.0, f)))
     };
@@ -154,7 +154,7 @@ fn Row(bench: Bench, key: Key, #[prop(optional)] nested: bool, at: usize) -> imp
         Key::Group(id) => Some(id),
         Key::File(_) => None,
     };
-    let open = known(move |_| group.is_some_and(|id| bench.with(|s| s.open.contains(id))));
+    let open = known(move || group.is_some_and(|id| bench.with(|s| s.open.contains(id))));
     let id = match key {
         Key::File(id) => id.to_string(),
         Key::Group(id) => id.to_string(),
@@ -319,14 +319,14 @@ fn look_up(bench: Bench) {
 
 #[component]
 fn Line(bench: Bench, key: Key, at: usize) -> impl IntoView {
-    let nested = known(move |_| match key {
+    let nested = known(move || match key {
         Key::Group(id) => bench.with(|s| match s.open.contains(id) {
             true => s.members(key).iter().map(|f| f.id).collect::<Vec<_>>(),
             false => Vec::new(),
         }),
         Key::File(_) => Vec::new(),
     });
-    let suggestion = known(move |_| {
+    let suggestion = known(move || {
         let (of, words) = bench.with(|s| s.suggested())?;
         (of == key).then_some(words)
     });
@@ -361,10 +361,10 @@ fn Line(bench: Bench, key: Key, at: usize) -> impl IntoView {
 
 #[component]
 fn Everything(bench: Bench) -> impl IntoView {
-    let all = known(move |_| bench.with(|s| s.everything()));
-    let choices = known(move |_| all.get().map(|(can, _)| can).unwrap_or_default());
-    let same = known(move |_| all.get().and_then(|(_, same)| same));
-    let count = known(move |_| bench.with(|s| s.files.len()));
+    let all = known(move || bench.with(|s| s.everything()));
+    let choices = known(move || all.get().map(|(can, _)| can).unwrap_or_default());
+    let same = known(move || all.get().and_then(|(_, same)| same));
+    let count = known(move || bench.with(|s| s.files.len()));
     view! {
         <Show when=move || !choices.with(Vec::is_empty)>
             <label class="all">
@@ -412,7 +412,7 @@ fn Everything(bench: Bench) -> impl IntoView {
 
 #[component]
 pub fn List(bench: Bench) -> impl IntoView {
-    let keys = known(move |_| {
+    let keys = known(move || {
         bench.with(|s| {
             let items = s.items();
             items
@@ -422,7 +422,7 @@ pub fn List(bench: Bench) -> impl IntoView {
                 .collect::<Vec<_>>()
         })
     });
-    let several = known(move |_| bench.with(|s| s.files.len() > 1));
+    let several = known(move || bench.with(|s| s.files.len() > 1));
     view! {
         <Show when=move || several.get()>
             <div class="tools">

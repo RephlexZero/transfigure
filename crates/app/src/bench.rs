@@ -119,7 +119,7 @@ impl Bench {
             rates: StoredValue::default(),
             outputs: StoredValue::new(
                 prefs::load("outputs")
-                    .and_then(|v| serde_json::from_str(&v).ok())
+                    .map(|v| engine::pairs(&v))
                     .unwrap_or_default(),
             ),
             back: StoredValue::new(None),

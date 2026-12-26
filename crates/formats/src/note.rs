@@ -1,6 +1,8 @@
 //! What to say about a result. Every loss has a code, so that a test can ask
 //! for it, and the words live here beside it.
 
+use serde::de::IntoDeserializer;
+use serde::de::value::{Error, StrDeserializer};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -68,6 +70,11 @@ pub enum Tone {
 }
 
 impl Code {
+    pub fn named(name: &str) -> Option<Self> {
+        let name: StrDeserializer<'_, Error> = name.into_deserializer();
+        Code::deserialize(name).ok()
+    }
+
     pub fn tone(self) -> Tone {
         match self {
             Code::PlaceRemoved | Code::CopiedExactly | Code::ScriptsRemoved => Tone::Good,

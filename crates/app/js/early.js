@@ -21,9 +21,10 @@
     /** Opens the chooser: for one format, for what it should become, or for a folder. */
     pick(from = "", to = "", folder = false) {
       const input = $("#picker");
-      const formats = JSON.parse($("#table").textContent);
       pair = [from, to];
-      input.accept = from ? formats[from].ends.map((e) => `.${e}`).join() : "";
+      // The list of formats comes with the scripts; a page knows its own.
+      const own = from === home()[0] ? document.body.dataset.ends.split(" ") : [];
+      input.accept = (early.ends?.(from) ?? own).map((e) => `.${e}`).join();
       input.webkitdirectory = folder;
       input.click();
     },

@@ -47,7 +47,7 @@ pub fn Picker(bench: Bench, key: Key) -> impl IntoView {
         false => common.first().copied().unwrap_or("base64").to_string(),
     };
 
-    Effect::new(move |_| {
+    dom::effect(move || {
         if let Some(node) = node.get() {
             request_animation_frame(move || {
                 let now = node.query_selector("[aria-pressed=true]").ok().flatten();

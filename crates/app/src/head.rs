@@ -7,7 +7,7 @@ use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::Closure;
 
 use crate::bench::Bench;
-use crate::dom::{self, el, escaped, icon, set, style};
+use crate::dom::{self, el, escaped, icon, known, set, style};
 use crate::state::{ARCHIVES, Look, Title};
 
 /// Lets a long name break after `_`, `-` and `.`.
@@ -49,10 +49,10 @@ pub fn drive(bench: Bench) {
             .unwrap_or(now)
     };
     let (facts0, main0) = (first("facts", facts0), first("main-btn", main0));
-    let head = Memo::new(move |_| bench.with(|s| s.head()));
+    let head = known(move || bench.with(|s| s.head()));
 
-    let title = Memo::new(move |_| head.with(|h| h.title.clone()));
-    Effect::new(move |_| {
+    let title = known(move || head.with(|h| h.title.clone()));
+    dom::effect(move || {
         let Some(t) = el("title") else { return };
         let (html, n) = match title.get() {
             Title::Start => (title0.clone(), 0),
@@ -67,16 +67,16 @@ pub fn drive(bench: Bench) {
         t.set_inner_html(&html);
     });
 
-    let facts = Memo::new(move |_| head.with(|h| h.facts.clone()));
-    Effect::new(move |_| {
+    let facts = known(move || head.with(|h| h.facts.clone()));
+    dom::effect(move || {
         if let Some(line) = el("facts") {
             line.set_inner_html(&facts.get().map_or(facts0.clone(), |f| escaped(&f)));
         }
     });
 
     let main =
-        Memo::new(move |_| head.with(|h| (h.look, h.label.clone(), h.nth.clone(), h.aria.clone())));
-    Effect::new(move |_| {
+        known(move || head.with(|h| (h.look, h.label.clone(), h.nth.clone(), h.aria.clone())));
+    dom::effect(move || {
         let Some(b) = el("main-btn") else { return };
         let (look, label, nth, aria) = main.get();
         set(
@@ -104,7 +104,7 @@ pub fn drive(bench: Bench) {
 
     // How far it is: counted for several files, and for one either what its
     // engine says or a guess that waits at nine tenths.
-    let far = Memo::new(move |_| {
+    let far = known(move || {
         bench.with(|s| {
             let whole = s.alone() || s.binding();
             let est = s.files.first().map_or(1500, |f| f.est);
@@ -146,7 +146,7 @@ pub fn drive(bench: Bench) {
         let click = Closure::<dyn Fn()>::new(move || {
             let packing = bench.state.with_untracked(|s| s.packing);
             if !packing {
-                bench.act(head.with_untracked(|h| h.act));
+                bench.act(bench.state.with_untracked(|s| s.head().act));
             }
         });
         let _ = b.add_event_listener_with_callback("click", click.into_js_value().unchecked_ref());
@@ -156,7 +156,7 @@ pub fn drive(bench: Bench) {
         links.set_inner_html("");
         let folders = folders();
         let one = dom::find("body[data-samples=all]").is_none();
-        let list = Memo::new(move |_| {
+        let list = known(move || {
             head.with(|h| {
                 let can = |l: &&(String, _)| folders || l.1 != crate::state::Act::Folder;
                 let mut links: Vec<_> = h.links.iter().filter(can).cloned().collect();
@@ -187,7 +187,7 @@ pub fn drive(bench: Bench) {
     }
 
     if let Some(go) = el("go") {
-        let archives = Memo::new(move |_| head.with(|h| h.archives));
+        let archives = known(move || head.with(|h| h.archives));
         let view = move || {
             view! {
                 <Show when=move || archives.get()>

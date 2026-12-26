@@ -140,11 +140,13 @@ pub fn build(dist: &Path, only: Option<Vec<String>>) -> Outcome {
         samples.insert(page.slug, vec![put(page.sample)?]);
     }
 
+    let have = site::engines(built.iter().map(|m| m.name.to_string()));
     // A script names the ones before it, so each can carry their hashes.
     let lists = format!(
-        "export const packs = {};\nexport const samples = {};\n",
+        "export const packs = {};\nexport const samples = {};\nexport const table = {};\n",
         json!(packs),
-        json!(samples)
+        json!(samples),
+        site::table(&have),
     );
     let mut scripts = vec![("lists".to_string(), a.add("lists", "js", lists.as_bytes())?)];
     for name in SCRIPTS {
@@ -202,14 +204,13 @@ pub fn build(dist: &Path, only: Option<Vec<String>>) -> Outcome {
     let headers = edit(&headers, "'early'", &format!("'sha256-{sum}'"))?;
     fs::write(dist.join("_headers"), headers)?;
 
-    let names = built.iter().map(|m| m.name.to_string());
     let pages = site::pages(
         &site::Build {
             head: head.join("\n"),
             early,
-            engines: site::engines(names),
             measured: serde_json::from_str(&fs::read_to_string("crates/site/measured.json")?)?,
             manifest: manifest.clone(),
+            engines: have,
         },
         &licences::text(dist)?,
     );

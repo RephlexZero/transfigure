@@ -245,9 +245,10 @@ pub enum Act {
     NoLimit,
 }
 
-#[derive(Clone, PartialEq, Debug)]
+#[derive(Clone, PartialEq, Debug, Default)]
 pub enum Title {
     /// As the page came.
+    #[default]
     Start,
     Name {
         base: String,
@@ -258,8 +259,9 @@ pub enum Title {
     Words(String),
 }
 
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
 pub enum Look {
+    #[default]
     Act,
     Busy,
     Save,

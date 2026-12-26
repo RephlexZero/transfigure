@@ -1,5 +1,9 @@
 //! The page's own elements, which were there before the app.
 
+use std::any::Any;
+use std::marker::PhantomData;
+use std::sync::Arc;
+
 use leptos::prelude::*;
 use wasm_bindgen::{JsCast, JsValue, prelude::Closure};
 use web_sys::{Element, HtmlElement};
@@ -73,28 +77,62 @@ pub fn media(query: &str) -> ReadSignal<bool> {
     now
 }
 
+/// Runs now, and again whenever something it read has changed.
+pub fn effect(f: impl Fn() + 'static) {
+    let f: Box<dyn Fn()> = Box::new(f);
+    Effect::new(move |_| f());
+}
+
+/// Some value and how to compare it. Every memo has this one type inside, for
+/// each type of memo takes 2 KB of code.
+#[derive(Clone)]
+struct Thing {
+    value: Arc<dyn Any + Send + Sync>,
+    same: fn(&dyn Any, &dyn Any) -> bool,
+}
+
+impl PartialEq for Thing {
+    fn eq(&self, other: &Self) -> bool {
+        (self.same)(&*self.value, &*other.value)
+    }
+}
+
 /// A memo that belongs to one part of the page. When that part is replaced,
 /// something that listens to it may still run once more, and then it answers
 /// with nothing at all instead of a panic.
-pub struct Known<T: Send + Sync + 'static>(Memo<T>);
+pub struct Known<T>(Memo<Thing>, PhantomData<fn() -> T>);
 
-impl<T: Send + Sync + 'static> Clone for Known<T> {
+impl<T> Clone for Known<T> {
     fn clone(&self) -> Self {
         *self
     }
 }
 
-impl<T: Send + Sync + 'static> Copy for Known<T> {}
+impl<T> Copy for Known<T> {}
 
 pub fn known<T: PartialEq + Send + Sync + 'static>(
-    f: impl Fn(Option<&T>) -> T + Send + Sync + 'static,
+    f: impl Fn() -> T + Send + Sync + 'static,
 ) -> Known<T> {
-    Known(Memo::new(f))
+    let same = |a: &dyn Any, b: &dyn Any| match (a.downcast_ref::<T>(), b.downcast_ref()) {
+        (Some(a), Some(b)) => a == b,
+        _ => false,
+    };
+    let make = move || Thing {
+        value: Arc::new(f()),
+        same,
+    };
+    Known(remember(Box::new(make)), PhantomData)
 }
 
-impl<T: Send + Sync + 'static> Known<T> {
+fn remember(make: Box<dyn Fn() -> Thing + Send + Sync>) -> Memo<Thing> {
+    Memo::new(move |_| make())
+}
+
+impl<T: 'static> Known<T> {
     pub fn with<R: Default>(&self, f: impl FnOnce(&T) -> R) -> R {
-        self.0.try_with(f).unwrap_or_default()
+        let now = self.0.try_get();
+        let now = now.as_ref().and_then(|t| t.value.downcast_ref());
+        now.map(f).unwrap_or_default()
     }
 
     pub fn track(&self) {
@@ -102,12 +140,14 @@ impl<T: Send + Sync + 'static> Known<T> {
     }
 }
 
-impl<T: Clone + Default + Send + Sync + 'static> Known<T> {
+impl<T: Clone + Default + 'static> Known<T> {
     pub fn get(&self) -> T {
-        self.0.try_get().unwrap_or_default()
+        self.with(T::clone)
     }
 
     pub fn get_untracked(&self) -> T {
-        self.0.try_get_untracked().unwrap_or_default()
+        let now = self.0.try_get_untracked();
+        let now = now.as_ref().and_then(|t| t.value.downcast_ref());
+        now.cloned().unwrap_or_default()
     }
 }

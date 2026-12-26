@@ -1,11 +1,12 @@
 //! The only Rust that talks to `js/page.js`, which hands files to the engines.
 
 use std::cell::{Cell, OnceCell};
+use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use formats::{
-    ABOUT, Code, Engine, Engines, Failure, Fault, HEAD, Hop, Id, Job, Kind, Report, Route, Sniffed,
-    TAIL,
+    ABOUT, Code, Engine, Engines, Failure, Fault, HEAD, Hop, Id, Job, Kind, Note, Report, Route,
+    Sniffed, TAIL,
 };
 use send_wrapper::SendWrapper;
 use wasm_bindgen::prelude::*;
@@ -211,6 +212,19 @@ async fn in_full(work: &Work, files: &[Source], route: &Route, job: &Job) -> Opt
     run(work, files, &route, job).await.ok()
 }
 
+/// The words kept under names in a JSON text.
+pub fn pairs(text: &str) -> BTreeMap<String, String> {
+    let kept = JSON::parse(text).ok().and_then(|v| v.dyn_into().ok());
+    let all = kept
+        .map(|v: Object| Object::entries(&v))
+        .unwrap_or_default();
+    list(&all, |pair| {
+        <[String; 2]>::try_from(strings(&pair)).ok().map(Into::into)
+    })
+    .into_iter()
+    .collect()
+}
+
 fn object<T: serde::Serialize>(value: &T) -> JsValue {
     serde_json::to_string(value)
         .ok()
@@ -275,20 +289,87 @@ fn received(done: &JsValue) -> Done {
             })
         })
         .collect();
-    let reports: Vec<Report> = JSON::stringify(&get(done, "reports"))
-        .ok()
-        .and_then(|text| serde_json::from_str(&String::from(text)).ok())
-        .unwrap_or_default();
+    let reports = list(&get(done, "reports"), |r| Some(report(&r)));
     Done {
         files,
         report: reports.into_iter().fold(Report::default(), Report::then),
     }
 }
 
+// What engines say is read value by value. Letting serde do it takes ten
+// times the code, and everyone waits for that.
+
+fn number(value: JsValue) -> Option<u32> {
+    value.as_f64().map(|n| n as u32)
+}
+
+fn list<T>(value: &JsValue, one: impl FnMut(JsValue) -> Option<T>) -> Vec<T> {
+    let all = value.dyn_ref::<Array>();
+    all.map(|all| all.iter().filter_map(one).collect())
+        .unwrap_or_default()
+}
+
+fn strings(value: &JsValue) -> Vec<String> {
+    list(value, |v| v.as_string())
+}
+
+fn report(r: &JsValue) -> Report {
+    Report {
+        notes: list(&get(r, "notes"), |n| {
+            Some(Note {
+                code: Code::named(&get(&n, "code").as_string()?)?,
+                count: number(get(&n, "count"))?,
+                what: strings(&get(&n, "what")),
+            })
+        }),
+        size: match list(&get(r, "size"), number)[..] {
+            [w, h] => Some([w, h]),
+            _ => None,
+        },
+        seconds: get(r, "seconds").as_f64(),
+        pages: number(get(r, "pages")),
+        sheets: strings(&get(r, "sheets")),
+        untouched: get(r, "untouched").is_truthy(),
+    }
+}
+
+fn fault(text: &str) -> Option<Fault> {
+    let f = JSON::parse(text).ok()?;
+    let word = |key| get(&f, key).as_string();
+    Some(match &word("fault")?[..] {
+        "Empty" => Fault::Empty,
+        "Damaged" => Fault::Damaged,
+        "NoText" => Fault::NoText,
+        "Truncated" => Fault::Truncated {
+            kept: get(&f, "kept").as_f64()? as f32,
+        },
+        "Locked" => Fault::Locked {
+            tried: get(&f, "tried").is_truthy(),
+        },
+        "Refused" => Fault::Refused {
+            what: word("what")?,
+        },
+        "OverLimit" => Fault::OverLimit {
+            least: get(&f, "least").as_f64()? as u64,
+        },
+        "TooBig" => Fault::TooBig,
+        "Needs" => Fault::Needs {
+            packs: strings(&get(&f, "packs")),
+        },
+        "Elsewhere" => Fault::Elsewhere {
+            why: Code::named(&word("why")?)?,
+        },
+        "Other" => Fault::Other {
+            message: word("message")?,
+        },
+        _ => return None,
+    })
+}
+
 fn failure(e: &JsValue) -> (Failure, usize) {
     let at = get(e, "file").as_f64().unwrap_or(0.0) as usize;
     if let Some(text) = get(e, "fault").as_string() {
-        let fault = serde_json::from_str(&text).unwrap_or(Fault::Other { message: text });
+        let fault = fault(&text).unwrap_or(Fault::Other { message: text });
         return (fault.into(), at);
     }
     let why = match e.as_string().as_deref() {
@@ -440,13 +521,9 @@ pub async fn drawing(svg: &Held, edge: u32) -> Option<Held> {
     blob(&js::drawing(svg.blob(), edge).await.ok()?)
 }
 
-fn read<T: serde::de::DeserializeOwned>(value: Result<JsValue, JsValue>) -> Option<T> {
-    let text = JSON::stringify(&value.ok()?).ok()?;
-    serde_json::from_str(&String::from(text)).ok()
-}
-
 pub async fn wave(sound: &Held) -> Option<(f64, Vec<f64>)> {
-    read(js::wave(sound.blob()).await)
+    let made = Array::from(&js::wave(sound.blob()).await.ok()?);
+    Some((made.get(0).as_f64()?, list(&made.get(1), |v| v.as_f64())))
 }
 
 pub async fn words(text: &Held, most: u32) -> Option<String> {
@@ -454,9 +531,13 @@ pub async fn words(text: &Held, most: u32) -> Option<String> {
 }
 
 pub async fn leaf(html: &Held) -> Option<Vec<(String, String)>> {
-    read(js::leaf(html.blob()).await)
+    let made = js::leaf(html.blob()).await.ok()?;
+    Some(list(&made, |pair| {
+        <[String; 2]>::try_from(strings(&pair)).ok().map(Into::into)
+    }))
 }
 
 pub async fn rows(table: &Held) -> Option<Vec<Vec<String>>> {
-    read(js::rows(table.blob()).await)
+    let made = js::rows(table.blob()).await.ok()?;
+    Some(list(&made, |row| Some(strings(&row))))
 }

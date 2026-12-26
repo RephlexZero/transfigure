@@ -203,11 +203,9 @@ fn whole(build: &Build, words: Words, body: String) -> String {
     );
     let head = format!(
         "{share}<script type=\"application/ld+json\">{}</script>\n<script \
-         type=\"application/json\" id=\"manifest\">{}</script>\n<script \
-         type=\"application/json\" id=\"table\">{}</script>\n<script>{}</script>\n{}",
+         type=\"application/json\" id=\"manifest\">{}</script>\n<script>{}</script>\n{}",
         inside(&words.about),
         inside(&build.manifest),
-        inside(&table(&build.engines)),
         build.early,
         build.head,
     );
@@ -444,11 +442,14 @@ struct Sheet<'a> {
 }
 
 fn sheet(s: Sheet) -> String {
+    let own = s.home.split(' ').next().and_then(formats::format);
+    let ends = own.map(|f| f.exts.join(" ")).unwrap_or_default();
     let pause = r##"<button type="button" class="icon-btn pause" id="pause" aria-label="Pause the poster"><svg aria-hidden="true"><use href="#i-pause"/></svg></button>"##;
     fill(
         include_str!("html/sheet.html"),
         &[
             ("home", s.home),
+            ("ends", &ends),
             ("samples", s.samples),
             (
                 "try",

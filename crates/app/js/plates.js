@@ -1,5 +1,6 @@
 // Words printed as holes in a plate of ink.
-const table = JSON.parse(document.getElementById("table").textContent);
+import { table } from "./lists.js";
+
 const still = matchMedia("(prefers-reduced-motion: reduce)");
 
 /** How wide a word is at size 1, so that it can fill its plate. */
@@ -10,6 +11,7 @@ const cut = (side, word) =>
   `<text ${side === "out" ? 'x="100%" text-anchor="end"' : 'x="0"'} y="100%" style="--em:${em(word)}">${clean(word)}</text>`;
 
 let last = 0;
+early.ends = (id) => table[id]?.ends;
 
 export function plate(side, word) {
   const id = `w${++last}`;

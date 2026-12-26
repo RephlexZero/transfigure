@@ -303,7 +303,7 @@ fn Plates(bench: Bench, id: FileId, face: Option<Shown>) -> impl IntoView {
         )
     });
     // A picture that stops partway is printed only as far as it goes.
-    let kept = known(move |_| {
+    let kept = known(move || {
         bench.with(|s| match s.file(id)?.failure()? {
             Failure::Fault(Fault::Truncated { kept }) if *kept > 0.0 => {
                 Some(format!("inset(0 -20% {:.2}% -20%)", 100.0 - kept * 100.0))
@@ -329,7 +329,7 @@ fn Plates(bench: Bench, id: FileId, face: Option<Shown>) -> impl IntoView {
             );
         });
         on_cleanup(move || resized.remove());
-        Effect::new(move |_| {
+        dom::effect(move || {
             bench.dark.track();
             again.track();
             let (Some(pic), Some(pass)) = (pic.get(), pass.get()) else {
@@ -365,8 +365,8 @@ fn Plates(bench: Bench, id: FileId, face: Option<Shown>) -> impl IntoView {
         None => view! { <div class="whole" inner_html=plate("in", &end)></div> }.into_any(),
     };
     let over = face.as_ref().filter(|f| f.shot().is_none()).map(content);
-    let done = known(move |_| bench.with(|s| s.file(id).is_some_and(|f| f.done().is_some())));
-    let result = known(move |_| done.get().then(|| bench.result(id)).flatten());
+    let done = known(move || bench.with(|s| s.file(id).is_some_and(|f| f.done().is_some())));
+    let result = known(move || done.get().then(|| bench.result(id)).flatten());
     // While it is being made again the last one stays, so nothing flickers.
     let shown_before = face.clone();
     let clip = move || kept.get().unwrap_or_default();
@@ -393,10 +393,10 @@ fn Plates(bench: Bench, id: FileId, face: Option<Shown>) -> impl IntoView {
 #[component]
 fn Reds(bench: Bench, key: Key, #[prop(optional)] children: Option<Children>) -> impl IntoView {
     let word =
-        known(move |_| bench.with(|s| s.target(key).map_or(".?".to_string(), |t| format!(".{t}"))));
+        known(move || bench.with(|s| s.target(key).map_or(".?".to_string(), |t| format!(".{t}"))));
     let node = NodeRef::<html::Div>::new();
     let first = plate("out", &word.get_untracked());
-    Effect::new(move |_| {
+    dom::effect(move || {
         let word = match bench.trying.get() {
             Some(trying) => format!(".{trying}"),
             None => word.get(),
@@ -419,7 +419,7 @@ fn Reds(bench: Bench, key: Key, #[prop(optional)] children: Option<Children>) ->
 #[component]
 fn Sheet(bench: Bench, key: Key) -> impl IntoView {
     let ids =
-        known(move |_| bench.with(|s| s.members(key).iter().map(|f| f.id).collect::<Vec<_>>()));
+        known(move || bench.with(|s| s.members(key).iter().map(|f| f.id).collect::<Vec<_>>()));
     let end = bench.state.with_untracked(|s| {
         let files = s.members(key);
         files.first().map(|f| f.end()).unwrap_or_default()
@@ -471,13 +471,13 @@ fn Frame(
     end: String,
 ) -> impl IntoView {
     let node = NodeRef::<html::Button>::new();
-    Effect::new(move |_| {
+    dom::effect(move || {
         if let Some(node) = node.get() {
             let ask = wasm_bindgen::closure::Closure::once_into_js(move || bench.want_thumb(id));
             seen(&node, ask.unchecked_ref());
         }
     });
-    let phase = known(move |_| bench.with(|s| s.phase(Key::File(id))));
+    let phase = known(move || bench.with(|s| s.phase(Key::File(id))));
     let est = move || bench.with(|s| format!("{}ms", s.file(id).map_or(2000, |f| f.est)));
     let label = bench.state.with_untracked(|s| match more {
         Some(_) => format!("Show all {}", s.members(key).len()),
@@ -528,14 +528,14 @@ fn Frame(
 /// The controls printed on the red plate.
 #[component]
 fn Controls(bench: Bench, key: Key) -> impl IntoView {
-    let target = known(move |_| bench.with(|s| s.target(key)));
-    let formats = known(move |_| {
+    let target = known(move || bench.with(|s| s.target(key)));
+    let formats = known(move || {
         bench.with(|s| {
             let files = s.members(key);
             files.first().map(|f| f.formats.clone()).unwrap_or_default()
         })
     });
-    let beside = known(move |_| {
+    let beside = known(move || {
         let known = bench.with(|s| s.members(key).first().is_some_and(|f| f.format.is_some()));
         let own = matches!(key, Key::Group(id) if !id.is_empty()).then_some(key);
         let own: Option<Id> = match (own, key) {
@@ -570,7 +570,7 @@ fn Controls(bench: Bench, key: Key) -> impl IntoView {
             bench.state.update(|s| s.picking = true);
         }
     };
-    let running = known(move |_| bench.with(|s| s.running));
+    let running = known(move || bench.with(|s| s.running));
     view! {
         <div class="pick">
             <button
@@ -625,12 +625,12 @@ fn Controls(bench: Bench, key: Key) -> impl IntoView {
 
 #[component]
 pub fn Stage(bench: Bench) -> impl IntoView {
-    let key = known(move |_| bench.with(|s| s.shown));
-    let face = known(move |_| match key.get()? {
+    let key = known(move || bench.with(|s| s.shown));
+    let face = known(move || match key.get()? {
         Key::File(id) => bench.poster(id),
         Key::Group(_) => None,
     });
-    let count = known(move |_| {
+    let count = known(move || {
         bench.with(|s| match s.shown {
             Some(key @ Key::Group(_)) => s.members(key).len(),
             _ => 0,
@@ -638,7 +638,7 @@ pub fn Stage(bench: Bench) -> impl IntoView {
     });
 
     // The poster's shape, which the small print and the picker need too.
-    Effect::new(move |_| {
+    dom::effect(move || {
         let (Some(sheet), Some(stage)) = (dom::el("start"), dom::el("stage")) else {
             return;
         };
@@ -657,7 +657,7 @@ pub fn Stage(bench: Bench) -> impl IntoView {
         }
         style(&sheet, "--ar", &format!("{ratio:.4}"));
     });
-    Effect::new(move |_| {
+    dom::effect(move || {
         let Some(stage) = dom::el("stage") else {
             return;
         };
@@ -678,7 +678,7 @@ pub fn Stage(bench: Bench) -> impl IntoView {
         dom::set(&stage, "data-phase", Some(phase));
         dom::set(&stage, "data-busy", busy.then_some(""));
     });
-    Effect::new(move |_| {
+    dom::effect(move || {
         if let Some(stage) = dom::el("stage") {
             dom::toggle(&stage, "fresh", bench.fresh.get());
         }

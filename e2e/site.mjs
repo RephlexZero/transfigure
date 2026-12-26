@@ -3,7 +3,7 @@
 // With --write the measured sizes are written down instead of checked.
 import { readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { brotliCompressSync } from "node:zlib";
+import { brotliCompressSync, constants } from "node:zlib";
 import { browser, check, convert, finished, listen, main, place, saved, started, until } from "./lib.mjs";
 import { serve } from "./serve.mjs";
 
@@ -124,6 +124,10 @@ async function counter() {
     await main(page).click();
     await finished(page);
     await page.waitForTimeout(900);
+    // The list is written once someone comes near it.
+    await page.locator("#log-n").scrollIntoViewIfNeeded();
+    await page.waitForSelector("#log tr");
+    await page.waitForTimeout(400);
     const { others, used, names } = await page.evaluate(() => ({
       others: Number(document.querySelector("#log-n").textContent),
       used: document.querySelector("#log-parts").textContent,
@@ -174,7 +178,8 @@ async function offline() {
   await context.close();
 }
 
-/** Bytes to fetch before the converter answers, packed as the host packs them. */
+/** Bytes to fetch before the converter answers, as the host sends them: files
+ *  packed quickly, and pages not at all. */
 async function budgets() {
   const context = await chrome.newContext({ ...DESK, serviceWorkers: "block" });
   const page = await context.newPage();
@@ -185,7 +190,8 @@ async function budgets() {
   });
   await page.goto(site.url);
   await started(page);
-  const packed = (path) => (/woff2|png/.test(path) ? seen.get(path).length : brotliCompressSync(seen.get(path)).length);
+  const quick = { params: { [constants.BROTLI_PARAM_QUALITY]: 4 } };
+  const packed = (path) => (/woff2|png|^\/$/.test(path) ? seen.get(path) : brotliCompressSync(seen.get(path), quick)).length;
   const sum = (test) => [...seen.keys()].filter((p) => test.test(p)).reduce((n, p) => n + packed(p), 0);
   const kinds = { page: /^\/$/, style: /css$/, app: /\/a\/app-/, fonts: /woff2$/, scripts: /\/a\/(?!app-).*js$/ };
   const sizes = Object.fromEntries(Object.entries(kinds).map(([k, t]) => [k, sum(t)]));

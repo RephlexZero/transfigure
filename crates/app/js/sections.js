@@ -1,13 +1,12 @@
 // What the page does besides converting: the menu, the turning poster, the
 // format table, the cuts and the list of requests. It works without the app.
-import { packs } from "./lists.js";
+import { packs, table } from "./lists.js";
 import { ink, press } from "./look.js";
 import { roll } from "./plates.js";
 
 const $ = (s) => document.querySelector(s);
 const $$ = (s) => [...document.querySelectorAll(s)];
 const manifest = JSON.parse($("#manifest").textContent);
-const table = JSON.parse($("#table").textContent);
 const still = matchMedia("(prefers-reduced-motion: reduce)");
 const dark = matchMedia("(prefers-color-scheme: dark)");
 const press_only = (buttons, on) => buttons.forEach((b) => b.setAttribute("aria-pressed", b === on));
@@ -224,6 +223,8 @@ const what = (path) => (parts.has(path) ? "Part of the converter" : (WHAT.find((
 const asked = [];
 let since = Infinity;
 let due = false;
+// The list has a typeface of its own, which can wait until someone comes near.
+let near = false;
 function count() {
   due = false;
   const rows = new Map();
@@ -239,7 +240,7 @@ function count() {
     if (parts.has(path)) used.add(parts.get(path));
     else others++;
   }
-  $("#log").replaceChildren(
+  if (near) $("#log").replaceChildren(
     ...[...rows].map(([path, { bytes }], i) => {
       const tr = document.createElement("tr");
       const name = path.split("/").pop() || "index.html";
@@ -274,5 +275,14 @@ addEventListener("cleared", () => {
   since = Infinity;
   add([]);
 });
+new IntersectionObserver(
+  ([seen], watch) => {
+    if (!seen.isIntersecting) return;
+    near = true;
+    watch.disconnect();
+    add([]);
+  },
+  { rootMargin: "800px" },
+).observe($(".log"));
 net();
 navigator.serviceWorker?.addEventListener("message", (e) => e.data?.kept && net());

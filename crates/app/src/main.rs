@@ -36,7 +36,7 @@ fn main() {
         (move || bench.status.with(|(words, _)| words.clone())).into_any()
     });
 
-    Effect::new(move |_| {
+    dom::effect(move || {
         let (count, picking) = bench.with(|s| (s.files.len(), s.picking));
         if let Some(body) = document().body() {
             dom::set(
@@ -54,7 +54,7 @@ fn main() {
             dom::set(&list, "hidden", (count < 2).then_some(""));
         }
     });
-    Effect::new(move |_| {
+    dom::effect(move || {
         if let Some(status) = dom::el("status") {
             dom::toggle(&status, "sr", bench.status.with(|(_, quiet)| *quiet));
         }

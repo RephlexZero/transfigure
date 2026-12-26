@@ -143,10 +143,22 @@ impl Module {
         done(folder)
     }
 
+    /// Everyone waits for the app, so it leaves out the words that panics have
+    /// for programmers: about 25 KB of 340. That takes a standard library
+    /// built the same way, which the pinned toolchain can do when asked to.
+    /// `NAMES=1` brings the words back.
+    fn lean(&self) -> bool {
+        self.name == APP.name && !names()
+    }
+
     fn flags(&self) -> Vec<&'static str> {
         let mut flags = vec!["--cfg", "getrandom_backend=\"wasm_js\""];
         if self.simd {
             flags.extend(["-C", "target-feature=+simd128"]);
+        }
+        if self.lean() {
+            flags.extend(["-Zunstable-options", "-Cpanic=immediate-abort"]);
+            flags.push("-Zlocation-detail=none");
         }
         flags
     }
@@ -172,6 +184,12 @@ impl Module {
         } else {
             self.package
         };
+        if self.lean() {
+            cargo
+                .args(["-Zbuild-std=std,panic_abort"])
+                .args(["-Zbuild-std-features=optimize_for_size"])
+                .env("RUSTC_BOOTSTRAP", "1");
+        }
         if !cargo.status()?.success() {
             return Err(format!("{} did not build", self.name).into());
         }

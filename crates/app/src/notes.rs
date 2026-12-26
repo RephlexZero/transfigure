@@ -31,8 +31,8 @@ fn label(pick: Pick) -> &'static str {
 
 #[component]
 fn Choice(bench: Bench, pick: Pick) -> impl IntoView {
-    let choices = known(move |_| bench.with(|s| s.choices(pick)));
-    let now = known(move |_| bench.with(|s| s.choice(pick)));
+    let choices = known(move || bench.with(|s| s.choices(pick)));
+    let now = known(move || bench.with(|s| s.choice(pick)));
     view! {
         <select
             aria-label=label(pick)
@@ -64,8 +64,8 @@ fn Choice(bench: Bench, pick: Pick) -> impl IntoView {
 /// The settings that make a difference to these files, said as a sentence.
 #[component]
 pub fn Sentence(bench: Bench) -> impl IntoView {
-    let pieces = known(move |_| bench.with(|s| s.sentence()));
-    let limit = known(move |_| bench.with(|s| size(s.set.limit as usize)));
+    let pieces = known(move || bench.with(|s| s.sentence()));
+    let limit = known(move || bench.with(|s| size(s.set.limit as usize)));
     view! {
         <Show when=move || !pieces.with(Vec::is_empty)>
             <p class="say">
@@ -214,7 +214,7 @@ fn adjustable(bench: Bench, id: FileId) -> bool {
 #[component]
 fn Weigh(bench: Bench, key: Key) -> impl IntoView {
     let weighed =
-        known(move |_| bench.with(|s| s.weigh(key).map(|(a, b, report)| (a, b, changes(&report)))));
+        known(move || bench.with(|s| s.weigh(key).map(|(a, b, report)| (a, b, changes(&report)))));
     let before = move || weighed.with(|w| w.as_ref().map_or(0, |w| w.0));
     let after = move || weighed.with(|w| w.as_ref().map_or(0, |w| w.1));
     let top = move || before().max(after()).max(1) as f64;
@@ -223,19 +223,19 @@ fn Weigh(bench: Bench, key: Key) -> impl IntoView {
         Key::File(id) => Some(id),
         Key::Group(_) => None,
     };
-    let like = known(move |_| {
+    let like = known(move || {
         let like = bench.with(|s| s.file(alone?)?.like)?;
         Some(words::verdict(like))
     });
-    let adjusting = known(move |_| bench.with(|s| s.adjusting));
-    let can = known(move |_| alone.is_some_and(|id| adjustable(bench, id)));
+    let adjusting = known(move || bench.with(|s| s.adjusting));
+    let can = known(move || alone.is_some_and(|id| adjustable(bench, id)));
     let struck = move || bench.struck.get() == Some(key) && !bench.still.get_untracked();
 
     let bars = NodeRef::<html::Div>::new();
     let slider = NodeRef::<html::Input>::new();
     let link = NodeRef::<html::Button>::new();
     let dial: StoredValue<Option<SendWrapper<Rc<Dial>>>> = StoredValue::new(None);
-    let quality = known(move |_| {
+    let quality = known(move || {
         bench.with(|s| {
             let q = alone.and_then(|id| s.file(id)?.done()?.quality);
             q.unwrap_or(s.set.quality)
@@ -401,9 +401,9 @@ fn Weigh(bench: Bench, key: Key) -> impl IntoView {
 
 #[component]
 fn Fault(bench: Bench, id: FileId) -> impl IntoView {
-    let trouble = known(move |_| bench.with(|s| s.file(id)?.trouble()));
+    let trouble = known(move || bench.with(|s| s.file(id)?.trouble()));
     // With one file the main button already offers these.
-    let fixes = known(move |_| {
+    let fixes = known(move || {
         bench.with(|s| {
             let all = s.row(Key::File(id), false).map(|r| r.fixes);
             let mut all = all.unwrap_or_default();
@@ -441,9 +441,9 @@ fn Fault(bench: Bench, id: FileId) -> impl IntoView {
 /// What the poster shows, by name, when there are several files.
 #[component]
 fn About(bench: Bench, key: Key) -> impl IntoView {
-    let row = known(move |_| bench.with(|s| s.row(key, false)));
-    let bound = known(move |_| bench.with(|s| s.bound.is_some()));
-    let facts = known(move |_| {
+    let row = known(move || bench.with(|s| s.row(key, false)));
+    let bound = known(move || bench.with(|s| s.bound.is_some()));
+    let facts = known(move || {
         bench.with(|s| match key {
             Key::File(id) => s.file(id).map(|f| f.facts()).unwrap_or_default(),
             Key::Group(_) => {
@@ -452,7 +452,7 @@ fn About(bench: Bench, key: Key) -> impl IntoView {
             }
         })
     });
-    let done = known(move |_| bench.with(|s| s.phase(key) == "done"));
+    let done = known(move || bench.with(|s| s.phase(key) == "done"));
     view! {
         <Show when=move || !bound.get()>
             <p class="about name">
@@ -480,7 +480,7 @@ pub fn Notes(bench: Bench) -> impl IntoView {
         Weigh(Key),
         Ready(Key),
     }
-    let say = known(move |_| {
+    let say = known(move || {
         bench.with(|s| {
             let Some(key) = s.shown else {
                 return Say::Nothing;
@@ -492,14 +492,14 @@ pub fn Notes(bench: Bench) -> impl IntoView {
             }
         })
     });
-    Effect::new(move |_| {
+    dom::effect(move || {
         if let Some(notes) = dom::el("notes") {
             dom::toggle(&notes, "bad", matches!(say.get(), Say::Fault(_)));
         }
     });
-    let alone = known(move |_| bench.with(|s| s.alone()));
-    let running = known(move |_| bench.with(|s| s.running));
-    let set = known(move |_| bench.with(|s| !s.sentence().is_empty()));
+    let alone = known(move || bench.with(|s| s.alone()));
+    let running = known(move || bench.with(|s| s.running));
+    let set = known(move || bench.with(|s| !s.sentence().is_empty()));
     view! {
         {move || match say.get() {
             Say::Nothing => ().into_any(),
