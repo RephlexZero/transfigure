@@ -200,7 +200,7 @@ pub fn build(dist: &Path, only: Option<Vec<String>>) -> Outcome {
     let sum = BASE64.encode(Sha256::digest(&early));
     let headers = fs::read_to_string(dist.join("_headers"))?;
     let headers = edit(&headers, "'early'", &format!("'sha256-{sum}'"))?;
-    fs::write(dist.join("_headers"), headers + &unchanged())?;
+    fs::write(dist.join("_headers"), headers)?;
 
     let names = built.iter().map(|m| m.name.to_string());
     let pages = site::pages(
@@ -221,21 +221,6 @@ pub fn build(dist: &Path, only: Option<Vec<String>>) -> Outcome {
     offline(dist, &pages, &manifest)?;
     check(dist)?;
     sizes(dist)
-}
-
-/// Asks the host to pass the pages on as they are: it would otherwise put a
-/// script of its own in them.
-fn unchanged() -> String {
-    let slugs = site::PAGES.iter().map(|p| p.slug);
-    ["", "index.html"]
-        .into_iter()
-        .chain(slugs)
-        .map(|path| {
-            format!(
-                "\n/{path}\n  Cache-Control: public, max-age=0, must-revalidate, no-transform\n"
-            )
-        })
-        .collect()
 }
 
 /// The pages of a finished build, by file name.

@@ -24,9 +24,11 @@ const NOTICES: &[&str] = &["licence", "license", "copying", "notice", "copyright
 
 pub fn text(dist: &Path) -> Outcome<String> {
     let mut lines = BTreeSet::new();
-    let mut texts: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let own = same(&fs::read_to_string("LICENSE")?);
+    let mut texts: BTreeMap<String, Terms> = BTreeMap::new();
     let mut add = |text: String, whose: String| {
-        texts.entry(clean(&text)).or_default().insert(whose);
+        let terms = texts.entry(same(&text)).or_default();
+        terms.add(&text, whose);
     };
 
     for package in packages()? {
@@ -75,24 +77,88 @@ pub fn text(dist: &Path) -> Outcome<String> {
             }
         }
     }
-    texts.remove(&clean(&fs::read_to_string("LICENSE")?));
+    texts.remove(&own);
 
     let rule = format!("\n\n{}\n\n", "=".repeat(72));
-    let mut parts: Vec<String> = texts
-        .into_iter()
-        .map(|(text, names)| {
-            let names: Vec<String> = names.into_iter().collect();
-            format!("{}\n\n{text}", names.join(", "))
-        })
-        .collect();
+    let mut parts: Vec<String> = texts.into_values().map(|terms| terms.written()).collect();
     parts.sort();
     let lines: Vec<String> = lines.into_iter().collect();
     parts.insert(0, format!("{INTRO}{}", lines.join("\n")));
     Ok(parts.join(&rule) + "\n")
 }
 
-fn clean(text: &str) -> String {
-    text.replace('\r', "").trim().to_string()
+/// One licence text, with everyone who uses it and every line that says whose
+/// the work is.
+#[derive(Default)]
+struct Terms {
+    text: String,
+    names: BTreeSet<String>,
+    credits: BTreeSet<String>,
+}
+
+impl Terms {
+    fn add(&mut self, text: &str, whose: String) {
+        let text = text.replace('\r', "");
+        self.names.insert(whose);
+        self.credits.extend(
+            text.lines()
+                .map(str::trim)
+                .filter(|l| credit(l))
+                .map(String::from),
+        );
+        if self.text.is_empty() {
+            let rest: Vec<&str> = text.lines().filter(|l| !credit(l.trim())).collect();
+            self.text = rest.join("\n").trim().to_string();
+        }
+    }
+
+    fn written(&self) -> String {
+        let list = |all: &BTreeSet<String>, by: &str| {
+            let all: Vec<&str> = all.iter().map(String::as_str).collect();
+            all.join(by)
+        };
+        let credits = match self.credits.is_empty() {
+            true => String::new(),
+            false => list(&self.credits, "\n") + "\n\n",
+        };
+        format!("{}\n\n{credits}{}", list(&self.names, ", "), self.text)
+    }
+}
+
+/// `Copyright (c) 2019 Someone`, and not `copyright notice, this list of`.
+fn credit(line: &str) -> bool {
+    let line = line.to_lowercase();
+    let year = line.split(|c: char| !c.is_ascii_digit());
+    line.strip_prefix("copyright").is_some_and(|rest| {
+        rest.contains("(c)")
+            || rest.contains('©')
+            || year
+                .into_iter()
+                .any(|n| n.len() == 4 && (n.starts_with("19") || n.starts_with("20")))
+    })
+}
+
+/// What two copies of a licence have in common, however they are laid out and
+/// whoever they name. The Apache licence ends with advice on how to use it,
+/// which is not part of the terms.
+fn same(text: &str) -> String {
+    let words: Vec<String> = text
+        .lines()
+        .filter(|l| !credit(l.trim()))
+        .flat_map(|l| l.split(|c: char| !c.is_alphanumeric()))
+        .filter(|w| !w.is_empty())
+        .map(str::to_lowercase)
+        .collect();
+    let words = words.join(" ");
+    const END: &str = "end of terms and conditions";
+    match words.split_once(END) {
+        Some((terms, advice))
+            if terms.starts_with("apache license version 2 0") && advice.len() < 1500 =>
+        {
+            terms.to_string()
+        }
+        _ => words,
+    }
 }
 
 /// Everything compiled into the app or an engine, without what only runs
@@ -148,4 +214,38 @@ fn packages() -> Outcome<Vec<Value>> {
         .map(|id| packages[id].clone())
         .filter(|p| !ours.contains(&p["id"]))
         .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const MIT: &str = "MIT License\n\nCopyright (c) 2019 Ann\n\nPermission is granted, if the above\ncopyright notice is kept.";
+
+    #[test]
+    fn one_text_for_many_and_no_name_lost() {
+        let other = MIT.replace("2019 Ann", "2024 Bob").replace("\n", "\r\n ");
+        assert_eq!(same(MIT), same(&other));
+        assert_ne!(same(MIT), same(&MIT.replace("granted", "refused")));
+        let mut terms = Terms::default();
+        terms.add(MIT, "a 1".into());
+        terms.add(&other, "b 2".into());
+        assert_eq!(
+            terms.written(),
+            "a 1, b 2\n\nCopyright (c) 2019 Ann\nCopyright (c) 2024 Bob\n\nMIT License\n\n\n\
+             Permission is granted, if the above\ncopyright notice is kept."
+        );
+    }
+
+    #[test]
+    fn the_advice_after_the_apache_terms_does_not_matter() {
+        let terms = "Apache License\nVersion 2.0\nDo this.\nEND OF TERMS AND CONDITIONS\n";
+        let more = format!("{terms}APPENDIX: How to\nCopyright 2020 Cee\n");
+        assert_eq!(same(terms), same(&more));
+        assert!(credit("Copyright 2020 Cee"));
+        assert_ne!(
+            same(terms),
+            same(&format!("{terms}{}", "More terms. ".repeat(200)))
+        );
+    }
 }

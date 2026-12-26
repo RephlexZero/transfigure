@@ -5,17 +5,21 @@
   Strict-Transport-Security: max-age=31536000
   Permissions-Policy: camera=(), microphone=(), geolocation=()
   Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval' 'early'; style-src 'self'; style-src-attr 'unsafe-inline'; img-src 'self' data: blob:; media-src blob:; connect-src 'self'; font-src 'self'; worker-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'
+  Cache-Control: public, max-age=0, must-revalidate, no-transform
 
 /a/*
+  ! Cache-Control
   Cache-Control: public, max-age=31536000, immutable
 
 /*.wasm
   Content-Type: application/wasm
 
 /sw.js
+  ! Cache-Control
   Cache-Control: no-cache
 
 /worker.js
+  ! Cache-Control
   Cache-Control: no-cache
 
 https://transfigure.pages.dev/*

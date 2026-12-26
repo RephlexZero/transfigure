@@ -620,7 +620,7 @@ fn missing(build: &Build) -> String {
 }
 
 fn licence_page(build: &Build, licences: &str) -> String {
-    let rule = "=".repeat(72);
+    let rule = format!("\n\n{}\n\n", "=".repeat(72));
     let mut parts = licences.split(&rule).map(str::trim);
     let first = parts.next().unwrap_or_default();
     let texts: String = parts

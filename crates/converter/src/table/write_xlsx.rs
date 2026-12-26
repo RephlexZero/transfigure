@@ -3,7 +3,9 @@
 
 use std::collections::HashMap;
 
-use rust_xlsxwriter::{Format, Formula, Workbook, Worksheet, XlsxError};
+use rust_xlsxwriter::{
+    DocProperties, ExcelDateTime, Format, Formula, Workbook, Worksheet, XlsxError,
+};
 
 use formats::{Code, Fault, Note};
 
@@ -203,6 +205,10 @@ fn failed(e: XlsxError) -> Fault {
 
 pub fn write(sheets: &[&Sheet]) -> Result<(Vec<u8>, Vec<Note>), Fault> {
     let mut book = Workbook::new();
+    // It would write down the time, and the same file would never come out
+    // the same twice.
+    let day = ExcelDateTime::from_ymd(1980, 1, 1).map_err(failed)?;
+    book.set_properties(&DocProperties::new().set_creation_datetime(&day));
     let mut lost = Vec::new();
     let mut writer = Writer {
         formats: HashMap::new(),
@@ -285,4 +291,22 @@ pub fn write(sheets: &[&Sheet]) -> Result<(Vec<u8>, Vec<Note>), Fault> {
         ));
     }
     Ok((data, notes))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::{Cursor, Read};
+
+    use super::*;
+
+    #[test]
+    fn a_workbook_does_not_say_when_it_was_made() {
+        let (book, _) = write(&[&Sheet::default()]).unwrap();
+        let mut zip = zip::ZipArchive::new(Cursor::new(book)).unwrap();
+        let mut about = String::new();
+        let mut file = zip.by_name("docProps/core.xml").unwrap();
+        file.read_to_string(&mut about).unwrap();
+        assert_eq!(about.matches("1980-01-01T00:00:00Z").count(), 2, "{about}");
+        assert_eq!(about.matches("T00:00:00Z").count(), 2);
+    }
 }

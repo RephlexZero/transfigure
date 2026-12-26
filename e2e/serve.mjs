@@ -16,15 +16,17 @@ function rules(root) {
   const out = [];
   if (!existsSync(join(root, "_headers"))) return out;
   for (const line of readFileSync(join(root, "_headers"), "utf8").split("\n")) {
-    if (/^\S/.test(line)) out.push({ at: line.trim(), set: [] });
+    if (/^\S/.test(line)) out.push({ at: line.trim(), set: [], unset: [] });
+    else if (line.trim().startsWith("! ")) out.at(-1).unset.push(line.trim().slice(2));
     else if (line.includes(":")) {
       const i = line.indexOf(":");
       out.at(-1).set.push([line.slice(0, i).trim(), line.slice(i + 1).trim()]);
     }
   }
-  return out.map(({ at, set }) => ({
+  return out.map(({ at, set, unset }) => ({
     test: new RegExp(`^${at.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/:[a-z]+/g, "[^.]+").replaceAll("*", ".*")}$`),
     set,
+    unset,
   }));
 }
 
@@ -49,9 +51,18 @@ export async function serve(root, port = 0) {
     res.setHeader("content-type", TYPES[extname(file)] ?? "application/octet-stream");
     res.setHeader("cache-control", "public, max-age=0, must-revalidate");
     res.setHeader("etag", etag);
-    for (const { test, set } of rules(site.root)) {
-      if (test.test(path) || test.test(`https://${req.headers.host}${path}`)) for (const [k, v] of set) res.setHeader(k, v);
+    const said = new Set();
+    for (const { test, set, unset } of rules(site.root)) {
+      if (!test.test(path) && !test.test(`https://${req.headers.host}${path}`)) continue;
+      for (const k of unset) res.removeHeader(k);
+      for (const [k, v] of set) {
+        const before = said.has(k) && res.getHeader(k);
+        res.setHeader(k, before ? `${before}, ${v}` : v);
+        said.add(k);
+      }
     }
+    // Pages does this to every missing file, whatever _headers says.
+    if (status === 404) res.setHeader("cache-control", "no-store");
     if (status === 200 && req.headers["if-none-match"] === etag) return res.writeHead(304).end();
     res.writeHead(status).end(req.method === "HEAD" ? undefined : body);
   });

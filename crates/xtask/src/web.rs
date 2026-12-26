@@ -137,9 +137,12 @@ pub fn live(at: &str, preview: &str, dist: &Path) -> Outcome {
             faults.push(format!("/{path} says {robots} to search engines"));
         }
     }
-    if get(&format!("{at}/nothing-is-here"))?.status != 404 {
+    let lost = get(&format!("{at}/nothing-is-here"))?;
+    if lost.status != 404 {
         faults.push("an address with nothing at it doesn't answer 404".into());
     }
+    let built = fs::read_to_string(dist.join("404.html"))?;
+    faults.extend(page_faults("/nothing-is-here", &lost, &built));
     let robots = get(&format!("{}/", preview.trim_end_matches('/')))?;
     if robots.header("x-robots-tag") != Some("noindex") {
         faults.push(format!("{preview} may be listed by search engines"));
@@ -176,6 +179,18 @@ mod tests {
         let cookie = answer(built, &[("set-cookie", "a=b")]);
         assert_eq!(page_faults("/", &cookie, built).len(), 1);
         assert_eq!(page_faults("/", &answer("other", &[]), built).len(), 1);
+    }
+
+    #[test]
+    fn pages_travel_as_they_are_and_programs_may_be_packed() {
+        let headers = include_str!("../../app/static/_headers");
+        let rules: Vec<&str> = headers.split("\n\n").collect();
+        let rule = |at: &str| *rules.iter().find(|r| r.lines().next() == Some(at)).unwrap();
+        assert!(rule("/*").contains("no-transform"));
+        for at in ["/a/*", "/sw.js", "/worker.js"] {
+            assert!(rule(at).contains("  ! Cache-Control\n"), "{at}");
+        }
+        assert_eq!(headers.matches("no-transform").count(), 1);
     }
 
     #[test]
