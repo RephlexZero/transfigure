@@ -956,6 +956,14 @@ impl State {
             let same = targets.all(|t| t == Some(to));
             head.label = Some(match (alone, done.is_empty(), same) {
                 (true, ..) if to == "bin" => "Unwrap the file".into(),
+                (true, ..) if to == "pdf" && first.format == Some("pdf") => {
+                    match (self.shape(), self.leaves().len()) {
+                        (Shape::EveryPage, 0) => "Split the pages".into(),
+                        (Shape::EveryPage, n) => format!("Split into {}", counted(n, "file")),
+                        _ if self.pictures() == PdfPictures::Dpi150 => "Make it smaller".into(),
+                        _ => "Make the .pdf".into(),
+                    }
+                }
                 (true, ..) => format!("Convert to .{to}"),
                 _ if self.binding() => "Make one .pdf".into(),
                 (_, false, _) => match ready {
@@ -1738,8 +1746,13 @@ mod tests {
             read(&state),
             "Make one PDF. Keep the pictures at 150 dots an inch."
         );
+        assert_eq!(label(&state), "Make it smaller");
+        state.set.shape = Some(Shape::EveryPage);
+        assert_eq!(label(&state), "Split into 3 files");
+        state.set.shape = None;
         finish(&mut state, 1, 10);
         state.move_leaf(0, 2);
+        assert_eq!(label(&state), "Make the .pdf");
         assert_eq!(places(&state), [(1, 1, 0), (1, 2, 0), (1, 0, 0)]);
         assert_eq!((state.leaf, state.waiting()), (Some(2), vec![1]));
         assert_eq!(state.choice(Pick::Pictures), "keep");

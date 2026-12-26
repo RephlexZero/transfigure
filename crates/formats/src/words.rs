@@ -12,6 +12,9 @@ pub fn rare(to: &str) -> bool {
 
 /// One line about choosing `to` for a file that is `from`.
 pub fn hint(from: &str, to: &str) -> &'static str {
+    if from == "pdf" && to == "pdf" {
+        return "Make it smaller, or join, split, turn and reorder its pages.";
+    }
     if from == to {
         return "The same format, made smaller.";
     }

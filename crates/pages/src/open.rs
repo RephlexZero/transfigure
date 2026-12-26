@@ -30,13 +30,24 @@ impl Source {
             return Err(Fault::Empty);
         }
         let locked = |tried| Fault::Locked { tried };
-        let mut doc = Document::load_mem(bytes).map_err(|e| match e {
-            Error::InvalidPassword | Error::Decryption(_) => locked(false),
-            _ => Fault::Damaged,
-        });
+        let load = |bytes: &[u8]| {
+            Document::load_mem(bytes).map_err(|e| match e {
+                Error::InvalidPassword | Error::Decryption(_) => locked(false),
+                _ => Fault::Damaged,
+            })
+        };
+        let mut doc = load(bytes);
+        let apart = doc
+            .as_ref()
+            .ok()
+            .and_then(|doc| mend::lock_apart(doc, bytes));
+        let bytes = apart.as_deref().unwrap_or(bytes);
+        if apart.is_some() {
+            doc = load(bytes);
+        }
         let mut opened = false;
         let waits = match &doc {
-            Ok(doc) => doc.is_encrypted(),
+            Ok(doc) => shut(doc),
             Err(fault) => matches!(fault, Fault::Locked { .. }),
         };
         if waits {
@@ -49,7 +60,7 @@ impl Source {
             Err(Fault::Damaged) => mend::mended(bytes).ok_or(Fault::Damaged),
             doc => doc,
         }?;
-        if doc.is_encrypted() {
+        if shut(&doc) {
             return Err(locked(opened));
         }
         // It would be written locked again.
@@ -82,6 +93,11 @@ impl Source {
             locked: opened,
         })
     }
+}
+
+/// Whether it has a lock that nothing opened.
+fn shut(doc: &Document) -> bool {
+    doc.trailer.has(b"Encrypt") && doc.encryption_state.is_none()
 }
 
 /// Streams that named their own lock have none now.

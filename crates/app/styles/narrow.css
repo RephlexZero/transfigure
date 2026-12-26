@@ -125,6 +125,7 @@
   :is(.frame,.thumb)[data-phase=converting]::after{transform:translateX(50%)}
   .row[data-phase=converting] .track i:last-child{transform:scaleX(.5)}
   .flood.sweep,.flood.out{visibility:hidden}
+  .ending .was,.plate text.leaving{display:none!important}
 }
 @media (forced-colors:active){
   .main,.kind,.types button,.also button,.pack select,.say select,.row select{border:2px solid ButtonText}

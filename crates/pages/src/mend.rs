@@ -164,3 +164,94 @@ fn reference(text: &[u8]) -> Option<ObjectId> {
     let id = (words.next()?.parse().ok()?, words.next()?.parse().ok()?);
     words.next()?.starts_with('R').then_some(id)
 }
+
+/// The file with its lock as an object of its own, for one that has it inside
+/// the trailer, where the reader of PDFs doesn't look for it.
+pub fn lock_apart(doc: &Document, bytes: &[u8]) -> Option<Vec<u8>> {
+    let Ok(Object::Dictionary(lock)) = doc.trailer.get(b"Encrypt") else {
+        return None;
+    };
+    let start = find(bytes, 0, b"%PDF-")?;
+    let bytes = &bytes[start..];
+    let last = bytes.windows(9).rposition(|w| w == b"startxref")?;
+    let before: usize = std::str::from_utf8(
+        bytes[last + 9..]
+            .trim_ascii()
+            .split(|b| !b.is_ascii_digit())
+            .next()?,
+    )
+    .ok()?
+    .parse()
+    .ok()?;
+    let most = doc.reference_table.entries.keys().next_back()?;
+    let id = most.checked_add(1)?;
+    let mut trailer = doc.trailer.clone();
+    trailer.set("Encrypt", (id, 0));
+    trailer.set("Prev", i64::try_from(before).ok()?);
+    trailer.set("Size", i64::from(id) + 1);
+    // What only a list packed as a stream has.
+    for key in [
+        &b"W"[..],
+        b"Index",
+        b"Filter",
+        b"DecodeParms",
+        b"Length",
+        b"Type",
+        b"XRefStm",
+    ] {
+        trailer.remove(key);
+    }
+    let mut file = bytes.to_vec();
+    file.push(b'\n');
+    let at = file.len();
+    file.extend(format!("{id} 0 obj\n").bytes());
+    write(&Object::Dictionary(lock.clone()), &mut file);
+    file.extend_from_slice(b"\nendobj\n");
+    let list = file.len();
+    file.extend(format!("xref\n{id} 1\n{at:010} 00000 n \ntrailer\n").bytes());
+    write(&Object::Dictionary(trailer), &mut file);
+    file.extend(format!("\nstartxref\n{list}\n%%EOF\n").bytes());
+    Some(file)
+}
+
+fn write(object: &Object, out: &mut Vec<u8>) {
+    let name = |name: &[u8], out: &mut Vec<u8>| {
+        out.push(b'/');
+        for b in name {
+            match b.is_ascii_alphanumeric() {
+                true => out.push(*b),
+                false => out.extend(format!("#{b:02X}").bytes()),
+            }
+        }
+    };
+    match object {
+        Object::Null | Object::Stream(_) => out.extend_from_slice(b"null"),
+        Object::Boolean(b) => out.extend(b.to_string().bytes()),
+        Object::Integer(n) => out.extend(n.to_string().bytes()),
+        Object::Real(n) => out.extend(n.to_string().bytes()),
+        Object::Name(n) => name(n, out),
+        Object::String(s, _) => {
+            out.push(b'<');
+            out.extend(s.iter().flat_map(|b| format!("{b:02X}").into_bytes()));
+            out.push(b'>');
+        }
+        Object::Array(all) => {
+            out.push(b'[');
+            for one in all {
+                write(one, out);
+                out.push(b' ');
+            }
+            out.push(b']');
+        }
+        Object::Dictionary(d) => {
+            out.extend_from_slice(b"<<");
+            for (key, value) in d.iter() {
+                name(key, out);
+                out.push(b' ');
+                write(value, out);
+            }
+            out.extend_from_slice(b">>");
+        }
+        Object::Reference((n, g)) => out.extend(format!("{n} {g} R").bytes()),
+    }
+}

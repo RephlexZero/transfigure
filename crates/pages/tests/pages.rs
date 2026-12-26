@@ -491,3 +491,21 @@ fn a_wrong_list_of_objects_is_made_again() {
         assert_eq!(words(&says(&made[0].1)), ["a3", "a2"]);
     }
 }
+
+#[test]
+fn a_lock_written_into_the_trailer_opens_as_well() {
+    let locked = include_bytes!("../../../e2e/files/userpw.pdf");
+    let with = |password: Option<&str>| Job {
+        own: vec![Own {
+            password: password.map(String::from),
+            ..Own::default()
+        }],
+        ..as_they_are()
+    };
+    let open = |password| run(&[("a.pdf", &locked[..])], "pdf", &with(password)).map(|m| m.0);
+    assert_eq!(open(None), Err(Fault::Locked { tried: false }));
+    assert_eq!(open(Some("no")), Err(Fault::Locked { tried: true }));
+    let made = open(Some("x")).expect("opens");
+    let doc = Document::load_mem(&made[0].1).expect("loads");
+    assert!(!doc.is_encrypted() && doc.page_iter().count() > 0);
+}
