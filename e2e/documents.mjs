@@ -1,5 +1,5 @@
 // PDFs and the fonts they need. Usage: npm run e2e:documents -- [site]
-import { browser, check, convert, listen, started, until } from "./lib.mjs";
+import { browser, check, convert, listen, started, trouble, until } from "./lib.mjs";
 import { serve } from "./serve.mjs";
 
 const site = await serve(process.argv[2] ?? "dist");
@@ -52,11 +52,11 @@ try {
     const [plain, again] = await convert(page, [md("plain.md", "Hello **there**.\n"), md("again.md", "また日本語です\n")], "pdf");
     check(is_pdf(plain) && is_pdf(again), "writes PDFs offline, in scripts met before");
     const [thai] = await convert(page, [md("thai.md", "สวัสดี\n")], "pdf");
-    const why = await page.locator(".problem").first().textContent();
-    check(thai.failed && /couldn’t be downloaded/.test(why), `says when a font can't be fetched: ${why}`);
+    const why = await trouble(page);
+    check(thai.failed && /couldn’t be fetched/.test(why), `says when a font can't be fetched: ${why}`);
     await context.setOffline(false);
     await page.getByRole("button", { name: "Try again" }).click();
-    await page.locator(".row", { hasText: "thai.md" }).locator("button[title=Save]").waitFor({ timeout: 15000 });
+    await page.locator('#main-btn[data-state="save"]').waitFor({ timeout: 15000 });
     check(true, "and writes it once it can");
     await context.close();
   }

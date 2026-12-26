@@ -35,11 +35,22 @@ export function lanes() {
   return Math.max(1, Math.min(4, (navigator.hardwareConcurrency || 2) - 1, Math.ceil(memory / 2)));
 }
 
+/** Fetch a program and use it. These files are cached for good under their
+ *  names, so a wrong answer, given while a deploy spreads, is asked for once
+ *  more past the cache. */
+async function program(url, use) {
+  try {
+    return await use(await fetch(url));
+  } catch {
+    return use(await fetch(url, { cache: "reload" }));
+  }
+}
+
 function compile(name) {
   let module = compiled.get(name);
   if (!module) {
     const { wasm } = manifest.engines[name];
-    module = WebAssembly.compileStreaming(fetch(wasm)).catch(() => {
+    module = program(wasm, WebAssembly.compileStreaming).catch(() => {
       compiled.delete(name); // so that it can be tried again
       throw "missing";
     });
@@ -287,11 +298,9 @@ export async function samples(which) {
 }
 
 /** The app's code, counted as it arrives. */
-async function arriving(url, bytes) {
-  const res = await fetch(url);
-  if (!res.ok || !/wasm/.test(res.headers.get("content-type"))) throw new Error("not the app");
+function counted(res, bytes) {
   let got = 0;
-  const counted = res.body.pipeThrough(
+  const body = res.body.pipeThrough(
     new TransformStream({
       transform(part, on) {
         early.load(Math.min(1, (got += part.length) / bytes));
@@ -299,14 +308,18 @@ async function arriving(url, bytes) {
       },
     }),
   );
-  return new Response(counted, { headers: { "content-type": "application/wasm" } });
+  return new Response(body, { status: res.status, headers: { "content-type": "application/wasm" } });
 }
 
 async function start() {
+  const { js, wasm, bytes } = manifest.app;
   try {
     early.load(0);
-    const [app, wasm] = await Promise.all([import(manifest.app.js), arriving(manifest.app.wasm, manifest.app.bytes)]);
-    await app.default({ module_or_path: wasm });
+    const [app, module] = await Promise.all([
+      import(js),
+      program(wasm, (res) => WebAssembly.compileStreaming(counted(res, bytes))),
+    ]);
+    await app.default({ module_or_path: module });
   } catch (e) {
     console.warn(e);
     early.load(-1);

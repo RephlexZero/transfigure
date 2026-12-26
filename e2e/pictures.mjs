@@ -1,6 +1,6 @@
 // Pictures the browser itself draws or reads. Usage: npm run e2e:pictures -- [site]
 import { gzipSync } from "node:zlib";
-import { browser, check, convert, listen, started } from "./lib.mjs";
+import { browser, changes, check, convert, listen, started } from "./lib.mjs";
 import { serve } from "./serve.mjs";
 
 const site = await serve(process.argv[2] ?? "dist");
@@ -34,11 +34,6 @@ const middle = (bytes) =>
     pen.drawImage(bitmap, 0, 0);
     return [...pen.getImageData(bitmap.width >> 1, bitmap.height >> 1, 1, 1).data];
   }, [...bytes]);
-/** What the page says about a result, in full. */
-async function said_of(page) {
-  await page.locator(".row-file").last().click();
-  return page.locator(".problem, .notes").allTextContents().then((all) => all.join(" "));
-}
 const near = (a, b, by = 2) => a.every((v, i) => Math.abs(v - b[i]) <= by);
 
 const poisoned = (page) =>
@@ -79,7 +74,7 @@ try {
     const { page, context } = await visit();
     const outside = box('fill="#fff"').replace("</svg>", '<image href="https://example.com/logo.png" width="10" height="10"/></svg>');
     const [out] = await convert(page, [svg("outside.svg", outside)], "png");
-    const row = await said_of(page);
+    const row = await changes(page);
     check(near(await middle(out.bytes), [255, 255, 255, 255]) && row.includes("logo.png"), `a picture kept elsewhere is left out and named: ${row}`);
     await context.close();
   }
@@ -99,7 +94,7 @@ try {
     ]) {
       const at = Date.now();
       const [out] = await convert(page, [file], "png");
-      made.push(out.bytes ?? (await said_of(page)));
+      made.push(out.bytes ?? (await changes(page)));
       took.push(`${file.name} ${Date.now() - at} ms, longest ${Math.round(await page.evaluate(() => globalThis.longest))} ms`);
     }
     const [a, b, c] = made;
@@ -112,7 +107,7 @@ try {
   {
     const { page, context } = await visit(poisoned);
     const [out] = await convert(page, [svg("plain.svg", box('fill="#2060c0"'))], "png");
-    const row = await said_of(page);
+    const row = await changes(page);
     check(near(await middle(out.bytes), [32, 96, 192, 255], 0) && row.includes("simpler way"), `a browser that changes pixels isn't used to draw: ${row}`);
     await context.close();
   }

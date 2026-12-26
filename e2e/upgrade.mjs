@@ -105,8 +105,12 @@ try {
     writeFileSync(join(next, "a", to), `${rename(readFileSync(join(next, "a", from), "utf8"))}\n// changed\n`);
     rmSync(join(next, "a", from));
   }
-  const html = rename(readFileSync(join(next, "index.html"), "utf8")).replace(/ integrity="[^"]+"/g, "");
-  writeFileSync(join(next, "index.html"), html);
+  for (const page of readdirSync(next).filter((f) => f.endsWith(".html"))) {
+    const html = rename(readFileSync(join(next, page), "utf8"))
+      .replace(/ integrity="[^"]+"/g, "")
+      .replace(/"build":"\w+"/, '"build":"0000000000000002"');
+    writeFileSync(join(next, page), html);
+  }
   const sw = rename(readFileSync(join(next, "sw.js"), "utf8")).replace(/BUILD = "\w+"/, 'BUILD = "0000000000000002"');
   writeFileSync(join(next, "sw.js"), sw);
   await upgrade("this build to one with every script changed", newer, next);
@@ -144,7 +148,7 @@ try {
   const context = await chrome.newContext();
   const page = await context.newPage();
   await page.goto(site.url);
-  await page.waitForFunction(() => /didn’t load/.test(document.querySelector("#boot")?.textContent ?? ""), null, { timeout: 15000 }).then(
+  await page.waitForFunction(() => /didn’t load/.test(document.querySelector("#facts").textContent), null, { timeout: 15000 }).then(
     () => check(true, "a failed start says so"),
     () => check(false, "a failed start says so"),
   );

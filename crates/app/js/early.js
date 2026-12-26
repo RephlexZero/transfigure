@@ -149,8 +149,14 @@
       early.load(loaded);
     }
   });
+  /** Scripts are cached for good, so a wrong answer is asked for once more. */
+  async function again() {
+    const parts = [...document.querySelectorAll("script[src], link[rel=modulepreload]")].map((e) => e.src || e.href);
+    await Promise.allSettled(parts.map((url) => fetch(url, { cache: "reload" })));
+    location.reload();
+  }
   function press() {
-    if (loaded < 0) (early.retry ?? (() => location.reload()))();
+    if (loaded < 0) (early.retry ?? again)();
     else if (!early.files.length) early.pick(...(document.body.dataset.home ?? "").split(" "));
   }
   addEventListener("error", (e) => e.target.tagName === "SCRIPT" && early.load(-1), true);

@@ -1,6 +1,6 @@
 // Sound that only the browser can read in full. Usage: npm run e2e:sound -- [site]
 import { readFileSync } from "node:fs";
-import { browser, check, convert, listen, started } from "./lib.mjs";
+import { browser, changes, check, convert, listen, started, trouble } from "./lib.mjs";
 import { serve } from "./serve.mjs";
 
 const site = await serve(process.argv[2] ?? "dist");
@@ -65,7 +65,7 @@ try {
   {
     const { page, context } = await visit((page) => page.addInitScript(() => delete globalThis.OfflineAudioContext));
     const [out] = await convert(page, [surround], "wav");
-    const why = await page.locator(".problem").first().textContent();
+    const why = await trouble(page);
     check(out.failed && /surround sound in AAC/.test(why), `says so where the browser can't: ${why}`);
     await context.close();
   }
@@ -76,9 +76,8 @@ try {
     const [out] = await convert(page, [he], "wav");
     const wav = read_wav(out.bytes);
     check(wav.rate >= 32000, `HE-AAC is read in full: ${wav.rate} Hz`);
-    await page.locator(".row-file").last().click();
-    const notes = await page.locator(".notes").allTextContents();
-    check(!notes.join().includes("HE-AAC"), "with nothing to say about missing pitches");
+    const notes = await changes(page);
+    check(!notes.includes("HE-AAC"), "with nothing to say about missing pitches");
     await context.close();
   }
 } finally {

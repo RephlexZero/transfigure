@@ -1,5 +1,5 @@
 // The engines misbehaving, or being kept from the page. Usage: npm run e2e:engines -- [site]
-import { browser, check, convert, listen, started, until } from "./lib.mjs";
+import { browser, check, convert, listen, main, place, started, trouble, until } from "./lib.mjs";
 import { serve } from "./serve.mjs";
 
 const site = await serve(process.argv[2] ?? "dist");
@@ -7,7 +7,6 @@ const chrome = await browser();
 const text = (name, body) => ({ name, mimeType: "text/plain", buffer: Buffer.from(body) });
 const csv = text("plants.csv", "name,n\nFern,4\n");
 const json = (out) => out?.bytes?.toString().includes('"Fern"');
-const row = (page, name) => page.locator(".row", { hasText: name });
 
 async function visit(before = () => {}) {
   const context = await chrome.newContext({ serviceWorkers: "block" });
@@ -44,11 +43,11 @@ try {
     const { page, context } = await visit((page) =>
       page.route("**/a/data-*.wasm", (route) => (page.found ? route.continue() : route.abort())));
     const [first] = await convert(page, [csv], "json");
-    const why = await page.locator(".problem").textContent();
-    check(first.failed && /couldn’t be downloaded/.test(why), `says that an engine didn't arrive: ${why}`);
+    const why = await trouble(page);
+    check(first.failed && /couldn’t be fetched/.test(why), `says that an engine didn't arrive: ${why}`);
     page.found = true;
     await page.getByRole("button", { name: "Try again" }).click();
-    await row(page, "plants.csv").locator("button[title=Save]").waitFor({ timeout: 15000 });
+    await page.locator('#main-btn[data-state="save"]').waitFor({ timeout: 15000 });
     check(true, "and converts once it can be fetched");
     await context.close();
   }
@@ -74,13 +73,12 @@ try {
   {
     const { page, context } = await visit();
     const rows = "name,n\n" + "Fern,4\n".repeat(900_000);
-    await page.setInputFiles("input[type=file]", [text("huge.csv", rows)]);
-    await row(page, "huge.csv").waitFor();
-    await page.click(".btn-main");
-    await page.locator(".is-busy").first().waitFor();
-    await page.getByRole("button", { name: /stop|cancel/i }).first().click();
-    await until(page, () => !document.querySelector(".is-busy"), null, 3000);
-    check((await row(page, "huge.csv").locator("button[title=Save]").count()) === 0, "stopping stops at once and saves nothing");
+    await place(page, [text("huge.csv", rows)], "json");
+    await main(page).click();
+    await page.locator('#main-btn[data-state="busy"]').waitFor();
+    await main(page).click();
+    await until(page, () => document.querySelector("#main-btn").dataset.state !== "busy", null, 3000);
+    check((await page.locator('#main-btn[data-state="save"]').count()) === 0, "stopping stops at once and saves nothing");
     const [after] = await convert(page, [csv], "json");
     check(json(after), "and another file converts after it");
     await context.close();
