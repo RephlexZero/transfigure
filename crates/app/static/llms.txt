@@ -30,4 +30,5 @@ API and no backend: all conversion happens client-side in WebAssembly.
 ## Docs
 
 - [Homepage](https://transfigure.ing): the converter itself
+- [Formats](https://transfigure.ing/formats): every format, its endings and what it can become, with a link to each conversion page
 - [README](https://github.com/RephlexZero/transfigure/blob/main/README.md): tech stack, build/dev instructions, architecture

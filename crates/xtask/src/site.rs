@@ -298,6 +298,7 @@ fn offline(dist: &Path, pages: &[(String, String)], manifest: &Value) -> Outcome
     let build = format!("{:x}", all.finalize())[..16].to_string();
     first.insert(0, "/".into());
     more.extend(site::PAGES.iter().map(|p| format!("/{}", p.slug)));
+    more.push("/formats".into());
     let mut sw = fs::read_to_string(dist.join("sw.js"))?;
     for (name, was, value) in [
         ("BUILD", "\"dev\"", json!(build)),
