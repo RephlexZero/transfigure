@@ -1,0 +1,6 @@
+[
+  {"bed": "North 1", "crop": "Broad bean", "sown": "2026-03-14", "yield": {"kg": 12.5, "rows": 4}, "tags": ["early", "netted"]},
+  {"bed": "North 2", "crop": "Beetroot", "sown": "2026-04-02", "yield": {"kg": 8, "rows": 3}, "tags": ["main"]},
+  {"bed": "South 1", "crop": "Sweet pea", "sown": "2026-03-28", "yield": {"kg": null, "rows": 2}, "tags": [], "note": "Cut for the hut"},
+  {"bed": "South 2", "crop": "Cosmos", "sown": "2026-05-06", "yield": {"rows": 5}, "tags": ["late"]}
+]

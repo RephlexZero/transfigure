@@ -699,4 +699,632 @@ pub static PAGES: &[Page] = &[
         ],
         related: &["jpg-to-pdf", "png-to-pdf"],
     },
+    Page {
+        slug: "heic-to-pdf",
+        from: "heic",
+        to: "pdf",
+        title: "Convert HEIC to PDF, a page for each photo: Transfigure",
+        description: "Put iPhone HEIC photos on A4 or Letter pages as one PDF in your browser, upright and in order. Nothing is uploaded. Free, no account.",
+        heading: "HEIC to PDF, a page for each photo",
+        facts: "Photos are read here and go nowhere.",
+        lede: "For phone photos that have to reach a printer, a form or somebody whose computer can’t open them. Each photo gets a page, upright.",
+        about: [
+            "Photos from an iPhone, packed small. Plenty of printers, forms and office programs turn them away.",
+            "Pages that look the same on every device. Anyone can open one, and every printer knows what to do with it.",
+        ],
+        ledger: &[
+            (
+                "The photo",
+                "Decoded, turned upright and stored in the .pdf as a JPEG. A .pdf can’t hold a .heic, so the photo is compressed once more.",
+            ),
+            (
+                "The page",
+                "A4 with small margins, wide or tall to suit each photo. A photo is never cropped, and a small one isn’t blown up to fill the page.",
+            ),
+            (
+                "Colours",
+                "Converted to sRGB, which PDF readers show as it is meant. The page says when it did this.",
+            ),
+            (
+                "Hidden details",
+                "Nothing about where, when or with what the photo was taken goes into the .pdf.",
+            ),
+            (
+                "Several photos",
+                "They share one .pdf, a page each, in the order of the list.",
+            ),
+        ],
+        sample: "IMG_2041.heic",
+        questions: &[
+            (
+                "Do I get one PDF or one for each photo?",
+                "Add two or more and the sentence beside them says “Make one PDF”. Change that to “a PDF each” and every photo gets its own file.",
+            ),
+            (
+                "Can I mix HEIC with other pictures?",
+                "Yes. A .jpg or a .png can join them, as long as everything you add is a picture.",
+            ),
+            (
+                "Does a sideways photo stay sideways?",
+                "No. It’s turned upright, and its page is made wide or tall to match.",
+            ),
+            (
+                "Can the page be as big as the photo?",
+                "Yes. Where the sentence names the paper, choose “pages the size of the pictures” in place of A4.",
+            ),
+            (
+                "Is the photo squeezed twice?",
+                "Once more, yes. The .heic is decoded and saved inside the .pdf as a JPEG. For a lighter touch, make a .jpg first and put that in a .pdf.",
+            ),
+        ],
+        related: &["jpg-to-pdf", "heic-to-png", "tiff-to-pdf"],
+    },
+    Page {
+        slug: "heic-to-png",
+        from: "heic",
+        to: "png",
+        title: "Convert HEIC to PNG at full size: Transfigure",
+        description: "Open iPhone HEIC photos as PNG in your browser, at full size, with transparency and fine shades kept. No upload, no account, free.",
+        heading: "HEIC to PNG, at full size",
+        facts: "Decoded here, on your own device.",
+        lede: "For a photo that has to go into an editor or a design program that wants a .png. It keeps the size it was taken at, and it comes out upright.",
+        about: [
+            "Photos from an iPhone, packed small by dropping what eyes miss. Editors and websites often turn them away.",
+            "Every pixel written down exactly, so saving it again never wears it. The files are big.",
+        ],
+        ledger: &[
+            (
+                "The pixels",
+                "All that the .heic holds, at the same width and height. Its own packing gave up some detail, and a .png can’t bring that back.",
+            ),
+            ("Transparency", "Kept, if the photo has any."),
+            (
+                "Fine shades",
+                "A photo with more than 8 bits for each colour keeps its small steps between shades. The page says if a huge one had to be rounded.",
+            ),
+            (
+                "Date, camera and place",
+                "The .png carries the date and the camera. Where the photo was taken is left out, which you can change in the sentence beside your files.",
+            ),
+            (
+                "The size",
+                "Much bigger than the .heic. You see both sizes before you save.",
+            ),
+        ],
+        sample: "IMG_2043.heic",
+        questions: &[
+            (
+                "Why is the .png so much bigger?",
+                "A .heic throws detail away to stay small. A .png keeps every pixel it’s given, and a photo has millions that differ.",
+            ),
+            (
+                "Would a .jpg be better?",
+                "For sharing or printing, probably: it’s smaller and opens anywhere. Choose .png when the photo will be edited and saved more than once.",
+            ),
+            (
+                "Will the colours match my iPhone?",
+                "They’re converted to the standard ones every screen shows, and the page says when that happened. An HDR photo is adapted to an ordinary screen, and you’re told.",
+            ),
+            (
+                "Will the photo be the right way up?",
+                "Yes. A turned photo is turned once, before it’s saved, so no program turns it again.",
+            ),
+            (
+                "How many can I convert at once?",
+                "As many as your device has room for. They convert several at a time, and you can save the lot as one .zip.",
+            ),
+        ],
+        related: &["heic-to-jpg", "heic-to-pdf", "jpg-to-png"],
+    },
+    Page {
+        slug: "jpg-to-png",
+        from: "jpg",
+        to: "png",
+        title: "Convert JPG to PNG so it stops getting worse: Transfigure",
+        description: "Save JPG photos as PNG in your browser, to edit them without losing any more. Nothing is uploaded, and it’s free with no account.",
+        heading: "JPG to PNG, so it stops wearing",
+        facts: "The pictures never leave the tab.",
+        lede: "For a photo you’re about to edit again and again. The .png doesn’t improve it, but saving it once more won’t make it worse.",
+        about: [
+            "Leaves out what eyes tend to miss, and does so again each time it’s saved. Small, and it opens anywhere.",
+            "Keeps every pixel it’s given. Nothing changes when it’s saved again, and a photo makes a big file.",
+        ],
+        ledger: &[
+            (
+                "The pixels",
+                "The ones you see when the .jpg opens. Blocky marks it already has stay, because a .png can’t take them out.",
+            ),
+            (
+                "The size",
+                "Larger, and for a photo usually by a good deal. You see both sizes before you save.",
+            ),
+            (
+                "Turned photos",
+                "Upright. A photo taken sideways is turned once and stays that way.",
+            ),
+            (
+                "Colours",
+                "A photo in a wide colour profile is converted to the standard colours every screen shows.",
+            ),
+            (
+                "Date and camera",
+                "They come along. The place and the owner’s name are left out.",
+            ),
+        ],
+        sample: "Pier.jpg",
+        questions: &[
+            (
+                "Will the picture look better?",
+                "No. It looks the same, with nothing added and nothing taken away.",
+            ),
+            (
+                "Can I get a see-through background?",
+                "Not here. The .png has the same solid background as the .jpg, and removing one is a job for an editor.",
+            ),
+            (
+                "Why not keep the .jpg?",
+                "If it won’t be edited again, do. The .png is for a picture that goes through an editor several times.",
+            ),
+            (
+                "Can the .png be made smaller?",
+                "Quality has no say, because a .png keeps every pixel. Lower the longest side in the sentence beside your files, or choose .webp.",
+            ),
+            (
+                "Is a .jpeg the same as a .jpg?",
+                "Yes. The endings .jpeg, .jpe and .jfif are all treated as .jpg.",
+            ),
+        ],
+        related: &["png-to-jpg", "heic-to-png", "png-to-webp"],
+    },
+    Page {
+        slug: "png-to-webp",
+        from: "png",
+        to: "webp",
+        title: "Convert PNG to WebP, exact or smaller: Transfigure",
+        description: "Turn PNG pictures into WebP in your browser. Every pixel and see-through part is kept unless you set a size limit. No upload, free.",
+        heading: "PNG to WebP, exact unless you say so",
+        facts: "Written on this device and sent nowhere.",
+        lede: "For pictures bound for a web page. The .webp is the same picture, and unless you ask for a size limit, the very same pixels.",
+        about: [
+            "Line by line, with nothing thrown away. Every program opens it, and the files can be large.",
+            "Two methods in one format: one keeps every pixel, the other drops detail for size. Every current browser opens it.",
+        ],
+        ledger: &[
+            (
+                "The pixels",
+                "Written exactly, unless you say otherwise. The .webp holds the same picture the .png did.",
+            ),
+            ("See-through parts", "Kept, partly see-through pixels too."),
+            (
+                "A size limit",
+                "Type one under the formats, such as “webp 200 KB”. If the exact picture doesn’t fit, it’s saved with less detail, and made smaller still if need be. The page says so.",
+            ),
+            ("Date and camera", "Come along, if the .png has them."),
+            ("The size", "You see both sizes before you save."),
+        ],
+        sample: "Plot plan.png",
+        questions: &[
+            (
+                "Is it really lossless?",
+                "By default, yes. For an ordinary 8-bit .png the .webp has the same pixels, so turning it back gives the same picture.",
+            ),
+            (
+                "Why is my .webp bigger than I hoped?",
+                "Exact means exact. For a smaller file, type a limit under the formats and let the page trade detail for size.",
+            ),
+            (
+                "Is there a largest picture?",
+                "A .webp can be at most 16,383 pixels on a side. Anything larger is refused, with a message that says to choose a smaller size.",
+            ),
+            (
+                "Will every program open a .webp?",
+                "Every current browser does. Some older editors don’t, and for those a .png or .jpg is the safer choice.",
+            ),
+            (
+                "What about a photo saved as .png?",
+                "The exact method makes a big file from it. Set a limit, and the page gives up detail you’re unlikely to miss.",
+            ),
+        ],
+        related: &["jpg-to-png", "png-to-ico", "webp-to-png"],
+    },
+    Page {
+        slug: "png-to-ico",
+        from: "png",
+        to: "ico",
+        title: "Convert PNG to ICO with several icon sizes: Transfigure",
+        description: "Make a Windows or website icon from a PNG in your browser: up to seven sizes from 16 to 256 pixels in one .ico file. No upload, free.",
+        heading: "PNG to ICO, several sizes in one file",
+        facts: "Your logo stays on this device.",
+        lede: "For an icon made from a logo or a drawing you have as a .png. One .ico holds the picture at small, middle and large sizes.",
+        about: [
+            "One picture at the one size it was made. It’s usually what you start from.",
+            "A small file with the same picture at several sizes, so Windows and browsers can take the one that fits.",
+        ],
+        ledger: &[
+            (
+                "The sizes",
+                "16, 24, 32, 48, 64, 128 and 256 pixels square, as many as your picture has pixels for. One that is 100 pixels wide gives the first five.",
+            ),
+            (
+                "Never enlarged",
+                "A size above the picture’s own is left out. One smaller than 16 pixels gives a single icon at its own size.",
+            ),
+            (
+                "A shape that isn’t square",
+                "Centred on a transparent square, not stretched and not cropped.",
+            ),
+            ("See-through parts", "Kept."),
+            (
+                "A large picture",
+                "Reduced first, and the largest icon is 256 pixels.",
+            ),
+        ],
+        sample: "Flower icon.png",
+        questions: &[
+            (
+                "Can I choose the sizes?",
+                "No. The set is fixed, and a larger picture gives more of it.",
+            ),
+            (
+                "Must the picture be square?",
+                "No, but a square one fills the icon. Any other shape is centred on empty space.",
+            ),
+            (
+                "Which pictures work best?",
+                "Simple shapes with strong outlines. Fine detail is gone at 16 pixels.",
+            ),
+            (
+                "Can I start from an .svg?",
+                "Yes. Choose .ico on the .svg: it’s drawn first, then made into an icon.",
+            ),
+            (
+                "Can I turn an .ico back into a .png?",
+                "Yes. Add the .ico and choose .png.",
+            ),
+        ],
+        related: &["png-to-webp", "svg-to-png", "jpg-to-png"],
+    },
+    Page {
+        slug: "flac-to-mp3",
+        from: "flac",
+        to: "mp3",
+        title: "Convert FLAC to MP3, with its tags: Transfigure",
+        description: "Turn FLAC tracks into MP3 in your browser, with title, artist and cover picture carried over. Nothing is uploaded. Free, no account.",
+        heading: "FLAC to MP3, tags and cover included",
+        facts: "Your music is never sent anywhere.",
+        lede: "For the copy that goes on a phone, a car stick or an old player. Keep the .flac as it is and make a smaller .mp3 beside it.",
+        about: [
+            "Lossless: the sound is exactly the original, and so the files are large. Not every player takes it.",
+            "Lossy: it keeps what ears pick out and leaves the rest. It plays on practically everything.",
+        ],
+        ledger: &[
+            (
+                "Bit rate",
+                "Stereo is written at 192 kilobits a second and one channel at 96. The quality control runs from 96 up to 320.",
+            ),
+            (
+                "Tags and cover",
+                "Title, artist, album, track, year, genre and the cover picture are written into the .mp3. A cover over 10 MB is left out, and the page says so.",
+            ),
+            (
+                "Studio files",
+                "24-bit sound is read in full and rounded once, at the end. Above 48 kHz it comes down to 44.1 or 48, because an .mp3 can’t go higher.",
+            ),
+            ("Surround", "Mixed down to stereo, and the page says so."),
+        ],
+        sample: "Choir rehearsal.flac",
+        questions: &[
+            (
+                "Will it sound worse than the .flac?",
+                "A little, because an .mp3 drops detail that the .flac keeps. How much depends on the quality you pick, and you can play both before you save.",
+            ),
+            (
+                "How much smaller will it be?",
+                "It follows the bit rate. A minute of stereo takes about 1.4 MB at 192 kilobits a second and 2.4 MB at 320.",
+            ),
+            (
+                "Can I convert a whole album?",
+                "Yes. Drop the folder, or choose every track. Each becomes its own .mp3, and you can save them together as a .zip.",
+            ),
+            (
+                "Does it open a 32-bit .flac?",
+                "No. The page refuses it and names the reason, rather than guess.",
+            ),
+            (
+                "Is the end of the track cut off?",
+                "No. The .mp3 has the same length as the .flac, last moment included.",
+            ),
+        ],
+        related: &["ogg-to-mp3", "wav-to-mp3", "mp3-to-wav"],
+    },
+    Page {
+        slug: "ogg-to-mp3",
+        from: "ogg",
+        to: "mp3",
+        title: "Convert OGG to MP3 for players that refuse it: Transfigure",
+        description: "Turn Ogg Vorbis sound into MP3 in your browser, keeping title, artist and cover. Nothing is uploaded, and it’s free with no account.",
+        heading: "OGG to MP3, tags kept",
+        facts: "Sound is decoded here, on this device.",
+        lede: "For game music, downloads and recordings that a player turns away. The .mp3 plays on almost everything.",
+        about: [
+            "Vorbis sound in an Ogg wrapper. Free and good, but some phones, cars and older programs don’t know it.",
+            "Plays on practically everything, at the price of a second round of lossy packing.",
+        ],
+        ledger: &[
+            (
+                "Quality",
+                "Both formats drop detail, so a second round loses a little more. Nothing here can bring back what the .ogg left out.",
+            ),
+            (
+                "Bit rate",
+                "With no quality chosen, the .mp3 asks for no more than the .ogg had, up to 192 kilobits a second for stereo. A quality you choose is given, up to 320.",
+            ),
+            (
+                "Tags and cover",
+                "Title, artist, album and the other comments in the .ogg become .mp3 tags, and the cover picture comes too.",
+            ),
+            ("Surround", "Mixed down to stereo, and the page says so."),
+        ],
+        sample: "Choir rehearsal.ogg",
+        questions: &[
+            (
+                "Will the .mp3 be bigger than the .ogg?",
+                "By default it asks for no more bits than the .ogg had, rounded up to the next usual rate. A higher quality makes it larger without adding any detail.",
+            ),
+            (
+                "What about .opus files?",
+                "They’re a different kind of sound in a similar wrapper. Add one and choose .mp3 the same way.",
+            ),
+            (
+                "Does the .ogg change?",
+                "No. It’s read and left alone, and the .mp3 is a new file beside it.",
+            ),
+            (
+                "What if the file is damaged?",
+                "A damaged moment becomes silence, and a file that ends early is said to be cut short. Either way the page tells you.",
+            ),
+            (
+                "Can I convert a folder of them?",
+                "Yes. Drop the folder and each .ogg becomes an .mp3, ready to save as one .zip.",
+            ),
+        ],
+        related: &["flac-to-mp3", "m4a-to-mp3", "wav-to-mp3"],
+    },
+    Page {
+        slug: "tiff-to-pdf",
+        from: "tiff",
+        to: "pdf",
+        title: "Convert TIFF to PDF, every page kept: Transfigure",
+        description: "Turn TIFF scans into a PDF in your browser. Each page of a multi-page TIFF becomes a page of the PDF. No upload, no account, free.",
+        heading: "TIFF to PDF, every page of the scan",
+        facts: "Scans stay on this device.",
+        lede: "For a scanner’s .tiff that has to be sent as a PDF. A .tiff of several pages becomes a .pdf with as many.",
+        about: [
+            "What scanners and print shops use. One file can hold many pages, and nothing is lost, so it’s big.",
+            "Pages that open in any reader and print the same everywhere.",
+        ],
+        ledger: &[
+            (
+                "Every page",
+                "Each page of the .tiff is a page of the .pdf, in the order they were stored.",
+            ),
+            (
+                "The pictures",
+                "Every pixel is kept. Nothing becomes a JPEG, so small writing stays sharp.",
+            ),
+            (
+                "The paper",
+                "A4 with small margins, wide or tall for each page. A page is never cropped, only shrunk to fit.",
+            ),
+            (
+                "More than one file",
+                "Add several .tiff files and all their pages go into one .pdf, following the list.",
+            ),
+            (
+                "The writing",
+                "Stays a picture. It can be read, but not searched or selected.",
+            ),
+        ],
+        sample: "Allotment scan.tiff",
+        questions: &[
+            (
+                "How many pages will I get?",
+                "As many as the .tiff holds. The page reports the count when it has read the file.",
+            ),
+            (
+                "Can I have a .png for each page instead?",
+                "Yes. Choose .png and every page becomes a file of its own, named by its page number.",
+            ),
+            (
+                "Will the text be searchable?",
+                "No. The pages are pictures of text, and reading the letters isn’t something this site does.",
+            ),
+            (
+                "Which kinds of .tiff open?",
+                "The usual ones: colour, grey, black and white, colour-table and CMYK. A kind that can’t be read, such as one packed with ZSTD, is named in the message.",
+            ),
+            (
+                "What if the pages differ in size?",
+                "Each page of the .pdf is fitted to its own picture, so mixed sizes are fine.",
+            ),
+        ],
+        related: &["png-to-pdf", "jpg-to-pdf", "heic-to-pdf"],
+    },
+    Page {
+        slug: "json-to-csv",
+        from: "json",
+        to: "csv",
+        title: "Convert JSON to CSV, a row for each record: Transfigure",
+        description: "Turn a JSON list of records into CSV in your browser. Nested keys become columns, and nothing is uploaded. Free, no account.",
+        heading: "JSON to CSV, a row for each record",
+        facts: "Your data stays in this tab.",
+        lede: "For an export or an API reply that has to open in a spreadsheet. A list of records becomes a table with a column for each key.",
+        about: [
+            "Records written as nested text, for programs. Easy for a script, awkward in a spreadsheet.",
+            "Plain rows with commas between the values. Every spreadsheet and database reads it.",
+        ],
+        ledger: &[
+            (
+                "Rows",
+                "A list of objects gives a row each. An object that holds one list of records gives rows from that list, and the page names it. A lone object is one row.",
+            ),
+            (
+                "Columns",
+                "The keys, in the order they first appear. A key that only some records have still gets a column, and the others leave its cell empty.",
+            ),
+            (
+                "Nested values",
+                "An object inside an object is flattened with a dot, so yield and kg make a column called yield.kg. A list of plain values sits in one cell as a; b; c.",
+            ),
+            (
+                "Numbers",
+                "Written with every digit they had, even the twenty-digit ones that a spreadsheet would round.",
+            ),
+            (
+                "Text that starts like a formula",
+                "Kept as it is and counted, because a spreadsheet may run text that begins with = or @ when it opens the file.",
+            ),
+        ],
+        sample: "Plot log.json",
+        questions: &[
+            (
+                "My JSON isn’t a list of records. What happens?",
+                "A list of lists becomes rows with no header. A list of plain values becomes one column called value.",
+            ),
+            (
+                "Can it read JSON Lines?",
+                "Yes. A file with one record on each line, such as a .jsonl or .ndjson, is read the same way.",
+            ),
+            ("What happens to null?", "The cell is left empty."),
+            (
+                "Will accented letters survive?",
+                "Yes. The file is read as UTF-8 or UTF-16 and written as UTF-8. If it says nothing and has to be guessed, the page tells you.",
+            ),
+            (
+                "Can I get a workbook instead?",
+                "Yes. Choose .xlsx. A whole number too long for a spreadsheet to hold exactly is saved as text there, and the page says so.",
+            ),
+        ],
+        related: &["csv-to-xlsx", "xlsx-to-csv", "markdown-to-pdf"],
+    },
+    Page {
+        slug: "csv-to-xlsx",
+        from: "csv",
+        to: "xlsx",
+        title: "Convert CSV to XLSX without mangling numbers: Transfigure",
+        description: "Make an Excel workbook from a CSV in your browser. Long numbers and leading zeros stay as written, and the delimiter is found for you.",
+        heading: "CSV to XLSX, every digit kept",
+        facts: "The table never leaves this tab.",
+        lede: "For a CSV that a spreadsheet would spoil by opening it. Here it becomes a workbook first, with each value read the careful way.",
+        about: [
+            "Rows with commas or semicolons between the values. It opens anywhere and says nothing about what a value is.",
+            "A workbook with real numbers, a bold first row and columns wide enough to read. Excel, Numbers and Google Sheets open it.",
+        ],
+        ledger: &[
+            (
+                "Delimiter and letters",
+                "Commas, semicolons, tabs or bars are found from the first rows, and a first line of sep=; is obeyed. A file that doesn’t say how it’s written is read as Windows text, and the page says it guessed.",
+            ),
+            (
+                "Numbers",
+                "A column turns into numbers only if every value in it is one. A zero in front, a plus sign, a thousands comma or sixteen digits keeps the whole column as text.",
+            ),
+            (
+                "Decimals",
+                "A column of prices written 12.50 becomes numbers that show two decimals.",
+            ),
+            (
+                "Dates",
+                "Stay as the text you wrote. They aren’t turned into date cells.",
+            ),
+            (
+                "Text that starts like a formula",
+                "Stays text. A cell that begins with = is never run as a formula.",
+            ),
+        ],
+        sample: "Seed order.csv",
+        questions: &[
+            (
+                "Why did a whole column stay as text?",
+                "One value in it wasn’t a plain number, such as 00420 or n/a. A mixed column would make sums skip the odd ones, so it’s kept as written.",
+            ),
+            (
+                "Is the first row taken as headings?",
+                "Yes. It’s set in bold and stays in view as you scroll, and the columns are widened to fit.",
+            ),
+            (
+                "What is the sheet called?",
+                "Sheet1. The workbook has that one sheet.",
+            ),
+            (
+                "Can I put several CSV files in one workbook?",
+                "No. Every file becomes a workbook of its own.",
+            ),
+            (
+                "A quotation mark was never closed. Now what?",
+                "It’s read as an ordinary character, so it can’t swallow the rest of the file, and the page says so.",
+            ),
+        ],
+        related: &["xlsx-to-csv", "json-to-csv", "markdown-to-pdf"],
+    },
+    Page {
+        slug: "xlsx-to-csv",
+        from: "xlsx",
+        to: "csv",
+        title: "Convert XLSX to CSV, a file for each sheet: Transfigure",
+        description: "Save Excel sheets as CSV in your browser. Hidden sheets are left out, dates come out as dates, and nothing is uploaded. Free.",
+        heading: "XLSX to CSV, a file for each sheet",
+        facts: "The workbook stays on this device.",
+        lede: "For a workbook that has to go into a database, a script or a form that wants plain text. Each visible sheet becomes a .csv of its own.",
+        about: [
+            "Sheets, formulas, formats and fonts in one file, which only spreadsheet programs open.",
+            "One table of plain text, without sheets, formulas or fonts. It’s what databases and scripts want.",
+        ],
+        ledger: &[
+            (
+                "Sheets",
+                "One .csv for each sheet, named after the workbook and the sheet. A workbook with a single sheet gives a single .csv.",
+            ),
+            (
+                "Hidden sheets",
+                "Left out, and the page names them. If every sheet is hidden, all of them are converted and the page says that.",
+            ),
+            (
+                "Dates and times",
+                "Written as 2026-03-14 and 08:15:30, or 2024-03-01T12:30:00 when there’s a time of day. Durations count hours past 24, as in 36:05:07.",
+            ),
+            (
+                "Formulas",
+                "A formula gives the result that was saved with it. A file made by a program that never calculated it has none, so the formula itself is written, and the page says so.",
+            ),
+            (
+                "Numbers",
+                "Written plainly, so £3.20 becomes 3.2. A format that only pads with zeros, such as 00042, keeps its zeros.",
+            ),
+        ],
+        sample: "Plot sheets.xlsx",
+        questions: &[
+            (
+                "Can I get just one sheet?",
+                "Not from this page yet. Every visible sheet is converted, and you keep the ones you want from the .zip.",
+            ),
+            (
+                "Can I have every sheet in one file?",
+                "Choose .json instead. Several sheets make one object, with each sheet’s records under its name.",
+            ),
+            (
+                "Does it open an .xls or an .ods?",
+                "Yes. Add one and choose .csv, and it’s handled the same way.",
+            ),
+            (
+                "What is written for a cell with an error?",
+                "The error as the spreadsheet showed it, such as #DIV/0! or #N/A.",
+            ),
+            (
+                "Is text that starts with = safe?",
+                "It’s kept as written, and the page counts such cells, because a spreadsheet may run them when the .csv is opened.",
+            ),
+        ],
+        related: &["csv-to-xlsx", "json-to-csv", "markdown-to-pdf"],
+    },
 ];

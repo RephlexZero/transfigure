@@ -29,6 +29,7 @@ pub fn pages(build: &Build, licences: &str) -> Vec<(String, String)> {
             .iter()
             .map(|p| (format!("{}.html", p.slug), landing(build, p))),
     );
+    out.push(("formats.html".into(), formats_page(build)));
     out.push(("licences.html".into(), licence_page(build, licences)));
     out.push(("404.html".into(), missing(build)));
     out
@@ -37,7 +38,11 @@ pub fn pages(build: &Build, licences: &str) -> Vec<(String, String)> {
 /// The addresses to be found by.
 pub fn addresses() -> Vec<String> {
     let pages = PAGES.iter().map(|p| format!("{HOME}/{}", p.slug));
-    [format!("{HOME}/")].into_iter().chain(pages).collect()
+    [format!("{HOME}/")]
+        .into_iter()
+        .chain(pages)
+        .chain([format!("{HOME}/formats")])
+        .collect()
 }
 
 /// Every engine the browser may have, for a list made before one is known.
@@ -261,6 +266,26 @@ const FAMILIES: [(&str, &str); 6] = [
     ("Data", "json yaml toml xml"),
     ("Encoding", "base64"),
 ];
+
+/// What each format is called in a sentence.
+fn called(id: Id) -> Option<&'static str> {
+    const NAMES: &str = "png=PNG picture;jpg=JPEG photo;webp=WebP picture;avif=AVIF picture;\
+        gif=GIF picture;bmp=Bitmap picture;tiff=TIFF picture;ico=Icon;qoi=QOI picture;\
+        tga=Targa picture;hdr=Radiance HDR picture;dds=DirectDraw texture;exr=OpenEXR picture;\
+        svg=SVG drawing;heic=HEIC photo;mp3=MP3 sound;wav=WAV sound;flac=FLAC sound;\
+        m4a=MPEG-4 audio;ogg=Ogg Vorbis sound;opus=Opus sound;aac=AAC sound;aiff=AIFF sound;\
+        caf=Core Audio sound;mp4=MPEG-4 video;mov=QuickTime video;pdf=PDF document;\
+        docx=Word document;html=Web page;md=Markdown document;txt=Plain text;\
+        odt=OpenDocument text;rtf=Rich Text document;epub=EPUB book;xlsx=Excel workbook;\
+        csv=Comma-separated table;tsv=Tab-separated table;xls=Old Excel workbook;\
+        ods=OpenDocument spreadsheet;json=JSON data;yaml=YAML data;toml=TOML data;\
+        xml=XML data;base64=Base64 text;bin=Raw bytes;zip=ZIP archive;\
+        tar.gz=Gzipped tar archive;tar.xz=XZ-packed tar archive;7z=7-Zip archive";
+    NAMES
+        .split(';')
+        .find_map(|pair| pair.trim().split_once('=').filter(|(k, _)| *k == id))
+        .map(|(_, name)| name)
+}
 
 pub const CUTS: [(Id, &str, &str); 6] = [
     (
@@ -620,6 +645,71 @@ fn missing(build: &Build) -> String {
     )
 }
 
+fn becomes(from: Id, have: &Engines) -> String {
+    let each: Vec<String> = formats::outputs(from, have)
+        .into_iter()
+        .map(
+            |to| match PAGES.iter().find(|p| p.from == from && p.to == to) {
+                Some(p) => format!(r#"<a href="/{}">.{to}</a>"#, p.slug),
+                None => format!(".{to}"),
+            },
+        )
+        .collect();
+    each.join(" ")
+}
+
+/// Every format, by family, made from the same table that the converter uses.
+fn formats_page(build: &Build) -> String {
+    let named: Vec<Id> = FAMILIES
+        .iter()
+        .flat_map(|(_, all)| all.split(' '))
+        .collect();
+    let rest: Vec<&str> = FORMATS
+        .iter()
+        .map(|f| f.id)
+        .filter(|id| !named.contains(id))
+        .collect();
+    let rest = rest.join(" ");
+    let mut families: Vec<(&str, &str)> = FAMILIES.to_vec();
+    families.push(("Archives and raw bytes", &rest));
+    let mut main = String::from(
+        "<section class=\"formats\"><h1>Every format</h1>\n<p>What Transfigure opens, what each \
+         format is called, the endings it goes by and what it can become. Where a conversion has a \
+         page of its own, the ending links to it.</p>\n",
+    );
+    for (name, all) in families {
+        let rows: String = all
+            .split(' ')
+            .filter_map(formats::format)
+            .map(|f| {
+                let ends: Vec<String> = f.exts.iter().map(|e| format!(".{e}")).collect();
+                format!(
+                    "<tr><th scope=\"row\">{}<span>{}</span></th><td>{}</td></tr>\n",
+                    called(f.id).unwrap_or(f.id),
+                    ends.join(" "),
+                    becomes(f.id, &build.engines),
+                )
+            })
+            .collect();
+        if rows.is_empty() {
+            continue;
+        }
+        let slug = name.to_lowercase().replace(' ', "-");
+        main += &format!(
+            "<h2 id=\"{slug}\">{name}</h2>\n<table aria-labelledby=\"{slug}\">\n<thead><tr><th \
+             scope=\"col\">Format and endings</th><th scope=\"col\">Can become</th></tr></thead>\n<tbody>\n{rows}</tbody></table>\n"
+        );
+    }
+    main += "</section>\n";
+    plain(
+        build,
+        "All supported formats and what they become: Transfigure",
+        "Every file format Transfigure opens, the endings it goes by and what each can become, from HEIC and PDF to XLSX and FLAC. Free, in your browser.",
+        "",
+        &main,
+    )
+}
+
 fn licence_page(build: &Build, licences: &str) -> String {
     let rule = format!("\n\n{}\n\n", "=".repeat(72));
     let mut parts = licences.split(&rule).map(str::trim);
@@ -675,6 +765,13 @@ mod tests {
     #[should_panic]
     fn a_slot_without_a_word_is_a_mistake() {
         fill("{a}", &[]);
+    }
+
+    #[test]
+    fn every_format_has_a_name() {
+        for f in FORMATS {
+            assert!(called(f.id).is_some(), "{}", f.id);
+        }
     }
 
     #[test]

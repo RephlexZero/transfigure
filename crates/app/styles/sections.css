@@ -123,6 +123,17 @@
 .terms details{border-top:1px solid var(--rule)}
 .terms summary{padding:12px 0;font-weight:700;cursor:pointer;overflow-wrap:anywhere}
 .terms pre{margin:0 0 18px;font:400 .8125rem/1.55 var(--mono);white-space:pre-wrap;overflow-wrap:anywhere}
+.formats{padding:clamp(40px,6vw,88px) var(--edge) 72px;max-width:72rem}
+.formats h1{font-size:var(--h1);margin-bottom:28px;overflow-wrap:anywhere}
+.formats>p{max-width:44em}
+.formats h2{margin:56px 0 16px;font-size:clamp(1.75rem,3vw,2.5rem)}
+.formats table{width:100%;border-collapse:collapse}
+.formats th,.formats td{padding:12px 0;vertical-align:top;text-align:left;border-top:1px solid var(--rule);overflow-wrap:anywhere}
+.formats thead th{border-top:0;padding-bottom:6px;font-size:.875rem;font-weight:600;color:var(--soft)}
+.formats tbody th{width:42%;padding-right:16px;font-weight:700}
+.formats th span{display:block;font:400 .8125rem/1.5 var(--mono);color:var(--soft)}
+.formats td{font:400 .9375rem/1.9 var(--mono);word-spacing:.3em}
+.formats td a{font-weight:700;color:var(--blue-text)}
 .lost{display:grid;min-height:70svh;position:relative}
 .lost .plate-in{left:0;top:0;width:min(100%,62vw);height:min(44svh,30vw);--bw:calc(62vw - var(--edge)*1.6);--bh:min(40svh,28vw);--tx:calc(var(--edge) - .03em);--ty:-.2em}
 .lost-text{align-self:end;padding:calc(min(44svh,30vw) + 32px) var(--edge) 64px;display:grid;gap:14px}

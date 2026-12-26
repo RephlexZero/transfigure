@@ -138,3 +138,57 @@ fn every_page_has_numbers_measured_for_it() {
         assert!(one["after"].as_u64().is_some(), "{}", page.slug);
     }
 }
+
+fn title_of(html: &str) -> &str {
+    html.split("<title>")
+        .nth(1)
+        .and_then(|s| s.split("</title>").next())
+        .unwrap_or_default()
+}
+
+#[test]
+fn the_formats_page_lists_every_format_and_links_every_conversion() {
+    let made = made();
+    let page = &made["formats.html"];
+    let have = build().engines;
+    for f in formats::FORMATS {
+        if formats::outputs(f.id, &have).is_empty() {
+            continue;
+        }
+        let ends: Vec<String> = f.exts.iter().map(|e| format!(".{e}")).collect();
+        assert!(page.contains(&ends.join(" ")), "{} is missing", f.id);
+    }
+    for p in PAGES {
+        assert!(
+            page.contains(&format!("href=\"/{}\"", p.slug)),
+            "{} isn't linked",
+            p.slug
+        );
+    }
+    assert!(page.contains("<h1>") && page.contains("<th scope=\"row\">"));
+    assert!(!page.contains("<script"), "it reads without JavaScript");
+}
+
+#[test]
+fn the_formats_page_has_a_title_of_its_own_and_is_found() {
+    let made = made();
+    let title = title_of(&made["formats.html"]);
+    let others = made
+        .iter()
+        .filter(|(file, _)| *file != "formats.html")
+        .map(|(_, html)| title_of(html));
+    assert!(others.clone().all(|t| t != title), "{title}");
+    let desc = made["formats.html"]
+        .split("name=\"description\" content=\"")
+        .nth(1)
+        .and_then(|s| s.split('"').next())
+        .unwrap_or_default();
+    assert!((90..=160).contains(&desc.chars().count()), "{desc}");
+    assert!(title.chars().count() <= 65);
+    assert!(site::addresses().contains(&format!("{}/formats", site::HOME)));
+    for (file, html) in &made {
+        if file != "formats.html" && file != "404.html" {
+            assert!(html.contains("href=\"/formats\""), "{file} doesn't link it");
+        }
+    }
+}

@@ -42,10 +42,24 @@ async function without_js() {
       await a.close();
       await b.close();
     }
+    const list = await still.newPage();
+    await list.goto(`${site.url}formats`);
+    for (const what of ["h1", "main h2", "main table thead th[scope=col]", "main tbody th[scope=row]", "main td a", "footer a"]) {
+      if (!(await list.locator(what).first().isVisible())) bad.push(`/formats has no ${what}`);
+    }
+    const rows = await list.locator("main tbody th[scope=row]").count();
+    if (rows < 40) bad.push(`/formats lists ${rows} formats`);
+    await list.close();
     check(bad.length === 0, `${size}: ${landings.length + 1} pages read the same without JavaScript ${bad.slice(0, 6).join("\n     ")}`);
     await still.close();
     await live.close();
   }
+  const narrow = await chrome.newContext({ viewport: { width: 320, height: 640 }, javaScriptEnabled: false });
+  const small = await narrow.newPage();
+  await small.goto(`${site.url}formats`);
+  const wide = await small.evaluate(() => document.documentElement.scrollWidth - innerWidth);
+  check(wide <= 0, `/formats needs no sideways scrolling at 320 px: ${wide}`);
+  await narrow.close();
 }
 
 async function links() {
@@ -69,6 +83,12 @@ async function links() {
       else if (url.hash && !html.includes(`id="${url.hash.slice(1)}"`)) bad.push(`/${path}: nothing at ${href}`);
     }
   }
+  await page.goto(`${site.url}formats`);
+  const listed = await page.locator("main td a").evaluateAll((all) => all.map((a) => new URL(a.href).pathname.slice(1)));
+  const missing = landings.filter((p) => !listed.includes(p));
+  check(missing.length === 0, `/formats links to every conversion page ${missing.join(" ")}`);
+  const foot = await page.locator("footer a[href='/formats']").count();
+  check(foot === 1, "the footer links to /formats");
   check(bad.length === 0, `${seen} links lead somewhere ${bad.join(" | ")}`);
   check((await fetch(`${site.url}no-such-page`)).status === 404, "an address with nothing at it is a 404");
   await context.close();
@@ -94,8 +114,9 @@ async function measured() {
     const to = path.split("-to-")[1];
     const before = (await page.evaluate(() => performance.getEntriesByType("resource").filter((e) => /\/a\/sample-/.test(e.name)).map((e) => e.decodedBodySize)))[0];
     now[path] = { before, after: out.bytes.length };
-    const close = write || Math.abs(out.bytes.length - told[path].after) <= told[path].after * 0.01;
-    check(close && told[path].before === before && out.name.endsWith(`.${to}`), `/${path}: ${label.trim()}, ${before} to ${out.bytes.length} bytes`);
+    const was = told[path] ?? (write ? { before, after: out.bytes.length } : {});
+    const close = write || Math.abs(out.bytes.length - was.after) <= was.after * 0.01;
+    check(close && was.before === before && out.name.endsWith(`.${to}`), `/${path}: ${label.trim()}, ${before} to ${out.bytes.length} bytes`);
     check(said.length === 0, `/${path}: nothing in the console ${said.join(" | ")}`);
     await page.close();
   }
