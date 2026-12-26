@@ -18,11 +18,12 @@ const sound = (url, res) =>
 const is_page = (url) => !path(url).split("/").pop().includes(".");
 
 /** A deploy can still be spreading: a page is only kept if it names the files
- *  of this build. */
+ *  of this build. One without the converter names only its style. */
 async function ours(url, res) {
   if (!is_page(url)) return true;
   const html = await res.clone().text();
-  return FILES.filter((f) => f.startsWith("/a/")).every((f) => html.includes(f));
+  const converts = html.includes('id="manifest"');
+  return FILES.filter((f) => f.startsWith("/a/") && (converts || f.endsWith(".css"))).every((f) => html.includes(f));
 }
 
 async function fill() {

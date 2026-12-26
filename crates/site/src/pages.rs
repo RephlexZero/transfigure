@@ -911,7 +911,7 @@ pub static PAGES: &[Page] = &[
             ),
             (
                 "Colours",
-                "Converted to sRGB, which PDF readers show as it is meant. The page says when it did this.",
+                "Converted to sRGB, which PDF readers show as it is meant.",
             ),
             (
                 "Hidden details",
@@ -991,7 +991,7 @@ pub static PAGES: &[Page] = &[
             ),
             (
                 "Will the colours match my iPhone?",
-                "They’re converted to the standard ones every screen shows, and the page says when that happened. An HDR photo is adapted to an ordinary screen, and you’re told.",
+                "They’re converted to the standard ones every screen shows. An HDR photo is adapted to an ordinary screen, and you’re told.",
             ),
             (
                 "Will the photo be the right way up?",

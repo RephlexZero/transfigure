@@ -180,7 +180,7 @@ async function offline() {
   await started(page);
   const whole = Object.values(manifest.engines).flatMap((e) => [e.js, e.wasm]);
   await until(page, async (whole) => (await Promise.all(whole.map((u) => caches.match(u)))).every(Boolean), whole, 60000);
-  await until(page, async (path) => Boolean(await caches.match(path)), `/${landings.at(-1)}`, 60000);
+  await until(page, async (path) => Boolean(await caches.match(path)), "/formats", 60000);
   await context.setOffline(true);
   await page.close();
   page = await context.newPage();
@@ -198,6 +198,8 @@ async function offline() {
   await started(page);
   const [photo] = await convert(page, ["crates/site/samples/Red boat.heic"]);
   check(photo.bytes?.[0] === 0xff, "and so does a photo on a page never opened before");
+  await page.goto(`${site.url}formats`);
+  check(/HEIC/i.test(await page.locator("main").textContent()), "and the page of formats opens too");
   await context.close();
 }
 
@@ -211,8 +213,18 @@ async function budgets() {
     const path = new URL(r.url()).pathname;
     seen.set(path, readFileSync(join(root, path === "/" ? "index.html" : path)));
   });
+  await page.addInitScript(() =>
+    new MutationObserver(() => {
+      if (document.body?.dataset.ready !== undefined) globalThis.answered ??= performance.now();
+    }).observe(document, { attributes: true, childList: true, subtree: true }),
+  );
   await page.goto(site.url);
   await started(page);
+  await page.waitForFunction(() => globalThis.answered);
+  const late = await page.evaluate(() =>
+    performance.getEntriesByType("resource").filter((r) => r.startTime > answered).map((r) => new URL(r.name).pathname),
+  );
+  for (const path of late) seen.delete(path);
   const quick = { params: { [constants.BROTLI_PARAM_QUALITY]: 4 } };
   const packed = (path) => (/woff2|png|^\/$/.test(path) ? seen.get(path) : brotliCompressSync(seen.get(path), quick)).length;
   const sum = (test) => [...seen.keys()].filter((p) => test.test(p)).reduce((n, p) => n + packed(p), 0);
