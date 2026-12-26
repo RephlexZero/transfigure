@@ -371,6 +371,8 @@ async function typing() {
   const pasted = await page.locator("#title").textContent();
   await place(page, [sample("Pier.jpg")]);
   await page.locator(".pick .word").click();
+  // The picker takes the focus a frame after it opens.
+  await page.waitForFunction(() => document.activeElement.closest(".case-all"));
   await page.fill("#typed", "webp 40 KB");
   await page.keyboard.press("Enter");
   const label = await view(page);
