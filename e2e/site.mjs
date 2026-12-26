@@ -4,7 +4,7 @@
 import { readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { brotliCompressSync, constants } from "node:zlib";
-import { browser, check, convert, finished, listen, main, place, saved, started, until } from "./lib.mjs";
+import { browser, check, convert, finished, listen, main, place, saved, shut, started, until } from "./lib.mjs";
 import { serve } from "./serve.mjs";
 
 const args = process.argv.slice(2);
@@ -237,8 +237,7 @@ async function no_video() {
       const sound = ["mp3", "wav", "flac", "ogg", "aiff", "m4a", "base64"];
       const other = offered.map((t) => t.trim().replace(/^\./, "")).filter((t) => !sound.includes(t));
       check(offered.length > 1 && other.length === 0, `${size}: ${name} is offered ${offered.map((t) => t.trim()).join(" ")}`);
-      await page.waitForFunction(() => document.activeElement.closest(".case-all"));
-      await page.keyboard.press("Escape");
+      await shut(page);
       check((await page.locator('[aria-label="Start time"], [aria-label="Picture size"], [aria-label="Picture quality"]').count()) === 0, "with nothing to trim or resize");
       const [made] = await convert(page, [film], "mp3");
       check(made.bytes?.length > 500, `its sound still becomes ${made.name ?? made.failed}, ${made.bytes?.length} bytes`);

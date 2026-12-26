@@ -444,3 +444,11 @@ fn every_format_on_offer_has_a_hint() {
         assert!(from.kind == Kind::Wrapped || !formats::tip(from.id).is_empty());
     }
 }
+
+#[test]
+fn what_a_file_is_called_fits_in_a_sentence() {
+    for f in FORMATS {
+        let noun = noun(f.id);
+        assert!(noun.split(' ').count() <= 2, "{}: {noun}", f.id);
+    }
+}

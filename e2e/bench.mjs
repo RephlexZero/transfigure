@@ -2,7 +2,7 @@
 // lost, and an answer for every file. Usage: npm run e2e:bench -- [site]
 import { readFileSync } from "node:fs";
 import { basename } from "node:path";
-import { browser, check, finished, link, listen, main, place, rows, saved, started, until } from "./lib.mjs";
+import { browser, check, finished, link, listen, main, place, rows, saved, started, until, shut } from "./lib.mjs";
 import { serve } from "./serve.mjs";
 
 const site = await serve(process.argv[2] ?? "dist");
@@ -338,7 +338,18 @@ async function widths() {
         await over("long name");
         await page.locator(".pick .word").click();
         await over("formats");
-        await page.keyboard.press("Escape");
+        await shut(page);
+        await place(page, ["crates/converter/tests/fixtures/image.jpg"]);
+        await page.locator(".pick .word").click();
+        const first = page.locator(".case-all .types button").first();
+        const tops = new Set();
+        for (const other of await page.locator(".case-all .types button").all()) {
+          await other.hover();
+          tops.add((await first.boundingBox()).y);
+        }
+        // A window too short for them all scrolls instead.
+        if (tops.size > 1 && height > 300) wide.push(`${width}: the formats move under the pointer`);
+        await shut(page);
       }
       await page.addStyleTag({ content: "html{font-size:200%!important}" }).catch(() => {});
       await page.evaluate(() => (document.documentElement.style.fontSize = "200%"));
@@ -346,7 +357,7 @@ async function widths() {
       await context.close();
     }
   }
-  check(wide.length === 0, `nothing scrolls sideways at ${sizes.length} sizes: ${wide.join(" | ")}`);
+  check(wide.length === 0, `nothing scrolls sideways or moves under the pointer at ${sizes.length} sizes: ${wide.join(" | ")}`);
 }
 
 async function typing() {

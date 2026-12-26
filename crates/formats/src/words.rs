@@ -71,11 +71,6 @@ pub fn noun(id: &str) -> &'static str {
         ("heic" | "jpg", _) => "photo",
         (_, Some(Kind::Image)) => "picture",
         (_, Some(Kind::Audio)) => "recording",
-        #[cfg(feature = "video")]
-        (_, Some(Kind::Video)) => {
-            "The picture is only made anew when the format or size asks for it."
-        }
-        #[cfg(not(feature = "video"))]
         (_, Some(Kind::Video)) => "video",
         (_, Some(Kind::Document)) => "document",
         (_, Some(Kind::Table)) => "spreadsheet",
@@ -95,6 +90,11 @@ pub fn tip(id: &str) -> &'static str {
         (_, Some(Kind::Audio)) => {
             "Titles and artists come along, and lossless sound keeps its bit depth."
         }
+        #[cfg(feature = "video")]
+        (_, Some(Kind::Video)) => {
+            "The picture is only made anew when the format or size asks for it."
+        }
+        #[cfg(not(feature = "video"))]
         (_, Some(Kind::Video)) => "Takes the sound out of the video. The picture is left behind.",
         (_, Some(Kind::Document)) => "Headings, lists, links and tables survive.",
         (_, Some(Kind::Table)) => {

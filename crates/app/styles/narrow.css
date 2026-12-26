@@ -79,7 +79,7 @@
   .types button,.many .types button{font-size:clamp(1.625rem,7.9vw,2.875rem);padding-inline:8px}
   .types .rare,.many .types .rare,.case-out .types .rare{font-size:clamp(1.25rem,5.3vw,2rem);padding-inline:7px}
   .types{margin-left:-8px}
-  .case-all .hint{font-size:1.1875rem}
+  .case-all .hint{min-height:4.05em;font-size:1.1875rem}
   .typed{flex-wrap:wrap;gap:6px 12px}
   .typed input{flex:1 0 100%;max-width:none}
   .row{grid-template-columns:60px minmax(0,1fr) auto 40px;gap:0 12px;min-height:78px;padding:4px 0 12px}

@@ -1,7 +1,8 @@
 // Videos, in the build that has them: cargo video, then npm run e2e:video.
 // Needs ffmpeg and ffprobe, which check every result independently.
 import { execFileSync } from "node:child_process";
-import { mkdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { join, resolve } from "node:path";
 import { browser, changes, check, convert, finished, link, listen, main, place, saved, started, trouble, until } from "./lib.mjs";
 import { long, make } from "./clips.mjs";
@@ -261,12 +262,52 @@ const steps = {
     check(kinds(await to("silent.mp4", "mov")) === "h264", "the next video is made as usual");
   },
 
+  async reads() {
+    const axe = readFileSync(createRequire(import.meta.url).resolve("axe-core/axe.min.js"), "utf8");
+    const told = async (what) => {
+      await page.evaluate(axe);
+      const bad = await page.evaluate(async () => (await axe.run(document, { resultTypes: ["violations"] })).violations.map((v) => `${v.id}: ${v.nodes[0].html.slice(0, 120)}`));
+      check(bad.length === 0, `${what} has nothing for axe to fault ${bad.join(" | ")}`);
+    };
+    for (const [colorScheme, width] of [["light", 1440], ["dark", 1440], ["light", 390], ["dark", 390]]) {
+      await page.emulateMedia({ colorScheme, reducedMotion: "reduce" });
+      await page.setViewportSize({ width, height: 900 });
+      await place(page, [clip("silent.mp4")], "webm");
+      await told(`${colorScheme} ${width}: a video`);
+      const room = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+      check(room <= 0, `and nothing scrolls sideways: ${room}`);
+    }
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.emulateMedia({ colorScheme: "light", reducedMotion: "reduce" });
+    const start = page.getByRole("slider").first();
+    await start.focus();
+    const was = await start.getAttribute("aria-valuetext");
+    await page.keyboard.press("ArrowRight");
+    const now = await start.getAttribute("aria-valuetext");
+    check(was !== now, `the start can be moved with a key: ${was} to ${now}`);
+    const made = await make_one();
+    check(times(made).length < 120, `and is: ${times(made).length} frames of 120`);
+  },
+
   async poster() {
     await place(page, [clip("sideways.mp4")]);
     await page.waitForSelector("#stage img", { state: "attached" });
     const [w, h] = await page.locator("#stage img").first().evaluate(async (i) => (await i.decode(), [i.naturalWidth, i.naturalHeight]));
     check(h > w, `the poster shows a frame, upright: ${w}×${h}`);
     await page.screenshot({ path: join(out, "poster.png") });
+  },
+
+  async without() {
+    const context = await chrome.newContext({ serviceWorkers: "block" });
+    const old = await context.newPage();
+    await old.addInitScript(() => delete globalThis.VideoEncoder);
+    await old.goto(site.url);
+    await started(old);
+    await place(old, [clip("silent.mp4")]);
+    await old.locator(".pick .word").click();
+    const offered = (await old.locator(".case-all .types button").allTextContents()).map((t) => t.trim());
+    check(!offered.some((t) => /mov|webm|mkv|gif/.test(t)) && offered.includes("mp3"), `a browser that can't write video isn't offered any: ${offered.join(" ")}`);
+    await context.close();
   },
 
   async refused() {

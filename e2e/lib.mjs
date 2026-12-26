@@ -92,6 +92,12 @@ export async function place(page, files, to) {
   }
 }
 
+/** Close the formats, once they have the focus that Escape needs. */
+export async function shut(page) {
+  await page.waitForFunction(() => document.activeElement.closest(".case-all"));
+  await page.keyboard.press("Escape");
+}
+
 /** Convert files on an empty bench; resolves to what Save would save for each. */
 export async function convert(page, files, to) {
   if (!(await main(page).count())) return convert_before(page, files, to);
