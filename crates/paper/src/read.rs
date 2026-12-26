@@ -17,7 +17,7 @@ use crate::columns::{Item, parts};
 use crate::draw::{settings, wanted};
 use crate::glyphs::look;
 use crate::grid::{Grid, aligned, ruled, table};
-use crate::lines::{Line, Piece, Shift, Span, is_dense, lines, pieces};
+use crate::lines::{Line, Piece, Shift, Span, is_dense, lines, pieces, runs_right_to_left};
 use crate::running;
 
 /// What was learned about fonts is let go of after this many pages.
@@ -99,6 +99,12 @@ pub fn read(pdf: &Pdf, out: &mut dyn Sink, report: &mut Report) -> Result<Doc, F
         return Err(Fault::NoText);
     }
     running::removed(&mut shown);
+    let backwards = shown
+        .iter()
+        .chain(asides.iter().flatten())
+        .flat_map(|(_, pieces)| pieces)
+        .flat_map(|p| &p.glyphs)
+        .any(|g| g.text.chars().any(runs_right_to_left));
     let usual = Usual::of(&shown, links);
     let mut found: Vec<Found> = Vec::new();
     for (n, ((_, pieces), rules)) in shown.into_iter().zip(rules).enumerate() {
@@ -126,6 +132,9 @@ pub fn read(pdf: &Pdf, out: &mut dyn Sink, report: &mut Report) -> Result<Doc, F
         return Err(Fault::NoText);
     }
     report.note(Note::new(Code::LayoutRebuilt));
+    if backwards {
+        report.note(Note::new(Code::OrderUncertain));
+    }
     if pictures > 0 {
         report.note(Note::of(Code::PicturesDropped, pictures, [""; 0]));
     }

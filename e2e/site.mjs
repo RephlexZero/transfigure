@@ -203,6 +203,22 @@ async function offline() {
   await context.close();
 }
 
+/** The sheet leaves room for two lines; a third pushes the links onto a plate. */
+async function headings() {
+  for (const width of [1024, 1440]) {
+    const page = await (await chrome.newContext({ ...DESK, viewport: { width, height: 900 } })).newPage();
+    const long = [];
+    for (const slug of ["", ...landings]) {
+      await page.goto(site.url + slug);
+      await started(page);
+      const lines = await page.locator("h1").evaluate((h) => h.getBoundingClientRect().height / parseFloat(getComputedStyle(h).lineHeight));
+      if (Math.round(lines) > 2) long.push(slug);
+    }
+    check(long.length === 0, `every heading fits on two lines at ${width} ${long}`);
+    await page.context().close();
+  }
+}
+
 /** Bytes to fetch before the converter answers, as the host sends them: files
  *  packed quickly, and pages not at all. */
 async function budgets() {
@@ -246,7 +262,7 @@ async function budgets() {
   await context.close();
 }
 
-const all = { without_js, links, measured, counter, offline, budgets };
+const all = { without_js, links, measured, counter, offline, headings, budgets };
 try {
   for (const name of only?.split(",") ?? Object.keys(all)) {
     console.log(`\n# ${name}`);

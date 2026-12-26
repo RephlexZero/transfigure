@@ -205,6 +205,31 @@ fn check_audio(name: &str, to: &str, out: &[u8]) -> Result<(), String> {
 
 // ── Documents ───────────────────────────────────────────
 
+/// A page as a picture has the page's shape, and ink on it.
+fn check_drawn(src: &[u8], to: &str, out: &[u8]) -> Result<(), String> {
+    let doc = lopdf::Document::load_mem(src).map_err(|e| e.to_string())?;
+    let page = *doc.get_pages().get(&1).ok_or("no page")?;
+    let sides: Vec<f32> = doc
+        .get_dictionary(page)
+        .and_then(|d| d.get(b"MediaBox"))
+        .and_then(|b| b.as_array())
+        .map_err(|e| e.to_string())?
+        .iter()
+        .filter_map(|n| n.as_float().ok())
+        .collect();
+    let img = decode_image(out, to)?.into_luma8();
+    let wanted = [sides[2] - sides[0], sides[3] - sides[1]].map(|pt| pt * 200.0 / 72.0);
+    let got = [img.width(), img.height()].map(|n| n as f32);
+    if wanted.iter().zip(got).any(|(w, g)| (w - g).abs() > 1.0) {
+        return Err(format!("drawn at {got:?}, expected {wanted:?}"));
+    }
+    let dark = img.pixels().filter(|p| p.0[0] < 128).count() as f32 / img.len() as f32;
+    (0.001..0.5)
+        .contains(&dark)
+        .then_some(())
+        .ok_or_else(|| format!("{:.2}% of it is dark", dark * 100.0))
+}
+
 fn check_document(from: &str, to: &str, out: &[u8]) -> Result<(), String> {
     let text = match to {
         "pdf" | "docx" => text_of(out, to)?,
@@ -416,6 +441,7 @@ fn every_offered_conversion_produces_valid_output() {
                         .ok_or_else(|| "decoded bytes differ".into()),
                     _ if name.starts_with("image") => check_image(&data, &from, to, &out),
                     _ if name.starts_with("audio") => check_audio(&name, to, &out),
+                    "jpg" | "png" | "webp" if from == "pdf" => check_drawn(&data, to, &out),
                     _ if name.starts_with("doc") => check_document(&from, to, &out),
                     "csv" | "tsv" | "xlsx" | "json" if name.starts_with("data") => {
                         check_table(to, &out)

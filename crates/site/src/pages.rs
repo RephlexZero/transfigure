@@ -418,7 +418,7 @@ pub static PAGES: &[Page] = &[
         to: "mp3",
         title: "Convert WAV to MP3 without sending it anywhere: Transfigure",
         description: "Shrink WAV recordings to MP3 in your browser, about seven times smaller for CD sound. Play both before you save. No upload.",
-        heading: "WAV to MP3, a fraction of the size",
+        heading: "WAV to MP3, far smaller",
         facts: "Unreleased songs stay unreleased.",
         lede: "Mixes, interviews and field recordings, small enough to send. There’s no upload to wait for, however long they are.",
         about: [
@@ -470,7 +470,7 @@ pub static PAGES: &[Page] = &[
         to: "png",
         title: "Convert SVG to PNG as your browser draws it: Transfigure",
         description: "Turn SVG logos and icons into PNG pictures, drawn by your own browser with see-through backgrounds kept. Nothing is uploaded.",
-        heading: "SVG to PNG, drawn by your browser",
+        heading: "SVG to PNG, as browsers see it",
         facts: "Drawn here, with your own fonts.",
         lede: "For a logo or an icon that has to go where drawings aren’t accepted. The page draws it just as a web page would.",
         about: [
@@ -836,7 +836,7 @@ pub static PAGES: &[Page] = &[
         to: "jpg",
         title: "Convert PDF to JPG, a picture for each page: Transfigure",
         description: "Turn every page of a PDF into a JPG in your browser, sharp enough to print. Pick the pages you want. Nothing is uploaded. Free, no account.",
-        heading: "PDF to JPG, a picture for each page",
+        heading: "PDF to JPG, page by page",
         facts: "Pages are drawn on your own device.",
         lede: "For slides, chat or a website that only takes pictures. Every page becomes a .jpg, or only the ones you pick.",
         about: [
@@ -893,7 +893,7 @@ pub static PAGES: &[Page] = &[
         to: "pdf",
         title: "Convert HEIC to PDF, a page for each photo: Transfigure",
         description: "Put iPhone HEIC photos on A4 or Letter pages as one PDF in your browser, upright and in order. Nothing is uploaded. Free, no account.",
-        heading: "HEIC to PDF, a page for each photo",
+        heading: "HEIC to PDF, a photo a page",
         facts: "Photos are read here and go nowhere.",
         lede: "For phone photos that have to reach a printer, a form or somebody whose computer can’t open them. Each photo gets a page, upright.",
         about: [
@@ -1070,7 +1070,7 @@ pub static PAGES: &[Page] = &[
         to: "webp",
         title: "Convert PNG to WebP, exact or smaller: Transfigure",
         description: "Turn PNG pictures into WebP in your browser. Every pixel and see-through part is kept unless you set a size limit. No upload, free.",
-        heading: "PNG to WebP, exact unless you say so",
+        heading: "PNG to WebP, exact by default",
         facts: "Written on this device and sent nowhere.",
         lede: "For pictures bound for a web page. The .webp is the same picture, and unless you ask for a size limit, the very same pixels.",
         about: [
@@ -1121,7 +1121,7 @@ pub static PAGES: &[Page] = &[
         to: "ico",
         title: "Convert PNG to ICO with several icon sizes: Transfigure",
         description: "Make a Windows or website icon from a PNG in your browser: up to seven sizes from 16 to 256 pixels in one .ico file. No upload, free.",
-        heading: "PNG to ICO, several sizes in one file",
+        heading: "PNG to ICO, several sizes",
         facts: "Your logo stays on this device.",
         lede: "For an icon made from a logo or a drawing you have as a .png. One .ico holds the picture at small, middle and large sizes.",
         about: [
@@ -1178,7 +1178,7 @@ pub static PAGES: &[Page] = &[
         to: "mp3",
         title: "Convert FLAC to MP3, with its tags: Transfigure",
         description: "Turn FLAC tracks into MP3 in your browser, with title, artist and cover picture carried over. Nothing is uploaded. Free, no account.",
-        heading: "FLAC to MP3, tags and cover included",
+        heading: "FLAC to MP3, cover and all",
         facts: "Your music is never sent anywhere.",
         lede: "For the copy that goes on a phone, a car stick or an old player. Keep the .flac as it is and make a smaller .mp3 beside it.",
         about: [
@@ -1344,7 +1344,7 @@ pub static PAGES: &[Page] = &[
         to: "csv",
         title: "Convert JSON to CSV, a row for each record: Transfigure",
         description: "Turn a JSON list of records into CSV in your browser. Nested keys become columns, and nothing is uploaded. Free, no account.",
-        heading: "JSON to CSV, a row for each record",
+        heading: "JSON to CSV, a row a record",
         facts: "Your data stays in this tab.",
         lede: "For an export or an API reply that has to open in a spreadsheet. A list of records becomes a table with a column for each key.",
         about: [

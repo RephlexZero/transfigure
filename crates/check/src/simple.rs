@@ -38,7 +38,7 @@ pub fn convert_file(input: &[u8], config: &str) -> Result<Output, String> {
     let same = format(from).and_then(|f| match f.kind {
         Kind::Audio => Some(Engine::Audio),
         Kind::Table | Kind::Data => Some(Engine::Data),
-        Kind::Document => Some(Engine::Doc),
+        Kind::Document if from != "pdf" => Some(Engine::Doc),
         _ => None,
     });
     let got = match same.filter(|_| from == to) {
