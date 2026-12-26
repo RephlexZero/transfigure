@@ -1,5 +1,6 @@
 /target
 /dist
+/dist-video
 /node_modules
 *.wasm
 .env
