@@ -10,3 +10,5 @@ A file converter that runs in the browser. `README.md` has the crates and the co
 - A push to `main` goes live.
 
 Before a commit: `cargo fmt`, `cargo clippy --all-targets -- -D warnings`, `cargo test --workspace`. For anything the page does: `cargo xtask build`, then `npm run` with `e2e:engines`, `e2e:pictures`, `e2e:sound`, `e2e:documents`, `e2e:pages`, `e2e:bench`, `e2e:poster`, `e2e:a11y`, `e2e:site` and `e2e:upgrade`.
+
+Videos are off on the public site until they have been tried on an iPhone, Safari on a Mac and Chrome on Windows. The cargo feature `video` turns them on: `npm ci`, then `cargo video` builds `dist-video`, which is never deployed. Its check is `npm run e2e:video`, on a computer with ffmpeg. AAC is only ever copied, never made.
