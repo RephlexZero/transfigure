@@ -9,6 +9,7 @@ mod note;
 mod raw;
 mod sniff;
 mod table;
+mod words;
 
 pub use fault::{Failure, Fault};
 pub use job::{
@@ -19,3 +20,4 @@ pub use note::{Code, Note, Report, Tone};
 pub use raw::{Colour, Depth, Frame, Raw};
 pub use sniff::{HEAD, Sniffed, TAIL, sniff};
 pub use table::{FORMATS, Format, Id, Kind, find, first, format, outputs};
+pub use words::{hint, noun, rare, tip};

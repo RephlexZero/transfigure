@@ -1,0 +1,15 @@
+  <section id="privacy" class="wire" data-net="online" aria-labelledby="wire-title">
+    <div class="wire-text">
+      <h2 id="wire-title">Pull the plug and it still works</h2>
+      <p>Most converters send your file to a server. Transfigure is only a web page: the converter, written in Rust, comes with it and runs on your own processor. There is no server to send a file to.</p>
+      <p id="wire-live" class="live" role="status"></p>
+    </div>
+    <div class="plates" id="wire-plates" aria-hidden="true">{plates}</div>
+    <div class="log">
+      <h3>Everything this page has fetched</h3>
+      <table><thead class="sr"><tr><th>File</th><th>What it is</th><th>Size</th></tr></thead><tbody id="log"></tbody>
+      <tfoot><tr><td colspan="3" id="log-parts">No converter parts fetched since you added a file.</td></tr><tr><td colspan="2">Other requests since you added a file</td><td id="log-n">0</td></tr></tfoot></table>
+      <p class="log-more">While you have no files open, your browser also saves a copy of the converter in the background, so that this page opens and works without a connection.</p>
+    </div>
+  </section>
+

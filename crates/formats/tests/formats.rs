@@ -425,3 +425,17 @@ fn a_result_never_has_the_name_of_its_source() {
     assert_eq!(beside("photo.png".into(), "photo.jpg"), "photo.png");
     assert_eq!(beside("photo.jpg".into(), "photo.jpeg"), "photo.jpg");
 }
+
+#[test]
+fn every_format_on_offer_has_a_hint() {
+    let have = Engine::ALL.into_iter().collect();
+    for from in FORMATS {
+        for to in formats::outputs(from.id, &have) {
+            if !matches!(to, "m4a" | "opus" | "ogg") {
+                let hint = formats::hint(from.id, to);
+                assert!(hint.ends_with('.'), "{} to {to}", from.id);
+            }
+        }
+        assert!(from.kind == Kind::Wrapped || !formats::tip(from.id).is_empty());
+    }
+}

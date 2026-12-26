@@ -107,16 +107,6 @@ async function readied(bytes, longest) {
   return { root, width, height, cost, shrunk: scale < wanted / most };
 }
 
-/** Whether the page can show this SVG without freezing. */
-export async function quick_to_show(file) {
-  try {
-    const drawing = await readied(new Uint8Array(await file.arrayBuffer()), 1024);
-    return !!drawing && drawing.cost() <= MOST_EFFORT;
-  } catch {
-    return false;
-  }
-}
-
 /** Draw an SVG as the browser shows it, with its text, fonts and pictures.
  *  Resolves to nothing when this browser can't, and our own engine does it. */
 export async function draw_svg(bytes, longest) {

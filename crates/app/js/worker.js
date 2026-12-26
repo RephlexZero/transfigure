@@ -106,6 +106,10 @@ export async function perform(m, step = () => {}) {
 
 if (typeof document === "undefined") {
   postMessage({ up: true });
+  // The page can't see what a worker asks for, so the worker says.
+  new PerformanceObserver((list) => {
+    postMessage({ fetched: list.getEntries().map((e) => [e.name, performance.timeOrigin + e.startTime, e.decodedBodySize]) });
+  }).observe({ type: "resource", buffered: true });
   onmessage = async ({ data }) => {
     let last = 0;
     const step = (done, total) => {

@@ -1,8 +1,12 @@
 //! The only Rust that talks to `js/page.js`, which hands files to the engines.
 
-use std::cell::OnceCell;
+use std::cell::{Cell, OnceCell};
+use std::rc::Rc;
 
-use formats::{Code, Engine, Engines, Failure, Fault, HEAD, Id, Job, Report, Route, Sniffed, TAIL};
+use formats::{
+    ABOUT, Code, Engine, Engines, Failure, Fault, HEAD, Hop, Id, Job, Kind, Report, Route, Sniffed,
+    TAIL,
+};
 use send_wrapper::SendWrapper;
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::JsFuture;
@@ -16,16 +20,41 @@ mod js {
         pub fn have() -> Array;
         pub fn lanes() -> usize;
         pub fn cancel();
+        pub fn working(on: bool);
         #[wasm_bindgen(catch)]
         pub async fn run(task: &Object, hear: Option<&Function>) -> Result<JsValue, JsValue>;
-        #[wasm_bindgen(catch)]
-        pub async fn dropped(transfer: &web_sys::DataTransfer) -> Result<JsValue, JsValue>;
         pub async fn keep_offline();
-        pub async fn quick_to_show(svg: &web_sys::Blob) -> JsValue;
+        #[wasm_bindgen(catch)]
+        pub async fn samples(which: &str) -> Result<JsValue, JsValue>;
+        #[wasm_bindgen(catch)]
+        pub async fn press(
+            job: &str,
+            blob: &web_sys::Blob,
+            more: &JsValue,
+        ) -> Result<JsValue, JsValue>;
+        #[wasm_bindgen(catch)]
+        pub async fn drawing(svg: &web_sys::Blob, edge: u32) -> Result<JsValue, JsValue>;
+        #[wasm_bindgen(catch)]
+        pub async fn wave(sound: &web_sys::Blob) -> Result<JsValue, JsValue>;
+        #[wasm_bindgen(catch)]
+        pub async fn words(text: &web_sys::Blob, most: u32) -> Result<JsValue, JsValue>;
+        #[wasm_bindgen(catch)]
+        pub async fn leaf(html: &web_sys::Blob) -> Result<JsValue, JsValue>;
+        #[wasm_bindgen(catch)]
+        pub async fn rows(table: &web_sys::Blob) -> Result<JsValue, JsValue>;
+        #[wasm_bindgen(catch)]
+        pub async fn halftone(
+            blue: &web_sys::Element,
+            red: &web_sys::Element,
+            blob: &web_sys::Blob,
+        ) -> Result<JsValue, JsValue>;
+        pub fn seen(el: &web_sys::Element, then: &Function);
+        pub fn plate(side: &str, word: &str) -> String;
+        pub fn roll(plate: &web_sys::Element, word: &str, knock: bool);
     }
 }
 
-pub use js::{cancel, keep_offline, lanes};
+pub use js::{cancel, halftone, keep_offline, lanes, plate, roll, seen, working};
 
 /// A file in the browser's keeping. Copies are the same file.
 #[derive(Clone)]
@@ -61,20 +90,6 @@ impl Held {
             .ok()?;
         let buffer = JsFuture::from(slice.array_buffer()).await.ok()?;
         Some(Uint8Array::new(&buffer).to_vec())
-    }
-
-    /// Made here from bytes, such as the samples.
-    pub fn new(bytes: &[u8]) -> Option<Self> {
-        let parts = Array::of1(&Uint8Array::from(bytes));
-        web_sys::Blob::new_with_u8_array_sequence(&parts)
-            .ok()
-            .map(Self::from)
-    }
-
-    /// Whether showing it as a picture could freeze the page: a small SVG can
-    /// ask for hours of drawing.
-    pub async fn quick_to_show(&self, ext: &str) -> bool {
-        !ext.starts_with("svg") || js::quick_to_show(&self.0).await.is_truthy()
     }
 
     /// An address for showing or saving it. The caller gives it back.
@@ -128,23 +143,30 @@ pub struct Source {
     pub file: Held,
 }
 
-/// Converts files, one result for each or one from all of them.
-pub async fn convert(id: usize, files: &[Source], to: &str, mut job: Job) -> Result<Done, Failure> {
+/// Converts files, one result for each or one from all of them. Fails with
+/// the file it was about, counted from 0.
+pub async fn convert(
+    work: Work,
+    files: &[Source],
+    to: &str,
+    mut job: Job,
+) -> Result<Done, (Failure, usize)> {
     let text = |f: &Source| matches!(f.format, "txt" | "md" | "html") || to == "base64";
-    if files.iter().any(|f| f.file.size() == 0 && !text(f)) && to != "zip" {
-        return Err(Fault::Empty.into());
+    let empty = |f: &Source| f.file.size() == 0 && f.format != "bin" && !text(f);
+    if let Some(at) = files.iter().position(empty) {
+        return Err((Fault::Empty.into(), at));
     }
     let have = have();
     let from: Vec<Id> = files.iter().map(|f| f.format).collect();
     let mut route = formats::route(&from, to, &job, &have)
-        .ok_or_else(|| Fault::from("This can’t be converted here."))?;
+        .ok_or_else(|| (Fault::from("This can’t be converted here.").into(), 0))?;
     let (mut turned, mut partial) = (false, false);
     loop {
-        let (fault, at) = match run(id, files, &route, &job).await {
+        let (fault, at) = match run(&work, files, &route, &job).await {
             Ok(mut done) => {
                 if let [_] = files
                     && done.report.has(Code::HighsLost)
-                    && let Some(full) = in_full(id, files, &route, &job).await
+                    && let Some(full) = in_full(&work, files, &route, &job).await
                 {
                     done = full;
                 }
@@ -157,33 +179,36 @@ pub async fn convert(id: usize, files: &[Source], to: &str, mut job: Job) -> Res
                 return Ok(done);
             }
             Err((Failure::Fault(fault), at)) => (fault, at),
-            Err((other, _)) => return Err(other),
+            Err(other) => return Err(other),
         };
         match formats::detour(&route, at, &fault, &have) {
             Some(other) if !turned => {
                 turned = true;
                 route = other;
             }
-            // Most of a picture or a recording beats none of it, and a note
-            // says what is missing.
-            _ if matches!(fault, Fault::Truncated { kept } if kept > 0.0) && !partial => {
+            // Most of a recording beats none of it, and a note says what is
+            // missing. For a picture that is the visitor's choice.
+            _ if matches!(fault, Fault::Truncated { kept } if kept > 0.0)
+                && !partial
+                && !is_picture(files[at].format) =>
+            {
                 partial = true;
                 job.own.resize(files.len(), Default::default());
                 job.own.iter_mut().for_each(|own| own.accept_partial = true);
             }
-            _ => return Err(fault.into()),
+            _ => return Err((fault.into(), at)),
         }
     }
 }
 
 /// HE-AAC again, with the pitches that our own decoder leaves out, where the
 /// browser can read them.
-async fn in_full(id: usize, files: &[Source], route: &Route, job: &Job) -> Option<Done> {
+async fn in_full(work: &Work, files: &[Source], route: &Route, job: &Job) -> Option<Done> {
     let fault = Fault::Elsewhere {
         why: Code::HighsLost,
     };
     let route = formats::detour(route, 0, &fault, &have())?;
-    run(id, files, &route, job).await.ok()
+    run(work, files, &route, job).await.ok()
 }
 
 fn object<T: serde::Serialize>(value: &T) -> JsValue {
@@ -204,7 +229,7 @@ fn set(of: &Object, key: &str, value: &JsValue) {
 
 /// Fails with the file it was about, counted from 0.
 async fn run(
-    id: usize,
+    work: &Work,
     files: &[Source],
     route: &Route,
     job: &Job,
@@ -222,13 +247,19 @@ async fn run(
         })
         .collect();
     let task = Object::new();
-    set(&task, "id", &(id as f64).into());
+    set(&task, "id", &work.id.into());
+    set(&task, "aside", &work.aside.into());
     let blobs: Array = files.iter().map(|f| JsValue::from(f.file.blob())).collect();
     set(&task, "files", &blobs);
     set(&task, "about", &object(&about));
     set(&task, "route", &object(route));
     set(&task, "job", &object(job));
-    match js::run(&task, None).await {
+    let hear = work.hear.as_ref().map(|hear| {
+        let hear = hear.clone();
+        Closure::<dyn Fn(f64, f64)>::new(move |done, total| hear(done, total))
+    });
+    let hear = hear.as_ref().map(|h| h.as_ref().unchecked_ref());
+    match js::run(&task, hear).await {
         Ok(done) => Ok(received(&done)),
         Err(e) => Err(failure(&e)),
     }
@@ -268,9 +299,112 @@ fn failure(e: &JsValue) -> (Failure, usize) {
     (why, at)
 }
 
-/// Files in a drop, including those inside folders.
-pub async fn dropped(transfer: &web_sys::DataTransfer) -> Vec<web_sys::File> {
-    js::dropped(transfer)
+/// Who a conversion is for.
+#[derive(Clone, Default)]
+pub struct Work {
+    pub id: u32,
+    /// Not part of the run: a preview, or trying out a size.
+    pub aside: bool,
+    /// Told how far it is, where the engine knows.
+    pub hear: Option<Rc<dyn Fn(f64, f64)>>,
+}
+
+impl Work {
+    pub fn aside() -> Self {
+        thread_local!(static LAST: Cell<u32> = const { Cell::new(1 << 30) });
+        Self {
+            id: LAST.replace(LAST.get() + 1),
+            aside: true,
+            hear: None,
+        }
+    }
+}
+
+pub fn is_picture(id: &str) -> bool {
+    formats::format(id).is_some_and(|f| f.kind == Kind::Image)
+}
+
+/// What a file says about itself, without converting it.
+pub async fn about(file: &Source) -> Result<Report, Failure> {
+    let route = Route {
+        each: vec![route_about(file.format)?],
+        all: None,
+    };
+    run(
+        &Work::aside(),
+        std::slice::from_ref(file),
+        &route,
+        &Job::default(),
+    )
+    .await
+    .map(|done| done.report)
+    .map_err(|(failure, _)| failure)
+}
+
+fn route_about(from: Id) -> Result<Vec<Hop>, Fault> {
+    formats::route(&[from], ABOUT, &Job::default(), &have())
+        .and_then(|mut r| r.each.pop())
+        .ok_or_else(|| Fault::from("Nothing here can read this."))
+}
+
+/// A picture's pixels, decoded once so that it can be written many times.
+pub struct Pixels {
+    from: Source,
+    hops: Vec<Hop>,
+}
+
+/// Decodes a picture as far as its route to `to` allows.
+pub async fn pixels(file: &Source, to: &str, job: &Job) -> Result<Pixels, Failure> {
+    let have = have();
+    let route = formats::route(&[file.format], to, job, &have)
+        .and_then(|mut r| r.each.pop())
+        .ok_or(Fault::Damaged)?;
+    let decode = formats::route(&[file.format], "raw", job, &have)
+        .and_then(|mut r| r.each.pop())
+        .ok_or(Fault::Damaged)?;
+    let whole = Route {
+        each: vec![decode],
+        all: None,
+    };
+    let done = run(&Work::aside(), std::slice::from_ref(file), &whole, job)
+        .await
+        .map_err(|(failure, _)| failure)?;
+    let raw = done.files.into_iter().next().ok_or(Fault::Damaged)?;
+    let last = route.last().ok_or(Fault::Damaged)?;
+    Ok(Pixels {
+        hops: vec![Hop {
+            from: "raw".into(),
+            ..last.clone()
+        }],
+        from: Source {
+            format: "raw",
+            file: raw.file,
+            name: file.name.clone(),
+        },
+    })
+}
+
+impl Pixels {
+    pub async fn write(&self, job: &Job) -> Result<Done, Failure> {
+        let route = Route {
+            each: vec![self.hops.clone()],
+            all: None,
+        };
+        run(
+            &Work::aside(),
+            std::slice::from_ref(&self.from),
+            &route,
+            job,
+        )
+        .await
+        .map_err(|(failure, _)| failure)
+    }
+}
+
+// ── What a page can read of a file itself ───────────────
+
+pub async fn samples(which: &str) -> Vec<web_sys::File> {
+    js::samples(which)
         .await
         .map(|list| {
             Array::from(&list)
@@ -279,4 +413,50 @@ pub async fn dropped(transfer: &web_sys::DataTransfer) -> Vec<web_sys::File> {
                 .collect()
         })
         .unwrap_or_default()
+}
+
+fn blob(value: &JsValue) -> Option<Held> {
+    value.dyn_ref::<web_sys::Blob>().cloned().map(Held::from)
+}
+
+/// A picture's width and height, and a copy no longer than `edge` when it is.
+pub async fn copy(picture: &Held, edge: u32) -> Option<([u32; 2], Option<Held>)> {
+    let more = Object::new();
+    set(&more, "edge", &edge.into());
+    set(&more, "type", &"image/webp".into());
+    let made = js::press("copy", picture.blob(), &more).await.ok()?;
+    let side = |key| get(&made, key).as_f64().map(|n| n as u32);
+    Some(([side("w")?, side("h")?], blob(&get(&made, "blob"))))
+}
+
+/// How alike two pictures look, from 0 to 1.
+pub async fn likeness(a: &Held, b: &Held) -> Option<f64> {
+    let more = Object::new();
+    set(&more, "other", b.blob());
+    js::press("like", a.blob(), &more).await.ok()?.as_f64()
+}
+
+pub async fn drawing(svg: &Held, edge: u32) -> Option<Held> {
+    blob(&js::drawing(svg.blob(), edge).await.ok()?)
+}
+
+fn read<T: serde::de::DeserializeOwned>(value: Result<JsValue, JsValue>) -> Option<T> {
+    let text = JSON::stringify(&value.ok()?).ok()?;
+    serde_json::from_str(&String::from(text)).ok()
+}
+
+pub async fn wave(sound: &Held) -> Option<(f64, Vec<f64>)> {
+    read(js::wave(sound.blob()).await)
+}
+
+pub async fn words(text: &Held, most: u32) -> Option<String> {
+    js::words(text.blob(), most).await.ok()?.as_string()
+}
+
+pub async fn leaf(html: &Held) -> Option<Vec<(String, String)>> {
+    read(js::leaf(html.blob()).await)
+}
+
+pub async fn rows(table: &Held) -> Option<Vec<Vec<String>>> {
+    read(js::rows(table.blob()).await)
 }

@@ -2,7 +2,10 @@
 // background workers, so that the page stays responsive, a batch uses several
 // cores, and a crash or a stop only costs one worker. Each engine is fetched
 // when a file first needs it, and compiled once for all of them.
-import { draw_svg, quick_to_show } from "./pixels.js";
+import { packs as fonts, samples as tries } from "./lists.js";
+import { drawing, halftone, hire, leaf, press, rows, seen, wave, words } from "./look.js";
+import { draw_svg } from "./pixels.js";
+import { plate, roll } from "./plates.js";
 import { raw } from "./port.js";
 import { can_listen, heard } from "./sound.js";
 
@@ -83,6 +86,7 @@ function spawn() {
     drop(slot, slot.up ? "crashed" : "unavailable");
   };
   worker.onmessage = ({ data: m }) => {
+    if (m.fetched) return void dispatchEvent(new CustomEvent("fetched", { detail: m.fetched }));
     slot.up = true;
     slot.size = m.memory ?? slot.size;
     if (m.step) slot.task?.hear?.(...m.step);
@@ -99,7 +103,9 @@ function spawn() {
 function next() {
   for (let i = 0; i < waiting.length; ) {
     const task = waiting[i];
-    if (task.heavy && pool.some((s) => s.task?.heavy)) {
+    // Previews take one worker at most while there is work to do.
+    const later = task.aside && waiting.some((t) => !t.aside) && pool.some((s) => s.task?.aside);
+    if (later || (task.heavy && pool.some((s) => s.task?.heavy))) {
       i++;
       continue;
     }
@@ -125,9 +131,10 @@ function next() {
   }
 }
 
-async function in_worker(id, message, heavy, hear) {
+async function in_worker(id, aside, message, heavy, hear) {
   return new Promise((resolve, reject) => {
-    waiting.push({ id, message, heavy, hear, resolve, reject });
+    // What the visitor is looking at comes before the queue.
+    waiting[aside ? "unshift" : "push"]({ id, aside, message, heavy, hear, resolve, reject });
     next();
   });
 }
@@ -167,7 +174,7 @@ async function drawn(file, about, hops, job) {
 /** Convert files along a route. Resolves to `{ files, reports }`. Rejects
  *  with `{ fault, file }`, "crashed", "missing" or "cancelled". */
 export async function run(task, hear) {
-  const { id, route, job } = task;
+  const { id, aside, route, job } = task;
   const files = [];
   const about = [];
   const each = [];
@@ -193,10 +200,10 @@ export async function run(task, hear) {
 
   const packs = {};
   for (;;) {
-    if (mine !== era || stopped.has(id)) throw "cancelled";
+    if ((mine !== era && !aside) || stopped.has(id)) throw "cancelled";
     const message = { files, about, route: { each, all: route.all }, job, engines, packs };
     try {
-      const done = inline ? await on_page(message, hear) : await in_worker(id, message, heavy, hear);
+      const done = inline ? await on_page(message, hear) : await in_worker(id, aside, message, heavy, hear);
       return { files: done.files, reports: [...reports, ...done.reports] };
     } catch (e) {
       if (e === "unavailable" && !inline) {
@@ -205,9 +212,9 @@ export async function run(task, hear) {
       }
       // Fonts and the like come once a file turns out to need them.
       const wanted = e?.fault ? (JSON.parse(e.fault).packs ?? []) : [];
-      const news = wanted.filter((n) => manifest.packs[n] && !packs[n]);
+      const news = wanted.filter((n) => fonts[n] && !packs[n]);
       if (!news.length) throw e;
-      await Promise.all(news.map(async (n) => (packs[n] = await fetched(manifest.packs[n].url))));
+      await Promise.all(news.map(async (n) => (packs[n] = await fetched(fonts[n]))));
     }
   }
 }
@@ -222,11 +229,11 @@ async function fetched(url) {
   throw "missing";
 }
 
-/** Stop one conversion, or all of them. */
+/** Stop one conversion, or all of them. Previews carry on. */
 export function cancel(id) {
   if (id === undefined) era++;
   else stopped.add(id);
-  const ours = (task) => id === undefined || task.id === id;
+  const ours = (task) => (id === undefined ? !task.aside : task.id === id);
   for (const task of waiting.filter(ours)) {
     waiting.splice(waiting.indexOf(task), 1);
     task.reject("cancelled");
@@ -234,34 +241,6 @@ export function cancel(id) {
   for (const slot of [...pool]) {
     if (slot.task && ours(slot.task)) drop(slot, "cancelled");
   }
-}
-
-/** Every file in a drop, looking inside folders. Entries have to be taken
- *  before the first await: the DataTransfer is emptied after the event. */
-export async function dropped(transfer) {
-  const roots = [...transfer.items]
-    .filter((i) => i.kind === "file")
-    .map((i) => ({ entry: i.webkitGetAsEntry?.(), file: i.getAsFile() }));
-  const files = [];
-  const walk = async (entry) => {
-    if (entry.isFile) {
-      if (entry.name.startsWith(".")) return;
-      files.push(await new Promise((ok, no) => entry.file(ok, no)));
-      return;
-    }
-    const reader = entry.createReader();
-    for (;;) {
-      // Directories are read in chunks until one comes back empty.
-      const batch = await new Promise((ok, no) => reader.readEntries(ok, no));
-      if (!batch.length) break;
-      for (const child of batch) await walk(child).catch(() => {});
-    }
-  };
-  for (const { entry, file } of roots) {
-    if (entry?.isDirectory) await walk(entry).catch(() => {});
-    else if (file) files.push(file);
-  }
-  return files;
 }
 
 /** Keep the app on this device so that it opens without a connection. The
@@ -290,11 +269,59 @@ export async function keep_offline() {
   }
 }
 
-/** Say so when the app can't start, in place of "Loading…" for ever. */
-function failed() {
-  const line = document.querySelector("#boot [role=status]");
-  if (line) line.textContent = "The converter didn’t load. Check your connection, then reload the page.";
+/** Stop filling the offline copy while there are files to work on, so that
+ *  the list of requests holds only what they needed. */
+export function working(on) {
+  dispatchEvent(new Event(on ? "added" : "cleared"));
+  navigator.serviceWorker?.controller?.postMessage({ fill: !on });
 }
 
-globalThis.transfigure = { have, lanes, warm, run, cancel, dropped, keep_offline, quick_to_show };
-import(manifest.app.js).then((app) => app.default({ module_or_path: manifest.app.wasm })).catch(failed);
+/** Files to try the converter with. */
+export async function samples(which) {
+  return Promise.all(
+    tries[which].map(async ([name, url]) => {
+      const blob = await (await fetch(url)).blob();
+      return new File([blob], name, { type: blob.type });
+    }),
+  );
+}
+
+/** The app's code, counted as it arrives. */
+async function arriving(url, bytes) {
+  const res = await fetch(url);
+  if (!res.ok || !/wasm/.test(res.headers.get("content-type"))) throw new Error("not the app");
+  let got = 0;
+  const counted = res.body.pipeThrough(
+    new TransformStream({
+      transform(part, on) {
+        early.load(Math.min(1, (got += part.length) / bytes));
+        on.enqueue(part);
+      },
+    }),
+  );
+  return new Response(counted, { headers: { "content-type": "application/wasm" } });
+}
+
+async function start() {
+  try {
+    early.load(0);
+    const [app, wasm] = await Promise.all([import(manifest.app.js), arriving(manifest.app.wasm, manifest.app.bytes)]);
+    await app.default({ module_or_path: wasm });
+  } catch (e) {
+    console.warn(e);
+    early.load(-1);
+  }
+}
+
+const idle = globalThis.requestIdleCallback ?? ((f) => setTimeout(f, 500));
+globalThis.transfigure = {
+  have, lanes, warm, run, cancel, keep_offline, working, samples,
+  drawing, halftone, leaf, plate, press, roll, rows, seen, wave, words,
+};
+early.retry = start;
+start().then(() =>
+  idle(() => {
+    hire();
+    if (!pool.length && !inline) spawn();
+  }),
+);

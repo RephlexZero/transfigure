@@ -1,611 +1,1522 @@
-use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use std::rc::Rc;
+//! What the page knows, and what follows from it. The files themselves are
+//! elsewhere, so nothing here needs a browser and all of it can be tested.
 
-use leptos::prelude::*;
-use web_sys::js_sys;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
-use formats::{Failure, Id, Job, Options, Sniffed, names};
+use formats::{
+    Details, Engines, Failure, Fault, Id, Job, Kind, Options, Own, Paper, PaperSize, PaperTurn,
+    Report, Shape, Sniffed, format,
+};
 
-use crate::engine::{self, Held, Made, Source};
-use crate::types::{BatchFile, FileStatus, FileView, Phase, Trouble};
-use crate::utils::{Category, category_of, download, load_pref, mime_type_for, save_pref};
+use crate::words::{self, Fix, counted, size, split};
 
-/// Archive formats for saving a batch: (value, label).
-pub const ARCHIVE_FORMATS: [(&str, &str); 4] = [
+pub type FileId = u32;
+/// Formats and how many files can become each, and the one all of them have.
+pub type Common = (Vec<(Id, usize)>, Option<Id>);
+
+#[derive(Clone, PartialEq, Debug)]
+pub struct Outcome {
+    /// Without folders.
+    pub names: Vec<String>,
+    pub size: usize,
+    pub report: Report,
+    pub ms: u32,
+    /// What it was encoded with, once that was adjusted by hand.
+    pub quality: Option<u8>,
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub enum Phase {
+    Ready,
+    Converting,
+    Done(Arc<Outcome>),
+    /// It is part of the one PDF.
+    Bound,
+    Failed(Failure),
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub struct File {
+    pub id: FileId,
+    /// With the folders it came in.
+    pub path: Arc<str>,
+    pub size: usize,
+    pub format: Option<Id>,
+    /// What it was recognised as, when that can't be read.
+    pub refused: Option<&'static str>,
+    pub formats: Vec<Id>,
+    pub target: Option<Id>,
+    pub phase: Phase,
+    /// Convert what there is of a file that was cut short.
+    pub partial: bool,
+    pub saved: bool,
+    /// How long it will probably take, in milliseconds.
+    pub est: u32,
+    /// Width and height, or length in seconds, once known.
+    pub dim: Option<[u32; 2]>,
+    pub seconds: Option<f64>,
+    /// How alike the original and the result look, once compared.
+    pub like: Option<f64>,
+}
+
+impl File {
+    pub fn base(&self) -> &str {
+        split(&self.path).0
+    }
+
+    /// The ending it came with, `.heic`.
+    pub fn ending(&self) -> &str {
+        split(&self.path).1
+    }
+
+    /// The ending as this page writes it: `.jpg` for a `.jpeg` too.
+    pub fn end(&self) -> String {
+        match (self.format, self.ending()) {
+            (Some(id), _) => format!(".{id}"),
+            (None, "") => ".?".into(),
+            (None, end) => end.to_lowercase(),
+        }
+    }
+
+    pub fn done(&self) -> Option<&Arc<Outcome>> {
+        match &self.phase {
+            Phase::Done(outcome) => Some(outcome),
+            _ => None,
+        }
+    }
+
+    fn is_ready(&self) -> bool {
+        self.phase == Phase::Ready && self.target.is_some()
+    }
+
+    fn waits(&self) -> bool {
+        matches!(self.phase, Phase::Ready | Phase::Converting)
+    }
+
+    pub fn failure(&self) -> Option<&Failure> {
+        match &self.phase {
+            Phase::Failed(why) => Some(why),
+            _ => None,
+        }
+    }
+
+    pub fn trouble(&self) -> Option<words::Trouble> {
+        let why = self.failure()?;
+        Some(words::explain(
+            why,
+            &self.ending().to_lowercase(),
+            self.target.unwrap_or_default(),
+        ))
+    }
+
+    pub fn kind(&self) -> Option<Kind> {
+        format(self.format?).map(|f| f.kind)
+    }
+
+    fn is_picture(&self) -> bool {
+        self.kind() == Some(Kind::Image)
+    }
+
+    /// The facts under its name: 2.3 MB, 4032 by 3024.
+    pub fn facts(&self) -> String {
+        let mut facts = size(self.size);
+        if let Some([w, h]) = self.dim {
+            facts += &format!(", {w} by {h}");
+        }
+        if let Some(seconds) = self.seconds {
+            facts += &format!(", {}", words::lasting(seconds));
+        }
+        facts
+    }
+}
+
+/// Files that share a row: one, or three and more of a format.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
+pub enum Key {
+    File(FileId),
+    Group(Id),
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub struct Item {
+    pub key: Key,
+    pub files: Vec<FileId>,
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub struct Settings {
+    pub quality: u8,
+    /// Longest side in pixels; 0 keeps the size.
+    pub edge: u32,
+    /// Most bytes for each file; 0 is no limit.
+    pub limit: u64,
+    pub details: Details,
+    pub bind: bool,
+    pub paper: Paper,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            quality: 85,
+            edge: 0,
+            limit: 0,
+            details: Details::Useful,
+            bind: true,
+            paper: Paper::default(),
+        }
+    }
+}
+
+pub const ARCHIVES: [(&str, &str); 5] = [
     ("zip", ".zip"),
     ("tar.gz", ".tar.gz"),
     ("tar.xz", ".tar.xz"),
     ("7z", ".7z"),
+    ("files", "Separate files"),
 ];
 
-/// Conversions that take a quality setting (for MP3 it sets the bitrate).
-/// WebP is lossless unless the picture was already a lossy photo.
-fn uses_quality(ext: &str, target: &str) -> bool {
-    match target {
-        "webp" => matches!(ext, "jpg" | "heic" | "avif"),
-        _ => matches!(target, "jpg" | "jpeg" | "avif" | "mp3"),
-    }
+#[derive(Clone, PartialEq, Debug)]
+pub struct State {
+    pub files: Vec<File>,
+    pub shown: Option<Key>,
+    /// Someone picked what is on the poster, so it stays.
+    pub chosen: bool,
+    pub running: bool,
+    /// Finished and all, for the run in progress.
+    pub run: (usize, usize),
+    /// It is taking twice as long as it should.
+    pub slow: bool,
+    /// How far the one file is, where its engine says.
+    pub step: Option<f64>,
+    pub set: Settings,
+    pub suggestion: Option<(Key, Id)>,
+    pub open: BTreeSet<Id>,
+    pub adjusting: bool,
+    pub picking: bool,
+    /// The one PDF made from every picture.
+    pub bound: Option<Arc<Outcome>>,
+    pub archive: &'static str,
+    pub packing: bool,
+    /// How many files could be brought back after clearing.
+    pub cleared: usize,
 }
 
-/// Longest side offered when resizing images: (pixels, label). 0 keeps size.
-pub const EDGE_SIZES: [(u32, &str); 6] = [
-    (0, "Original size"),
-    (3840, "3840 px"),
-    (2560, "2560 px"),
-    (1920, "1920 px"),
-    (1280, "1280 px"),
-    (640, "640 px"),
-];
-
-/// Whether the longest-side limit does anything for this conversion.
-fn is_resizable(ext: &str, target: &str) -> bool {
-    category_of(ext) == Category::Image && target != "base64"
-}
-
-/// Conversion settings shared by the whole batch.
-#[derive(Clone, Copy, PartialEq, Debug)]
-pub struct Settings {
-    pub quality: u8,
-    pub max_edge: u32,
-}
-
-/// Totals for the whole batch, recomputed once per change.
-#[derive(Clone, Copy, PartialEq, Default, Debug)]
-pub struct Stats {
-    pub count: usize,
-    pub total_size: usize,
-    /// Files with a target that haven't been converted yet.
-    pub ready: usize,
-    pub done: usize,
-    pub failed: usize,
-    pub output_size: usize,
-    /// Some file targets a lossy format, so the quality control matters.
-    pub lossy: bool,
-    /// Some file becomes an image, so the size control matters.
-    pub resizable: bool,
-}
-
-/// The file batch and everything done to it. Copyable handle shared through
-/// context, so the list, viewer and format finder all see one state.
-#[derive(Clone, Copy)]
-pub struct Batch {
-    files: RwSignal<Vec<BatchFile>>,
-    next_id: StoredValue<usize>,
-    focused: RwSignal<Option<usize>>,
-    pub converting: RwSignal<bool>,
-    /// (finished, total) for the run in progress.
-    pub progress: RwSignal<(usize, usize)>,
-    pub settings: RwSignal<Settings>,
-    /// Last output chosen for each input format, used for new files.
-    preferred: StoredValue<BTreeMap<String, String>>,
-    /// Bumped by every start and cancel, so stale work can tell it is stale.
-    run: StoredValue<u32>,
-    /// An archive is being built.
-    pub packing: RwSignal<bool>,
-    /// Finished files that have been saved, so leaving can warn about others.
-    saved: StoredValue<BTreeSet<usize>>,
-    pub notice: RwSignal<Option<String>>,
-    pub archive: RwSignal<&'static str>,
-    pub views: Memo<Vec<FileView>>,
-    /// The file the viewer shows: the focused one, else the first.
-    pub shown: Memo<Option<FileView>>,
-    pub stats: Memo<Stats>,
-    /// Output formats every file supports, for "set all to". Empty for a
-    /// single file, where it would duplicate the file's own picker.
-    pub common_formats: Memo<Vec<&'static str>>,
-    /// The target every file shares, if they all agree.
-    pub uniform_target: Memo<Option<String>>,
-}
-
-impl Batch {
-    pub fn new() -> Self {
-        let files = RwSignal::new(Vec::<BatchFile>::new());
-        let focused = RwSignal::new(None::<usize>);
-
-        let views = Memo::new(move |_| {
-            files.with(|list| {
-                list.iter()
-                    .enumerate()
-                    .map(|(i, f)| FileView::from_file(i + 1, f))
-                    .collect::<Vec<_>>()
-            })
-        });
-        let shown = Memo::new(move |_| {
-            views.with(|v| {
-                focused
-                    .get()
-                    .and_then(|id| v.iter().find(|f| f.id == id))
-                    .or_else(|| v.first())
-                    .cloned()
-            })
-        });
-        let stats = Memo::new(move |_| {
-            views.with(|v| {
-                let mut s = Stats {
-                    count: v.len(),
-                    ..Stats::default()
-                };
-                for f in v {
-                    s.total_size += f.size;
-                    if let Some(t) = f.target.as_deref() {
-                        s.lossy |= uses_quality(&f.ext, t);
-                        s.resizable |= is_resizable(&f.ext, t);
-                    }
-                    match &f.phase {
-                        Phase::Pending if f.target.is_some() => s.ready += 1,
-                        Phase::Done { out_size, .. } => {
-                            s.done += 1;
-                            s.output_size += out_size;
-                        }
-                        Phase::Failed(_) => s.failed += 1,
-                        _ => {}
-                    }
-                }
-                s
-            })
-        });
-        let common_formats = Memo::new(move |_| {
-            views.with(|v| {
-                if v.len() < 2 {
-                    return Vec::new();
-                }
-                let mut common = v[0].formats.clone();
-                for f in &v[1..] {
-                    common.retain(|c| f.formats.contains(c));
-                }
-                common
-            })
-        });
-        let uniform_target = Memo::new(move |_| {
-            views.with(|v| {
-                let first = v.first()?.target.clone()?;
-                v.iter()
-                    .all(|f| f.target.as_deref() == Some(first.as_str()))
-                    .then_some(first)
-            })
-        });
-
+impl Default for State {
+    fn default() -> Self {
         Self {
-            files,
-            next_id: StoredValue::new(0),
-            focused,
-            converting: RwSignal::new(false),
-            progress: RwSignal::new((0, 0)),
-            settings: RwSignal::new(Settings {
-                quality: load_pref("quality")
-                    .and_then(|v| v.parse().ok())
-                    .filter(|q| (10..=100).contains(q))
-                    .unwrap_or(85),
-                max_edge: 0,
-            }),
-            preferred: StoredValue::new(
-                load_pref("outputs")
-                    .and_then(|v| serde_json::from_str(&v).ok())
-                    .unwrap_or_default(),
-            ),
-            run: StoredValue::new(0),
-            packing: RwSignal::new(false),
-            saved: StoredValue::new(BTreeSet::new()),
-            notice: RwSignal::new(None),
-            archive: RwSignal::new(
-                load_pref("archive")
-                    .and_then(|v| ARCHIVE_FORMATS.iter().find(|(f, _)| *f == v))
-                    .map_or("zip", |(f, _)| f),
-            ),
-            views,
-            shown,
-            stats,
-            common_formats,
-            uniform_target,
+            files: Vec::new(),
+            shown: None,
+            chosen: false,
+            running: false,
+            run: (0, 0),
+            slow: false,
+            step: None,
+            set: Settings::default(),
+            suggestion: None,
+            open: BTreeSet::new(),
+            adjusting: false,
+            picking: false,
+            bound: None,
+            archive: "zip",
+            packing: false,
+            cleared: 0,
         }
     }
+}
 
+/// Things a button or a link does.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Act {
+    Choose,
+    Folder,
+    Samples,
+    Convert,
+    Stop,
+    Save(FileId),
+    SaveDone,
+    SaveBound,
+    StartAgain,
+    BringBack,
+    ShowFailed,
+    KeepTop(FileId),
+    Again(FileId),
+    NoLimit,
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub enum Title {
+    /// As the page came.
+    Start,
+    Name {
+        base: String,
+        end: String,
+        /// The ending it had, once it has a new one.
+        was: Option<String>,
+    },
+    Words(String),
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Look {
+    Act,
+    Busy,
+    Save,
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub struct Head {
+    pub title: Title,
+    /// Nothing on the first screen, where the page has its own.
+    pub facts: Option<String>,
+    pub look: Look,
+    pub label: Option<String>,
+    /// The part of the label that only a narrow screen has room for.
+    pub nth: Option<String>,
+    pub aria: Option<String>,
+    pub act: Act,
+    pub links: Vec<(String, Act)>,
+    pub archives: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Ink {
+    Plain,
+    Strong,
+    Have,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+pub enum Offer {
+    Choose,
+    Take,
+    #[default]
+    Nothing,
+}
+
+/// One row of the list.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Row {
+    pub base: String,
+    pub end: String,
+    /// The ending is the new one.
+    pub got: bool,
+    pub title: String,
+    /// What it is called in the names of its controls.
+    pub called: String,
+    pub phase: &'static str,
+    pub meta: Vec<(Ink, String)>,
+    pub offer: Offer,
+    pub target: Option<Id>,
+    pub formats: Vec<Id>,
+    /// Size before and after as shares of the larger, and files finished.
+    pub was: f64,
+    pub now: f64,
+    pub share: f64,
+    pub est: u32,
+    pub fixes: Vec<(String, Act)>,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Pick {
+    Edge,
+    Quality,
+    Details,
+    Bind,
+    Paper,
+    Turn,
+    Margin,
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub enum Piece {
+    Text(&'static str),
+    Pick(Pick),
+    Limit,
+    NoLimit,
+}
+
+/// Formats that take a quality. A .webp made from exact pixels stays exact.
+pub fn uses_quality(from: Id, to: Id) -> bool {
+    match to {
+        "webp" => matches!(from, "jpg" | "heic" | "avif" | "webp"),
+        _ => matches!(to, "jpg" | "avif" | "mp3"),
+    }
+}
+
+/// Formats that can be held to a size.
+pub fn takes_limit(from: Id, to: Id) -> bool {
+    let picture = format(from).is_some_and(|f| f.kind == Kind::Image);
+    picture && matches!(to, "jpg" | "webp" | "avif" | "pdf")
+}
+
+fn keeps_details(from: Id, to: Id) -> bool {
+    matches!(from, "jpg" | "heic" | "webp" | "png" | "tiff")
+        && matches!(to, "jpg" | "webp" | "png" | "avif")
+}
+
+impl State {
     pub fn is_empty(&self) -> bool {
-        self.stats.with(|s| s.count == 0)
+        self.files.is_empty()
     }
 
-    /// Ids in queue order, for keyed lists.
-    pub fn ids(&self) -> Vec<usize> {
-        self.views.with(|v| v.iter().map(|f| f.id).collect())
+    pub fn alone(&self) -> bool {
+        self.files.len() == 1
     }
 
-    pub fn view_of(&self, id: usize) -> Option<FileView> {
-        self.views.with(|v| v.iter().find(|f| f.id == id).cloned())
+    pub fn file(&self, id: FileId) -> Option<&File> {
+        let at = self.files.binary_search_by_key(&id, |f| f.id).ok()?;
+        self.files.get(at)
     }
 
-    pub fn shown_id(&self) -> Option<usize> {
-        self.shown.with(|s| s.as_ref().map(|f| f.id))
+    pub fn file_mut(&mut self, id: FileId) -> Option<&mut File> {
+        let at = self.files.binary_search_by_key(&id, |f| f.id).ok()?;
+        self.files.get_mut(at)
     }
 
-    pub fn focus(&self, id: usize) {
-        self.focused.set(Some(id));
-    }
-
-    /// The output to start `ext` with: the last one chosen for it, else its
-    /// most useful one.
-    fn default_target(&self, format: Option<Id>, formats: &[&'static str]) -> Option<String> {
-        // Wrapping a file nobody can read is a choice, not a default.
-        let format = format?;
-        let chosen = self.preferred.with_value(|p| p.get(format).cloned());
-        chosen
-            .filter(|c| formats.contains(&c.as_str()))
-            .or_else(|| formats::first(format, &engine::have()).map(String::from))
-    }
-
-    /// Remember an output choice for files of this type.
-    pub fn prefer(&self, ext: &str, target: &str) {
-        // Files of unknown types only ever have the one choice.
-        if ext.is_empty() {
-            return;
-        }
-        self.preferred.update_value(|p| {
-            p.insert(ext.to_string(), target.to_string());
+    /// Adds a file with the output it most likely needs. A file that can't be
+    /// read has none: writing it as text is a choice, never assumed.
+    pub fn add(
+        &mut self,
+        id: FileId,
+        path: &str,
+        bytes: usize,
+        seen: Sniffed,
+        wanted: Option<&str>,
+        have: &Engines,
+    ) {
+        let format = seen.id.filter(|_| seen.refuse.is_none());
+        let formats = formats::outputs(format.unwrap_or_default(), have);
+        let target = format.and_then(|id| {
+            let wanted = formats.iter().find(|f| Some(**f) == wanted);
+            wanted.copied().or_else(|| formats::first(id, have))
         });
-        let json = self
-            .preferred
-            .with_value(|p| serde_json::to_string(p).unwrap_or_default());
-        save_pref("outputs", &json);
+        let failed = bytes == 0 && !matches!(format, Some("txt" | "md" | "html"));
+        self.files.push(File {
+            id,
+            path: path.into(),
+            size: bytes,
+            format,
+            refused: seen.refuse,
+            formats,
+            target,
+            phase: match failed {
+                true => Phase::Failed(Fault::Empty.into()),
+                false => Phase::Ready,
+            },
+            partial: false,
+            saved: false,
+            est: 0,
+            dim: None,
+            seconds: None,
+            like: None,
+        });
+        self.unbind();
     }
 
-    pub fn set_archive(&self, format: &str) {
-        if let Some((fmt, _)) = ARCHIVE_FORMATS.iter().find(|(f, _)| *f == format) {
-            self.archive.set(fmt);
-            save_pref("archive", fmt);
-        }
-    }
-
-    /// Change quality; finished files it affects go back in the queue.
-    pub fn set_quality(&self, quality: u8) {
-        self.settings.update(|s| s.quality = quality);
-        save_pref("quality", &quality.to_string());
-        self.requeue(uses_quality);
-    }
-
-    /// Change the size limit; finished images go back in the queue.
-    pub fn set_max_edge(&self, max_edge: u32) {
-        self.settings.update(|s| s.max_edge = max_edge);
-        self.requeue(is_resizable);
-    }
-
-    fn requeue(&self, affected: impl Fn(&str, &str) -> bool) {
-        self.files.update(|list| {
-            for f in list.iter_mut() {
-                if f.status.is_finished()
-                    && f.target
-                        .as_deref()
-                        .is_some_and(|t| affected(f.format.unwrap_or_default(), t))
-                {
-                    f.status = FileStatus::Pending;
-                }
+    /// Back to separate files, because something about them changed.
+    fn unbind(&mut self) {
+        self.bound = None;
+        for file in &mut self.files {
+            if file.phase == Phase::Bound {
+                file.phase = Phase::Ready;
             }
-        });
+        }
     }
 
-    /// Queue new files, each defaulting to its most useful output, and
-    /// show the first of them.
-    pub fn add(&self, new_files: Vec<(String, Held, Sniffed)>) {
-        let mut first_new = None;
-        self.files.update(|list| {
-            for (name, file, seen) in new_files {
-                let format = seen.id;
-                let formats = formats::outputs(format.unwrap_or_default(), &engine::have());
-                let id = self.next_id.get_value();
-                self.next_id.set_value(id + 1);
-                first_new.get_or_insert(id);
-                list.push(BatchFile {
-                    id,
-                    size: file.size(),
-                    file,
-                    target: self.default_target(format, &formats),
-                    formats,
-                    format,
-                    refused: seen.refuse,
-                    name,
-                    status: FileStatus::Pending,
-                });
+    pub fn remove(&mut self, ids: &[FileId]) {
+        self.files.retain(|f| !ids.contains(&f.id));
+        self.unbind();
+        self.settle();
+    }
+
+    pub fn items(&self) -> Vec<Item> {
+        let mut by: BTreeMap<Id, Vec<FileId>> = BTreeMap::new();
+        for file in &self.files {
+            by.entry(file.format.unwrap_or_default())
+                .or_default()
+                .push(file.id);
+        }
+        let mut items = Vec::new();
+        for file in &self.files {
+            let id = file.format.unwrap_or_default();
+            match by.get_mut(id) {
+                Some(all) if all.len() >= 3 => items.push(Item {
+                    key: Key::Group(id),
+                    files: std::mem::take(all),
+                }),
+                // The group has its row already.
+                Some(all) if all.is_empty() => {}
+                _ => items.push(Item {
+                    key: Key::File(file.id),
+                    files: vec![file.id],
+                }),
             }
-        });
-        if first_new.is_some() {
-            self.focused.set(first_new);
+        }
+        items
+    }
+
+    /// The files behind a row or on the poster.
+    pub fn members(&self, key: Key) -> Vec<&File> {
+        match key {
+            Key::File(id) => self.file(id).into_iter().collect(),
+            Key::Group(id) => self
+                .files
+                .iter()
+                .filter(|f| f.format.unwrap_or_default() == id)
+                .collect(),
         }
     }
 
-    pub fn remove(&self, id: usize) {
-        self.files.update(|list| list.retain(|f| f.id != id));
-        if self.focused.get_untracked() == Some(id) {
-            self.focused.set(None);
+    /// What the poster starts with: the most pictures, else the first file.
+    pub fn lead(&self) -> Option<Key> {
+        let items = self.items();
+        let pictures = |i: &&Item| matches!(i.key, Key::Group(id) if format(id).is_some_and(|f| f.kind == Kind::Image));
+        let most = items
+            .iter()
+            .filter(pictures)
+            .rev()
+            .max_by_key(|i| i.files.len());
+        most.or(items.first()).map(|i| i.key)
+    }
+
+    /// Keeps the poster on something that is still there.
+    pub fn settle(&mut self) {
+        let there = |key: Key| match key {
+            Key::File(id) => self.file(id).is_some(),
+            Key::Group(_) => self.items().iter().any(|i| i.key == key),
+        };
+        let kept = self.shown.is_some_and(there);
+        let follows = self.suggestion.is_some_and(|(key, _)| there(key));
+        if !kept {
+            self.shown = self.lead();
+            self.chosen = false;
+        }
+        if !follows {
+            self.suggestion = None;
         }
     }
 
-    pub fn clear(&self) {
-        self.cancel();
-        self.notice.set(None);
-        self.files.set(Vec::new());
-        self.focused.set(None);
+    /// Every picture becomes one PDF.
+    pub fn binding(&self) -> bool {
+        let pictures = |f: &File| f.is_picture() && f.target == Some("pdf");
+        self.set.bind && self.files.len() > 1 && self.files.iter().all(pictures)
     }
 
-    pub fn set_target(&self, id: usize, target: String) {
-        self.files.update(|list| {
-            if let Some(f) = list.iter_mut().find(|f| f.id == id) {
-                self.prefer(f.format.unwrap_or_default(), &target);
-                f.target = Some(target);
-                // A finished file goes back to pending so it can be redone.
-                if f.status.is_finished() {
-                    f.status = FileStatus::Pending;
-                }
+    /// Makes finished files that `touched` names wait again.
+    pub fn redo(&mut self, touched: impl Fn(&File) -> bool) {
+        for file in &mut self.files {
+            if matches!(file.phase, Phase::Done(_) | Phase::Bound) && touched(file) {
+                file.phase = Phase::Ready;
+                file.like = None;
+                file.saved = false;
             }
-        });
-    }
-
-    pub fn set_all_targets(&self, target: String) {
-        self.files.update(|list| {
-            for f in list.iter_mut() {
-                if f.formats.contains(&target.as_str()) {
-                    self.prefer(f.format.unwrap_or_default(), &target);
-                    f.target = Some(target.clone());
-                    if f.status.is_finished() {
-                        f.status = FileStatus::Pending;
-                    }
-                }
-            }
-        });
-    }
-
-    /// Convert one file that failed once more.
-    pub fn try_again(&self, id: usize) {
-        self.convert(vec![id]);
-    }
-
-    /// Convert everything queued, several files at once where the device has
-    /// the cores for it.
-    pub fn convert_all(&self) {
-        let queue: Vec<usize> = self.files.with_untracked(|list| {
-            list.iter()
-                .filter(|f| f.target.is_some() && f.status == FileStatus::Pending)
-                .map(|f| f.id)
-                .collect()
-        });
-        self.convert(queue);
-    }
-
-    fn convert(&self, queue: Vec<usize>) {
-        if queue.is_empty() || self.converting.get_untracked() {
-            return;
         }
-        let run = self.run.get_value() + 1;
-        self.run.set_value(run);
-        self.converting.set(true);
-        self.progress.set((0, queue.len()));
-
-        let batch = *self;
-        let settings = self.settings.get_untracked();
-        let lanes = engine::lanes().min(queue.len());
-        let queue = Rc::new(RefCell::new(VecDeque::from(queue)));
-        let open_lanes = Rc::new(Cell::new(lanes));
-
-        for _ in 0..lanes {
-            let (queue, open_lanes) = (queue.clone(), open_lanes.clone());
-            wasm_bindgen_futures::spawn_local(async move {
-                loop {
-                    let next = queue.borrow_mut().pop_front();
-                    let Some(id) = next else { break };
-                    batch.convert_one(id, settings, run).await;
-                    if batch.run.get_value() != run {
-                        return; // cancelled
-                    }
-                    batch.progress.update(|p| p.0 += 1);
-                }
-                open_lanes.set(open_lanes.get() - 1);
-                if open_lanes.get() == 0 {
-                    batch.converting.set(false);
-                }
-            });
+        if self.files.iter().any(|f| f.phase == Phase::Ready) {
+            self.unbind();
         }
+        self.adjusting = false;
     }
 
-    async fn convert_one(&self, id: usize, settings: Settings, run: u32) {
-        let Some((source, to)) = self.files.with_untracked(|list| {
-            let f = list.iter().find(|f| f.id == id)?;
-            let source = Source {
-                name: f.name.clone(),
-                // Any file can be written as text, whatever it is.
-                format: f.format.unwrap_or("bin"),
-                file: f.file.clone(),
+    /// Gives files a format; those that can't become it keep theirs.
+    pub fn retarget(&mut self, ids: &[FileId], to: Id) -> usize {
+        let mut changed = 0;
+        for id in ids {
+            let Some(file) = self.file_mut(*id) else {
+                continue;
             };
-            Some((source, f.target.clone()?))
-        }) else {
-            return; // removed while the batch was running
-        };
-        self.set_status(id, FileStatus::Converting);
-
-        let from = source.format;
-        let resized = is_resizable(from, &to) && settings.max_edge > 0;
-        let job = Job {
-            options: Options {
-                quality: uses_quality(from, &to).then_some(settings.quality),
-                max_edge: resized.then_some(settings.max_edge),
-                ..Options::default()
-            },
-            ..Job::default()
-        };
-        let started = js_sys::Date::now();
-        let result = engine::convert(id, &[source], &to, job).await;
-        if self.run.get_value() != run {
-            return;
+            if !file.formats.contains(&to) {
+                continue;
+            }
+            changed += 1;
+            let failed = matches!(&file.phase, Phase::Failed(why) if *why != Fault::Empty.into());
+            if file.target != Some(to) || failed {
+                file.target = Some(to);
+                if !matches!(file.phase, Phase::Failed(_)) || failed {
+                    file.phase = Phase::Ready;
+                }
+                file.like = None;
+                file.saved = false;
+            }
         }
-        let elapsed_ms = (js_sys::Date::now() - started).max(0.0) as u32;
-        let status = match result {
-            Ok(done) => FileStatus::Done {
-                files: done.files.into(),
-                notes: done.report.notes.iter().map(|n| n.words()).collect(),
-                elapsed_ms,
-            },
-            Err(Failure::Cancelled) => FileStatus::Pending,
-            Err(e) => FileStatus::Error(Trouble {
-                words: e.words(),
-                again: matches!(e, Failure::Missing | Failure::Crashed),
-            }),
-        };
-        self.set_status(id, status);
+        if changed > 0 {
+            self.unbind();
+        }
+        self.adjusting = false;
+        self.suggestion = None;
+        changed
     }
 
-    /// Stop the run in progress. Finished files keep their results.
-    pub fn cancel(&self) {
-        self.run.update_value(|r| *r += 1);
-        engine::cancel();
-        self.files.update(|list| {
-            for f in list.iter_mut() {
-                if f.status == FileStatus::Converting {
-                    f.status = FileStatus::Pending;
-                }
-            }
-        });
-        self.converting.set(false);
+    /// Other files that could follow after one row was given `to`.
+    pub fn followers(&self, key: Key, to: Id) -> Vec<FileId> {
+        let mine = self.members(key);
+        let Some(kind) = mine.first().and_then(|f| f.kind()) else {
+            return Vec::new();
+        };
+        self.files
+            .iter()
+            .filter(|f| f.kind() == Some(kind) && f.target != Some(to))
+            .filter(|f| f.formats.contains(&to) && !mine.iter().any(|m| m.id == f.id))
+            .map(|f| f.id)
+            .collect()
+    }
+
+    pub fn suggested(&self) -> Option<(Key, String)> {
+        let (key, to) = self.suggestion?;
+        let rest = self.followers(key, to);
+        let noun = formats::noun(self.members(key).first()?.format?);
+        (!rest.is_empty()).then(|| {
+            let others = counted(rest.len(), noun);
+            (key, format!("Use .{to} for the other {others}"))
+        })
+    }
+
+    /// What a file is converted with.
+    pub fn job(&self, file: &File) -> Job {
+        let (from, Some(to)) = (file.format.unwrap_or("bin"), file.target) else {
+            return Job::default();
+        };
+        let set = &self.set;
+        let picture = file.is_picture() && !matches!(to, "base64" | "bin");
+        let options = Options {
+            quality: uses_quality(from, to).then_some(set.quality),
+            max_edge: (picture && to != "pdf" && set.edge > 0).then_some(set.edge),
+            max_bytes: (set.limit > 0 && takes_limit(from, to)).then_some(set.limit),
+            details: set.details,
+            paper: set.paper.clone(),
+            shape: Shape::Each,
+            ..Options::default()
+        };
+        let own = vec![Own {
+            accept_partial: file.partial,
+            ..Own::default()
+        }];
+        Job {
+            options,
+            own,
+            ..Job::default()
+        }
+    }
+
+    pub fn waiting(&self) -> Vec<FileId> {
+        let ready = self.files.iter().filter(|f| f.is_ready());
+        ready.map(|f| f.id).collect()
+    }
+
+    fn done_files(&self) -> impl Iterator<Item = &File> {
+        self.files.iter().filter(|f| f.done().is_some())
     }
 
     /// Whether leaving the page now would lose work.
-    pub fn has_unsaved(&self) -> bool {
-        self.converting.get_untracked()
-            || self.files.with_untracked(|list| {
-                list.iter().any(|f| {
-                    matches!(f.status, FileStatus::Done { .. })
-                        && !self.saved.with_value(|s| s.contains(&f.id))
-                })
-            })
+    pub fn unsaved(&self) -> bool {
+        let made = |f: &File| matches!(f.phase, Phase::Done(_) | Phase::Bound) && !f.saved;
+        self.running || self.files.iter().any(made)
     }
 
-    fn set_status(&self, id: usize, status: FileStatus) {
-        self.saved.update_value(|s| {
-            s.remove(&id);
-        });
-        self.files.update(|list| {
-            if let Some(f) = list.iter_mut().find(|f| f.id == id) {
-                f.status = status;
+    // ── The title, the button and the links ─────────────
+
+    pub fn head(&self) -> Head {
+        let again = || ("Start again".to_string(), Act::StartAgain);
+        let more = || ("Add files".to_string(), Act::Choose);
+        let mut head = Head {
+            title: Title::Start,
+            facts: None,
+            look: Look::Act,
+            label: None,
+            nth: None,
+            aria: None,
+            act: Act::Choose,
+            links: Vec::new(),
+            archives: false,
+        };
+        let Some(first) = self.files.first() else {
+            head.links = vec![
+                ("Try with samples".into(), Act::Samples),
+                ("Choose a folder".into(), Act::Folder),
+            ];
+            match self.cleared {
+                0 => {}
+                1 => head
+                    .links
+                    .push(("Bring the file back".into(), Act::BringBack)),
+                n => head
+                    .links
+                    .push((format!("Bring back {n} files"), Act::BringBack)),
             }
-        });
-    }
+            return head;
+        };
+        let alone = self.alone();
+        let count = self.files.len();
+        let total: usize = self.files.iter().map(|f| f.size).sum();
+        let ready = self.waiting().len();
+        let done: Vec<&File> = self.done_files().collect();
+        let failed = self.files.iter().filter(|f| f.failure().is_some()).count();
+        let bound = self.bound.as_deref();
 
-    /// Finished files: those of one source, or of the whole batch.
-    fn finished(&self, only: Option<usize>) -> Vec<Made> {
-        self.files.with_untracked(|list| {
-            list.iter()
-                .filter(|f| only.is_none_or(|id| f.id == id))
-                .filter_map(|f| match &f.status {
-                    FileStatus::Done { files, .. } => Some(files.to_vec()),
+        head.title = match (alone, first.done(), bound) {
+            (true, Some(made), _) => {
+                let (base, end) = split(made.names.first().map_or("", String::as_str));
+                Title::Name {
+                    base: base.into(),
+                    end: end.into(),
+                    was: Some(first.end()),
+                }
+            }
+            (true, None, _) => Title::Name {
+                base: first.base().into(),
+                end: first.ending().into(),
+                was: None,
+            },
+            (_, _, Some(made)) => {
+                let (base, end) = split(made.names.first().map_or("", String::as_str));
+                Title::Name {
+                    base: base.into(),
+                    end: end.into(),
+                    was: Some(first.end()),
+                }
+            }
+            _ if self.running && !self.binding() => {
+                Title::Words(format!("{} of {} done", self.run.0, self.run.1))
+            }
+            _ if !done.is_empty() && ready == 0 && !self.running => {
+                Title::Words(match done.len() == count {
+                    true => format!("{} done", counted(count, "file")),
+                    false => format!("{} of {count} done", done.len()),
+                })
+            }
+            _ => Title::Words(counted(count, "file")),
+        };
+
+        if self.running {
+            head.facts = Some(
+                match self.slow {
+                    true => "Still going. Large files can take a while.",
+                    false => "On this device. You can use other tabs.",
+                }
+                .into(),
+            );
+            head.look = Look::Busy;
+            head.label = Some("Converting".into());
+            head.nth = (!alone && !self.binding())
+                .then(|| format!(" {} of {}", (self.run.0 + 1).min(self.run.1), self.run.1));
+            head.aria = Some("Stop converting".into());
+            head.act = Act::Stop;
+            return head;
+        }
+
+        head.links = vec![more(), again()];
+        if let Some(made) = bound {
+            let pages = made.report.pages.unwrap_or(0) as usize;
+            head.facts = Some(format!(
+                "{} in one PDF, {} is now {}",
+                counted(pages.max(1), "page"),
+                size(total),
+                size(made.size)
+            ));
+            head.look = Look::Save;
+            head.label = Some("Save .pdf".into());
+            head.aria = made.names.first().map(|n| format!("Save {n}"));
+            head.act = Act::SaveBound;
+        } else if ready > 0 || done.is_empty() {
+            head.facts = Some(match alone {
+                true => first.facts(),
+                false if ready == 0 && failed == count => {
+                    format!("{}. None of them could be converted.", size(total))
+                }
+                false => size(total),
+            });
+            if ready == 0 {
+                // Nothing left to press but choosing something else.
+                let fixes = first.trouble().map(|t| t.fixes).unwrap_or_default();
+                let fix = |f: Fix| alone && fixes.contains(&f);
+                head.links = vec![again()];
+                if fix(Fix::KeepTop) {
+                    head.label = Some(self.keep_words(first));
+                    head.act = Act::KeepTop(first.id);
+                    head.links
+                        .insert(0, ("Choose another file".into(), Act::Choose));
+                } else {
+                    let what = if alone { "another file" } else { "other files" };
+                    head.label = Some(format!("Choose {what}"));
+                }
+                return head;
+            }
+            let mut targets = self.files.iter().filter(|f| f.is_ready()).map(|f| f.target);
+            let to = targets.next().flatten().unwrap_or_default();
+            let same = targets.all(|t| t == Some(to));
+            head.label = Some(match (alone, done.is_empty(), same) {
+                (true, ..) if to == "bin" => "Unwrap the file".into(),
+                (true, ..) => format!("Convert to .{to}"),
+                _ if self.binding() => "Make one .pdf".into(),
+                (_, false, _) => match ready {
+                    1 => "Convert 1 more file".into(),
+                    n => format!("Convert {n} more files"),
+                },
+                (_, _, true) => format!("Convert {ready} to .{to}"),
+                _ => format!("Convert {}", counted(ready, "file")),
+            });
+            head.act = Act::Convert;
+            if !done.is_empty() {
+                let words = format!("Save the {} done", done.len());
+                head.links.insert(0, (words, Act::SaveDone));
+            }
+            return head;
+        } else {
+            let made: usize = done.iter().filter_map(|f| f.done()).map(|o| o.size).sum();
+            head.look = Look::Save;
+            let one = done.first().filter(|_| done.len() == 1);
+            head.act = one.map_or(Act::SaveDone, |f| Act::Save(f.id));
+            if let (true, Some(outcome)) = (alone, first.done()) {
+                head.facts = Some(format!(
+                    "Done in {}, on this device.",
+                    words::took(outcome.ms)
+                ));
+                let end = split(outcome.names.first().map_or("", String::as_str)).1;
+                head.label = Some(match outcome.names.len() {
+                    0 | 1 if end.is_empty() => "Save the file".into(),
+                    0 | 1 => format!("Save {end}"),
+                    n => format!("Save {n} files"),
+                });
+                head.aria = match outcome.names.as_slice() {
+                    [name] => Some(format!("Save {name}")),
                     _ => None,
-                })
-                .flatten()
-                .collect()
-        })
-    }
-
-    /// Save one source's result: the file itself, or a ZIP when it became
-    /// several.
-    pub fn save(&self, id: usize) {
-        self.saved.update_value(|s| {
-            s.insert(id);
-        });
-        let files = self.finished(Some(id));
-        match files.as_slice() {
-            [] => {}
-            [one] => save_file(one),
-            _ => {
-                let name = self
-                    .files
-                    .with_untracked(|list| list.iter().find(|f| f.id == id).map(|f| f.name.clone()))
-                    .unwrap_or_default();
-                self.pack(files, "zip", names::output(&name, "zip"));
+                };
+            } else {
+                let before: usize = done.iter().map(|f| f.size).sum();
+                head.facts = Some(format!("{} is now {}", size(before), size(made)));
+                head.label = Some(match done.len() {
+                    1 => "Save 1 file".into(),
+                    n => format!("Save all {n}"),
+                });
+                head.archives = done.len() > 1;
             }
         }
+        if failed > 0 && !alone {
+            let words = format!("{failed} didn’t convert");
+            head.links.insert(0, (words, Act::ShowFailed));
+        }
+        head
     }
 
-    /// The only finished file, when exactly one is done.
-    pub fn single_done(&self) -> Option<FileView> {
-        self.views.with(|v| {
-            let mut done = v.iter().filter(|f| matches!(f.phase, Phase::Done { .. }));
-            let first = done.next()?;
-            done.next().is_none().then(|| first.clone())
+    fn keep_words(&self, file: &File) -> String {
+        match file.failure() {
+            Some(Failure::Fault(Fault::Truncated { kept })) => {
+                format!("Convert the top {:.0}%", kept * 100.0)
+            }
+            _ => "Convert what is there".into(),
+        }
+    }
+
+    fn fixes(&self, file: &File) -> Vec<(String, Act)> {
+        let fixes = file.trouble().map(|t| t.fixes).unwrap_or_default();
+        fixes
+            .into_iter()
+            .map(|fix| match fix {
+                Fix::KeepTop => (self.keep_words(file), Act::KeepTop(file.id)),
+                Fix::Again => ("Try again".into(), Act::Again(file.id)),
+            })
+            .collect()
+    }
+
+    // ── The list ────────────────────────────────────────
+
+    pub fn phase(&self, key: Key) -> &'static str {
+        let files = self.members(key);
+        let any = |is: fn(&Phase) -> bool| files.iter().any(|f| is(&f.phase));
+        let finished = any(|p| matches!(p, Phase::Done(_) | Phase::Bound));
+        if any(|p| *p == Phase::Converting) {
+            "converting"
+        } else if any(|p| *p == Phase::Ready) {
+            match self.running && finished {
+                true => "converting",
+                false => "ready",
+            }
+        } else if finished {
+            "done"
+        } else {
+            "failed"
+        }
+    }
+
+    /// The one format every file behind a row will become.
+    pub fn target(&self, key: Key) -> Option<Id> {
+        let files = self.members(key);
+        let to = files.first()?.target;
+        to.filter(|to| files.iter().all(|f| f.target == Some(*to)))
+    }
+
+    /// 12 photos
+    pub fn group_words(&self, key: Key) -> String {
+        let files = self.members(key);
+        let id = files.first().and_then(|f| f.format).unwrap_or_default();
+        counted(files.len(), formats::noun(id))
+    }
+
+    pub fn row(&self, key: Key, nested: bool) -> Option<Row> {
+        let files = self.members(key);
+        let first = *files.first()?;
+        let group = matches!(key, Key::Group(_));
+        let phase = self.phase(key);
+        let done = phase == "done";
+        let made: Vec<(&File, &Arc<Outcome>)> =
+            files.iter().filter_map(|f| Some((*f, f.done()?))).collect();
+        let before: usize = made.iter().map(|(f, _)| f.size).sum();
+        let after: usize = made.iter().map(|(_, o)| o.size).sum();
+        let bad = files.iter().filter(|f| f.failure().is_some()).count();
+        let finished = files.iter().filter(|f| !f.waits()).count();
+        let got = done && !made.is_empty();
+        let target = self.target(key);
+        let outcome_end = || {
+            let name = made.first().and_then(|(_, o)| o.names.first());
+            name.map(|n| split(n).1.to_string()).unwrap_or_default()
+        };
+        let end = match (got, group) {
+            (true, true) => target.map_or(".mixed".into(), |t| format!(".{t}")),
+            (true, false) => outcome_end(),
+            (false, true) if first.format.is_none() => String::new(),
+            (false, true) => first.end(),
+            (false, false) => first.ending().to_string(),
+        };
+        let base = match (group, got) {
+            (true, _) => self.group_words(key),
+            (false, true) => {
+                let name = made.first().and_then(|(_, o)| o.names.first());
+                name.map(|n| split(n).0.to_string()).unwrap_or_default()
+            }
+            (false, false) => first.base().to_string(),
+        };
+
+        let mut meta = Vec::new();
+        let mut say = |ink, words: String| meta.push((ink, words));
+        let sizes: usize = files.iter().map(|f| f.size).sum();
+        if let (false, Some(trouble)) = (group, first.trouble()) {
+            say(Ink::Strong, trouble.short);
+        } else if done && self.bound.is_some() {
+            say(Ink::Plain, format!("In the PDF, {}", size(sizes)));
+        } else if done {
+            say(Ink::Have, first.end()[1..].to_uppercase());
+            let mut words = format!(" {}", words::span(before, after));
+            if !nested {
+                words += &format!(", {}", words::change(before, after));
+            }
+            if let [(_, one)] = made.as_slice()
+                && one.names.len() > 1
+            {
+                words += &format!(", {} files", one.names.len());
+            }
+            if bad > 0 {
+                words += ". ";
+            }
+            say(Ink::Plain, words);
+            if bad > 0 {
+                say(Ink::Strong, format!("{bad} didn’t convert"));
+            }
+        } else if phase == "failed" {
+            say(Ink::Strong, "None of them could be converted".into());
+        } else if self.running && group && !self.binding() {
+            say(Ink::Plain, format!("{finished} of {} done", files.len()));
+        } else if phase == "converting" {
+            say(Ink::Plain, "Converting".into());
+        } else if self.running && first.target.is_some() {
+            say(Ink::Plain, "Next".into());
+        } else {
+            if first.format.is_none() {
+                say(Ink::Strong, "Can’t be read, only wrapped as text.".into());
+                say(Ink::Plain, format!(" {}", size(sizes)));
+            } else {
+                say(Ink::Plain, size(sizes));
+            }
+        }
+
+        let top = before.max(after).max(1) as f64;
+        let share = |n: usize| {
+            if done {
+                (n as f64 / top).max(0.01)
+            } else {
+                1.0
+            }
+        };
+        Some(Row {
+            title: if group {
+                String::new()
+            } else {
+                first.path.to_string()
+            },
+            called: match (group, got) {
+                (true, _) => self.group_words(key),
+                (false, true) => made
+                    .first()
+                    .and_then(|(_, o)| o.names.first().cloned())
+                    .unwrap_or_default(),
+                (false, false) => format!("{}{}", first.base(), first.ending()),
+            },
+            base,
+            end,
+            got,
+            phase,
+            meta,
+            offer: match phase {
+                "done" if self.bound.is_some() => Offer::Nothing,
+                "done" => Offer::Take,
+                "failed" => Offer::Nothing,
+                _ => Offer::Choose,
+            },
+            target,
+            formats: first.formats.clone(),
+            was: share(before),
+            now: share(after),
+            share: match group {
+                true => finished as f64 / files.len() as f64,
+                false => 0.92,
+            },
+            est: if group { 400 } else { first.est.max(400) },
+            fixes: if group || first.failure().is_none() {
+                Vec::new()
+            } else {
+                self.fixes(first)
+            },
         })
     }
 
-    pub fn save_all(&self) {
-        let format = self.archive.get_untracked();
-        let ids = self.ids();
-        self.saved.update_value(|s| s.extend(ids));
-        self.pack(self.finished(None), format, format!("transfigure.{format}"));
+    /// Formats that several files can become, with how many can, and the one
+    /// they all have.
+    pub fn everything(&self) -> Option<Common> {
+        if self.items().len() < 2 {
+            return None;
+        }
+        let mut can: Vec<(Id, usize)> = Vec::new();
+        for id in self.files.iter().flat_map(|f| &f.formats) {
+            if matches!(*id, "base64" | "bin") {
+                continue;
+            }
+            match can.iter_mut().find(|(have, _)| have == id) {
+                Some((_, n)) => *n += 1,
+                None => can.push((id, 1)),
+            }
+        }
+        can.retain(|(_, n)| *n > 1);
+        can.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
+        let to = self.files.first()?.target;
+        let same = to.filter(|_| self.files.iter().all(|f| f.target == to));
+        (!can.is_empty()).then_some((can, same))
     }
 
-    fn pack(&self, files: Vec<Made>, format: &'static str, name: String) {
-        if files.is_empty() || self.packing.get_untracked() {
-            return;
-        }
-        self.packing.set(true);
-        self.notice.set(None);
+    // ── The settings, as a sentence ─────────────────────
 
-        let batch = *self;
-        let entries: Vec<Source> = files
-            .into_iter()
-            .map(|f| Source {
-                name: f.name,
-                format: "bin",
-                file: f.file,
+    pub fn sentence(&self) -> Vec<Piece> {
+        use Piece::{Limit, NoLimit, Text};
+        let alone = self.alone();
+        let pairs: Vec<(Id, Id)> = self
+            .files
+            .iter()
+            .filter(|f| f.failure().is_none())
+            .filter_map(|f| Some((f.format?, f.target?)))
+            .collect();
+        let pictures: Vec<&(Id, Id)> = pairs
+            .iter()
+            .filter(|(from, to)| {
+                format(from).is_some_and(|f| f.kind == Kind::Image) && *to != "base64"
             })
             .collect();
-        wasm_bindgen_futures::spawn_local(async move {
-            match engine::convert(PACKING, &entries, format, Job::default()).await {
-                Ok(done) => {
-                    for made in &done.files {
-                        download(&made.file, &name, mime_type_for(format));
-                    }
+        let sound = pairs.iter().any(|(_, to)| *to == "mp3");
+        let limited = self.set.limit > 0 && pictures.iter().any(|(f, t)| takes_limit(f, t));
+        let mut said = Vec::new();
+        if !pictures.is_empty() && pictures.iter().all(|(_, to)| *to == "pdf") {
+            if alone {
+                said.extend([Text("Put it on "), Piece::Pick(Pick::Paper)]);
+            } else {
+                said.push(Text("Make "));
+                // One PDF from pictures only, so not beside other files.
+                match pictures.len() == self.files.len() {
+                    true => said.push(Piece::Pick(Pick::Bind)),
+                    false => said.push(Text("a PDF each")),
                 }
-                Err(Failure::Cancelled) => {}
-                Err(_) => batch.notice.set(Some(format!(
-                    "Couldn’t build the .{format} file. Save files one at a time, or try .zip."
-                ))),
+                said.extend([Text(", on "), Piece::Pick(Pick::Paper)]);
             }
-            batch.packing.set(false);
+            if self.set.paper.size != PaperSize::Picture {
+                said.extend([Text(", "), Piece::Pick(Pick::Turn)]);
+                said.extend([Text(", with "), Piece::Pick(Pick::Margin)]);
+            }
+            if limited {
+                said.extend([
+                    Text(if alone { ", under " } else { ", each under " }),
+                    Limit,
+                ]);
+            }
+            said.push(Text("."));
+        } else if !pictures.is_empty() {
+            let lossy = pictures.iter().any(|(f, t)| uses_quality(f, t));
+            said.extend([
+                Text(if alone {
+                    "Keep the picture "
+                } else {
+                    "Keep pictures "
+                }),
+                Piece::Pick(Pick::Edge),
+            ]);
+            if limited {
+                said.extend([
+                    Text(if alone { ", under " } else { ", each under " }),
+                    Limit,
+                ]);
+            } else if lossy && !sound {
+                said.extend([Text(" in "), Piece::Pick(Pick::Quality), Text(" quality")]);
+            }
+            if pictures.iter().any(|(f, t)| keeps_details(f, t)) {
+                said.extend([Text(", "), Piece::Pick(Pick::Details)]);
+            }
+            said.push(Text("."));
+        }
+        if limited {
+            said.extend([Text(" "), NoLimit]);
+        }
+        if sound {
+            said.push(Text(match (pictures.is_empty(), limited) {
+                (true, _) if alone => "Save the sound in ",
+                (true, _) => "Save sound in ",
+                (false, true) => " Save sound in ",
+                (false, false) => " Save it all in ",
+            }));
+            said.extend([Piece::Pick(Pick::Quality), Text(" quality.")]);
+        }
+        said
+    }
+
+    /// For one file with nothing to set.
+    pub fn tip(&self) -> String {
+        let Some(file) = self.files.first() else {
+            return String::new();
+        };
+        match (file.format, file.refused) {
+            (Some(id), _) => formats::tip(id).into(),
+            (None, Some(what)) => format!(
+                "This is {what}, which Transfigure can’t read. It can wrap any file as Base64 \
+                 text."
+            ),
+            (None, None) if file.ending().is_empty() => {
+                "Transfigure can’t tell what this file is. It can wrap any file as Base64 text."
+                    .into()
+            }
+            (None, None) => format!(
+                "Transfigure can’t read {} files. It can wrap any file as Base64 text.",
+                file.end()
+            ),
+        }
+    }
+
+    pub fn choices(&self, pick: Pick) -> Vec<(String, String)> {
+        let of = |list: &[(&str, &str)]| {
+            list.iter()
+                .map(|(value, words)| (value.to_string(), words.to_string()))
+                .collect()
+        };
+        match pick {
+            Pick::Edge => of(&[
+                ("0", "at full size"),
+                ("3840", "within 3840 px"),
+                ("2560", "within 2560 px"),
+                ("1920", "within 1920 px"),
+                ("1280", "within 1280 px"),
+                ("640", "within 640 px"),
+            ]),
+            Pick::Quality => {
+                let grades = [
+                    ("95", "the best"),
+                    ("85", "high"),
+                    ("70", "medium"),
+                    ("50", "low"),
+                ];
+                let mut all: Vec<_> = of(&grades);
+                let now = self.set.quality.to_string();
+                if !all.iter().any(|(value, _)| *value == now) {
+                    all.insert(0, (now.clone(), now));
+                }
+                all
+            }
+            Pick::Details => of(&[
+                ("useful", "with the date and camera"),
+                ("all", "with everything about it"),
+                ("none", "with nothing extra"),
+            ]),
+            Pick::Bind => of(&[("one", "one PDF"), ("each", "a PDF each")]),
+            Pick::Paper if self.alone() => of(&[
+                ("a4", "an A4 page"),
+                ("letter", "a Letter page"),
+                ("picture", "a page its own size"),
+            ]),
+            Pick::Paper => of(&[
+                ("a4", "A4 pages"),
+                ("letter", "Letter pages"),
+                ("picture", "pages the size of the pictures"),
+            ]),
+            Pick::Turn => of(&[
+                ("fit", "turned to fit"),
+                ("portrait", "upright"),
+                ("landscape", "on its side"),
+            ]),
+            Pick::Margin => of(&[
+                ("36", "small margins"),
+                ("72", "wide margins"),
+                ("0", "no margins"),
+            ]),
+        }
+    }
+
+    pub fn choice(&self, pick: Pick) -> String {
+        let set = &self.set;
+        match pick {
+            Pick::Edge => set.edge.to_string(),
+            Pick::Quality => set.quality.to_string(),
+            Pick::Details => match set.details {
+                Details::Useful => "useful",
+                Details::All => "all",
+                Details::None => "none",
+            }
+            .into(),
+            Pick::Bind => if set.bind { "one" } else { "each" }.into(),
+            Pick::Paper => match set.paper.size {
+                PaperSize::A4 => "a4",
+                PaperSize::Letter => "letter",
+                PaperSize::Picture => "picture",
+            }
+            .into(),
+            Pick::Turn => match set.paper.turn {
+                PaperTurn::Fit => "fit",
+                PaperTurn::Portrait => "portrait",
+                PaperTurn::Landscape => "landscape",
+            }
+            .into(),
+            Pick::Margin => format!("{:.0}", set.paper.margin),
+        }
+    }
+
+    pub fn choose(&mut self, pick: Pick, value: &str) {
+        let set = &mut self.set;
+        match pick {
+            Pick::Edge => set.edge = value.parse().unwrap_or(0),
+            Pick::Quality => set.quality = value.parse().unwrap_or(85),
+            Pick::Details => {
+                set.details = match value {
+                    "all" => Details::All,
+                    "none" => Details::None,
+                    _ => Details::Useful,
+                }
+            }
+            Pick::Bind => set.bind = value == "one",
+            Pick::Paper => {
+                set.paper.size = match value {
+                    "letter" => PaperSize::Letter,
+                    "picture" => PaperSize::Picture,
+                    _ => PaperSize::A4,
+                }
+            }
+            Pick::Turn => {
+                set.paper.turn = match value {
+                    "portrait" => PaperTurn::Portrait,
+                    "landscape" => PaperTurn::Landscape,
+                    _ => PaperTurn::Fit,
+                }
+            }
+            Pick::Margin => set.paper.margin = value.parse().unwrap_or(36.0),
+        }
+        self.redo(|f| {
+            let pair = (f.format.unwrap_or_default(), f.target.unwrap_or_default());
+            match pick {
+                Pick::Edge => f.is_picture() && !matches!(pair.1, "pdf" | "base64"),
+                Pick::Quality => uses_quality(pair.0, pair.1),
+                Pick::Details => keeps_details(pair.0, pair.1),
+                _ => f.is_picture() && pair.1 == "pdf",
+            }
         });
     }
 
-    /// The file behind the viewer's preview: the result, or the original.
-    pub fn held(&self, id: usize, result: bool) -> Option<Held> {
-        self.files.with_untracked(|list| {
-            let f = list.iter().find(|f| f.id == id)?;
-            match (&f.status, result) {
-                (FileStatus::Done { files, .. }, true) => files.first().map(|p| p.file.clone()),
-                (_, true) => None,
-                _ => Some(f.file.clone()),
+    pub fn hold_to(&mut self, limit: u64) {
+        if self.set.limit != limit {
+            self.set.limit = limit;
+            self.redo(|f| takes_limit(f.format.unwrap_or_default(), f.target.unwrap_or_default()));
+        }
+        // A limit that was too small may now do.
+        for file in &mut self.files {
+            if matches!(
+                file.phase,
+                Phase::Failed(Failure::Fault(Fault::OverLimit { .. }))
+            ) {
+                file.phase = Phase::Ready;
             }
+        }
+    }
+
+    // ── What the poster and the small print are about ───
+
+    /// Sizes before and after and everything there is to say, for what is on
+    /// the poster.
+    pub fn weigh(&self, key: Key) -> Option<(usize, usize, Report)> {
+        if let Some(made) = &self.bound {
+            let before = self.files.iter().filter(|f| f.phase == Phase::Bound);
+            return Some((before.map(|f| f.size).sum(), made.size, made.report.clone()));
+        }
+        let files = self.members(key);
+        let made: Vec<_> = files.iter().filter_map(|f| Some((f, f.done()?))).collect();
+        let mut report = Report::default();
+        for note in made.iter().flat_map(|(_, o)| &o.report.notes) {
+            report.note(note.clone());
+        }
+        (!made.is_empty()).then(|| {
+            let before = made.iter().map(|(f, _)| f.size).sum();
+            (before, made.iter().map(|(_, o)| o.size).sum(), report)
         })
     }
 }
 
-/// Tells building an archive apart from converting a file.
-const PACKING: usize = usize::MAX >> 1;
-
-fn save_file(made: &Made) {
-    let ext = made.name.rsplit('.').next().unwrap_or_default();
-    let mime = formats::find(ext).map_or("application/octet-stream", |f| f.mime);
-    download(&made.file, &made.name, mime);
+/// What to say about losses: those first, then the rest.
+pub fn changes(report: &Report) -> Vec<String> {
+    let mut notes: Vec<_> = report.notes.iter().collect();
+    notes.sort_by_key(|n| match n.code.tone() {
+        formats::Tone::Loss => 0,
+        formats::Tone::Plain => 1,
+        formats::Tone::Good => 2,
+    });
+    notes.into_iter().map(|n| n.words()).collect()
 }
 
 #[cfg(test)]
 mod tests {
-    use super::uses_quality;
+    use formats::Engine;
+
+    use super::*;
+
+    fn have() -> Engines {
+        Engine::ALL
+            .into_iter()
+            .filter(|e| !matches!(e, Engine::AudioMore | Engine::Pages | Engine::Media))
+            .collect()
+    }
+
+    fn with(names: &[&str]) -> State {
+        let mut state = State::default();
+        for (i, name) in names.iter().enumerate() {
+            let id = name.rsplit_once('.').and_then(|(_, e)| formats::find(e));
+            let seen = Sniffed {
+                id: id.map(|f| f.id),
+                named: id.map(|f| f.id),
+                refuse: None,
+            };
+            state.add(i as u32 + 1, name, 1_000_000, seen, None, &have());
+        }
+        state.settle();
+        state
+    }
+
+    fn finish(state: &mut State, id: FileId, bytes: usize) {
+        let file = state.file_mut(id).expect("a file");
+        let name = formats::names::output(&file.path, file.target.expect("a target"));
+        file.phase = Phase::Done(Arc::new(Outcome {
+            names: vec![name],
+            size: bytes,
+            report: Report::default(),
+            ms: 1800,
+            quality: None,
+        }));
+    }
+
+    fn label(state: &State) -> String {
+        state.head().label.unwrap_or_default()
+    }
+
+    const TWELVE: [&str; 13] = [
+        "a.heic",
+        "b.heic",
+        "c.heic",
+        "d.heic",
+        "e.heic",
+        "f.heic",
+        "g.heic",
+        "h.heic",
+        "i.heic",
+        "j.heic",
+        "k.heic",
+        "l.heic",
+        "choir.m4a",
+    ];
 
     #[test]
-    fn quality_is_offered_only_where_it_changes_the_result() {
-        for (from, to) in [
-            ("png", "jpg"),
-            ("wav", "mp3"),
-            ("jpg", "webp"),
-            ("heic", "webp"),
-        ] {
-            assert!(uses_quality(from, to), "{from} to {to}");
+    fn the_button_says_what_happens_next() {
+        assert_eq!(State::default().head().label, None);
+        let mut one = with(&["Red boat.heic"]);
+        assert_eq!(label(&one), "Convert to .jpg");
+        assert_eq!(one.head().facts.as_deref(), Some("1.0 MB"));
+        finish(&mut one, 1, 2_600_000);
+        let head = one.head();
+        assert_eq!(head.label.as_deref(), Some("Save .jpg"));
+        assert_eq!(head.act, Act::Save(1));
+        assert_eq!(
+            head.facts.as_deref(),
+            Some("Done in 1.8 seconds, on this device.")
+        );
+
+        let mut many = with(&TWELVE);
+        assert_eq!(label(&many), "Convert 13 files");
+        finish(&mut many, 1, 500);
+        assert_eq!(label(&many), "Convert 12 more files");
+        assert_eq!(many.head().links[0].0, "Save the 1 done");
+        for id in 2..13 {
+            finish(&mut many, id, 500);
         }
-        for (from, to) in [("png", "webp"), ("jpg", "png"), ("mp3", "flac")] {
-            assert!(!uses_quality(from, to), "{from} to {to}");
+        many.file_mut(13).expect("a file").phase = Phase::Failed(Failure::Crashed);
+        let head = many.head();
+        assert_eq!(head.title, Title::Words("12 of 13 done".into()));
+        assert_eq!(head.label.as_deref(), Some("Save all 12"));
+        assert_eq!(head.links[0], ("1 didn’t convert".into(), Act::ShowFailed));
+    }
+
+    #[test]
+    fn a_file_nobody_can_read_converts_to_nothing_until_asked() {
+        let mut state = with(&["clip.xyz", "a.png"]);
+        assert_eq!(state.waiting(), [2]);
+        assert_eq!(state.retarget(&[1], "base64"), 1);
+        assert_eq!(state.waiting(), [1, 2]);
+        let alone = with(&["clip.xyz"]);
+        assert_eq!(label(&alone), "Choose another file");
+        assert!(alone.tip().contains(".xyz"));
+    }
+
+    #[test]
+    fn three_of_a_format_share_a_row() {
+        let state = with(&TWELVE);
+        let items = state.items();
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].key, Key::Group("heic"));
+        assert_eq!(items[0].files.len(), 12);
+        assert_eq!(state.shown, Some(Key::Group("heic")));
+        let row = state.row(items[0].key, false).expect("a row");
+        assert_eq!(
+            (row.base.as_str(), row.end.as_str()),
+            ("12 photos", ".heic")
+        );
+        assert_eq!(with(&["a.heic", "b.heic"]).items().len(), 2);
+    }
+
+    #[test]
+    fn a_cut_picture_offers_what_is_there() {
+        let mut state = with(&["pier.jpg"]);
+        state.file_mut(1).expect("a file").phase =
+            Phase::Failed(Fault::Truncated { kept: 0.4375 }.into());
+        let head = state.head();
+        assert_eq!(head.label.as_deref(), Some("Convert the top 44%"));
+        assert_eq!(head.act, Act::KeepTop(1));
+        assert_eq!(head.links[0].0, "Choose another file");
+    }
+
+    #[test]
+    fn pictures_for_pdf_become_one() {
+        let mut state = with(&["a.jpg", "b.png"]);
+        assert!(!state.binding());
+        state.retarget(&[1, 2], "pdf");
+        assert!(state.binding());
+        assert_eq!(label(&state), "Make one .pdf");
+        state.choose(Pick::Bind, "each");
+        assert_eq!(label(&state), "Convert 2 to .pdf");
+        let mixed = with(&["a.jpg", "b.docx"]);
+        assert!(!mixed.binding());
+    }
+
+    #[test]
+    fn a_setting_only_redoes_what_it_changes() {
+        let mut state = with(&["a.jpg", "b.wav", "c.csv"]);
+        for id in 1..=3 {
+            finish(&mut state, id, 10);
         }
+        state.choose(Pick::Edge, "1920");
+        assert_eq!(state.waiting(), [1]);
+        finish(&mut state, 1, 10);
+        state.choose(Pick::Quality, "70");
+        assert_eq!(state.waiting(), [1, 2]);
+        assert_eq!(state.choices(Pick::Quality).len(), 4);
+        state.set.quality = 63;
+        assert_eq!(state.choices(Pick::Quality)[0].0, "63");
+    }
+
+    fn read(state: &State) -> String {
+        let words = |pick: Pick| {
+            let now = state.choice(pick);
+            let all = state.choices(pick);
+            all.into_iter()
+                .find(|(v, _)| *v == now)
+                .expect("a choice")
+                .1
+        };
+        let said = state.sentence().into_iter().map(|piece| match piece {
+            Piece::Text(text) => text.to_string(),
+            Piece::Pick(pick) => words(pick),
+            Piece::Limit => size(state.set.limit as usize),
+            Piece::NoLimit => "No limit".into(),
+        });
+        said.collect()
+    }
+
+    #[test]
+    fn settings_read_as_a_sentence() {
+        let mut one = with(&["a.heic"]);
+        assert_eq!(
+            read(&one),
+            "Keep the picture at full size in high quality, with the date and camera."
+        );
+        one.hold_to(400_000);
+        assert_eq!(
+            read(&one),
+            "Keep the picture at full size, under 400 KB, with the date and camera. No limit"
+        );
+        assert_eq!(read(&with(&["a.m4a"])), "Save the sound in high quality.");
+        assert_eq!(
+            read(&with(&TWELVE)),
+            "Keep pictures at full size, with the date and camera. Save it all in high quality."
+        );
+        let mut pages = with(&["a.jpg", "b.jpg"]);
+        pages.retarget(&[1, 2], "pdf");
+        assert_eq!(
+            read(&pages),
+            "Make one PDF, on A4 pages, turned to fit, with small margins."
+        );
+        assert_eq!(read(&with(&["a.docx"])), "");
+    }
+
+    #[test]
+    fn a_choice_can_spread_to_the_others() {
+        let mut state = with(&["a.heic", "b.heic", "c.heic", "d.png", "e.wav"]);
+        state.retarget(&[4], "avif");
+        state.suggestion = Some((Key::File(4), "avif"));
+        assert_eq!(
+            state.suggested().map(|s| s.1).as_deref(),
+            Some("Use .avif for the other 3 pictures")
+        );
+        let (can, same) = state.everything().expect("a choice for all");
+        assert_eq!(can[0].1, 4);
+        assert_eq!(same, None);
+    }
+
+    #[test]
+    fn leaving_loses_only_what_was_not_saved() {
+        let mut state = with(&["a.png"]);
+        assert!(!state.unsaved());
+        finish(&mut state, 1, 10);
+        assert!(state.unsaved());
+        state.file_mut(1).expect("a file").saved = true;
+        assert!(!state.unsaved());
+    }
+
+    #[test]
+    fn an_empty_file_says_so_at_once() {
+        let mut state = State::default();
+        let seen = Sniffed {
+            id: Some("jpg"),
+            named: Some("jpg"),
+            refuse: None,
+        };
+        state.add(1, "a.jpg", 0, seen, None, &have());
+        assert_eq!(state.phase(Key::File(1)), "failed");
+        state.retarget(&[1], "png");
+        assert_eq!(state.phase(Key::File(1)), "failed");
+        assert!(state.waiting().is_empty());
     }
 }

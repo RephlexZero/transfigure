@@ -25,11 +25,7 @@ const APP: Module = Module {
     package: "transfigure-app",
     opt: "z",
     simd: false,
-    own: &[
-        "crates/app/src",
-        "crates/app/sample",
-        "crates/app/Cargo.toml",
-    ],
+    own: &["crates/app/src", "crates/app/Cargo.toml"],
 };
 
 const fn engine(
@@ -117,6 +113,12 @@ fn cache() -> Outcome<PathBuf> {
     Ok(base.join("transfigure-engines"))
 }
 
+/// With `NAMES=1` in the environment functions keep their names, so that a
+/// stack trace from the browser can be read.
+fn names() -> bool {
+    std::env::var_os("NAMES").is_some()
+}
+
 impl Module {
     fn build(&self, fresh: bool) -> Outcome<Built> {
         let cache = cache()?;
@@ -157,6 +159,8 @@ impl Module {
             .args(["--package", self.package])
             .arg("--config")
             .arg(format!("profile.release.opt-level={opt}"))
+            .arg("--config")
+            .arg(format!("profile.release.strip={}", !names()))
             .env("CARGO_ENCODED_RUSTFLAGS", flags.join("\u{1f}"));
         let made = if self.package == "engine" {
             cargo.args(["--features", self.name]);
@@ -177,7 +181,7 @@ impl Module {
             .web(true)?
             .typescript(false)
             .omit_default_module_path(true)
-            .remove_name_section(true)
+            .remove_name_section(!names())
             .remove_producers_section(true)
             .out_name(self.name)
             .generate(folder)?;
@@ -186,7 +190,13 @@ impl Module {
 
     fn fingerprint(&self) -> Outcome<String> {
         let mut hash = Sha256::new();
-        hash.update(format!("{} {} {}", self.name, self.opt, self.simd));
+        hash.update(format!(
+            "{} {} {} {}",
+            self.name,
+            self.opt,
+            self.simd,
+            names()
+        ));
         let rustc = Command::new("rustc").arg("-vV").output()?;
         hash.update(rustc.stdout);
         let mut files = Vec::new();

@@ -1,0 +1,23 @@
+  <section id="formats" class="case" aria-labelledby="case-title">
+    <div class="case-in">
+      <h2 id="case-title"><span>I have</span> <b id="case-have">.heic</b></h2>
+      <div id="families">{families}</div>
+    </div>
+    <div class="case-out">
+      <h2 aria-live="polite"><span>and I want</span> <b id="case-want">.jpg</b></h2>
+      <div id="wants" class="types">{wants}</div>
+      <p id="case-tip">{tip}</p>
+    </div>
+    <button type="button" class="main case-go" id="case-go" data-choose="heic jpg"><span>Choose .heic files</span></button>
+  </section>
+
+  <section id="cuts" class="cuts" aria-labelledby="cuts-title">
+    <div class="cuts-pic" id="cuts-pic" data-cut="webp" role="img" aria-label="A photo of beach huts printed in blue, with red lines showing how the chosen format divides it"></div>
+    <div class="cuts-text">
+      <h2 id="cuts-title">Every format cuts a picture its own way</h2>
+      <p>That decides how big the file is and what gets lost. The lines show where the cuts fall, drawn larger than life.</p>
+      <div class="types" id="cuts-types" role="group" aria-label="Show the cuts for">{cuts}</div>
+      <p id="cuts-note" class="cuts-note" aria-live="polite">{note}</p>
+    </div>
+  </section>
+

@@ -5,6 +5,7 @@ edition.workspace = true
 license-file.workspace = true
 
 [dependencies]
+futures = "0.3"
 leptos = { version = "0.7", features = ["csr"] }
 formats = { path = "../formats" }
 send_wrapper = "0.6"
@@ -18,26 +19,30 @@ getrandom = { version = "0.3", features = ["wasm_js"] }
 [dependencies.web-sys]
 version = "0.3"
 features = [
-    "Window",
-    "DragEvent",
     "BeforeUnloadEvent",
-    "DataTransfer",
-    "File",
-    "FileList",
     "Blob",
-    "BlobPropertyBag",
-    "Url",
-    "HtmlInputElement",
-    "HtmlImageElement",
-    "HtmlAnchorElement",
-    "HtmlSelectElement",
-    "HtmlElement",
+    "CssStyleDeclaration",
     "Document",
+    "DomRect",
+    "DomTokenList",
     "Element",
-    "Navigator",
+    "EventTarget",
+    "File",
+    "FocusOptions",
+    "HtmlAnchorElement",
+    "HtmlAudioElement",
+    "HtmlElement",
+    "HtmlInputElement",
+    "HtmlMediaElement",
+    "HtmlSelectElement",
+    "KeyboardEvent",
     "MediaQueryList",
+    "PointerEvent",
+    "ScrollBehavior",
+    "ScrollIntoViewOptions",
+    "ScrollLogicalPosition",
+    "ScrollToOptions",
     "Storage",
-    "Clipboard",
-    "ClipboardEvent",
-    "console",
+    "Url",
+    "Window",
 ]

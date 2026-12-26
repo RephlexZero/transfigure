@@ -23,7 +23,7 @@ function rules(root) {
     }
   }
   return out.map(({ at, set }) => ({
-    test: new RegExp(`^${at.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replaceAll("*", ".*")}$`),
+    test: new RegExp(`^${at.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/:[a-z]+/g, "[^.]+").replaceAll("*", ".*")}$`),
     set,
   }));
 }
@@ -50,7 +50,7 @@ export async function serve(root, port = 0) {
     res.setHeader("cache-control", "public, max-age=0, must-revalidate");
     res.setHeader("etag", etag);
     for (const { test, set } of rules(site.root)) {
-      if (test.test(path)) for (const [k, v] of set) res.setHeader(k, v);
+      if (test.test(path) || test.test(`https://${req.headers.host}${path}`)) for (const [k, v] of set) res.setHeader(k, v);
     }
     if (status === 200 && req.headers["if-none-match"] === etag) return res.writeHead(304).end();
     res.writeHead(status).end(req.method === "HEAD" ? undefined : body);

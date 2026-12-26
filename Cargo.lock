@@ -3376,6 +3376,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b2aa850e253778c88a04c3d7323b043aeda9d3e30d5971937c1855769763678e"
 
 [[package]]
+name = "site"
+version = "0.3.0"
+dependencies = [
+ "formats",
+ "serde_json",
+]
+
+[[package]]
 name = "skrifa"
 version = "0.42.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3949,6 +3957,7 @@ version = "0.3.0"
 dependencies = [
  "console_error_panic_hook",
  "formats",
+ "futures",
  "getrandom 0.3.4",
  "leptos",
  "send_wrapper",
@@ -4615,6 +4624,7 @@ dependencies = [
  "formats",
  "serde_json",
  "sha2 0.10.9",
+ "site",
  "wasm-bindgen-cli-support",
 ]
 

@@ -15,33 +15,41 @@ const sound = (url, res) =>
   res?.ok &&
   !(/\.(js|wasm|css|woff2|ttf|otf)$/.test(path(url)) && /text\/html/.test(res.headers.get("content-type")));
 
+const is_page = (url) => !path(url).split("/").pop().includes(".");
+
+/** A deploy can still be spreading: a page is only kept if it names the files
+ *  of this build. */
+async function ours(url, res) {
+  if (!is_page(url)) return true;
+  const html = await res.clone().text();
+  return FILES.filter((f) => f.startsWith("/a/")).every((f) => html.includes(f));
+}
+
 async function fill() {
   const cache = await caches.open(CACHE);
   await Promise.all(
     FILES.map(async (url) => {
       const res = await fetch(url, { cache: "no-cache" });
       if (!sound(url, res)) throw new Error(`${url} is not ready`);
-      if (url === "/") {
-        // A deploy can still be spreading: take only the page of this build.
-        const html = await res.clone().text();
-        const named = FILES.filter((f) => f.startsWith("/a/"));
-        if (!named.every((f) => html.includes(f))) throw new Error("page is from another build");
-      }
+      if (!(await ours(url, res))) throw new Error("page is from another build");
       await cache.put(url, res);
     }),
   );
 }
 
 let filling;
+let paused = false;
 
 /** Take the engines this build doesn't have yet, from the build before it
  *  where they are the same. */
 async function fill_more() {
   const cache = await caches.open(CACHE);
   for (const url of MORE) {
+    if (paused) return;
     if (await cache.match(url)) continue;
-    const res = (await caches.match(url)) ?? (await fetch(url));
-    if (!sound(url, res)) return;
+    const page = is_page(url);
+    const res = (!page && (await caches.match(url))) || (await fetch(url, page ? { cache: "no-cache" } : {}));
+    if (!sound(url, res) || !(await ours(url, res))) return;
     await cache.put(url, res);
   }
   for (const url of RARE) {
@@ -51,8 +59,17 @@ async function fill_more() {
 }
 
 self.addEventListener("message", (e) => {
-  if (!e.data?.fill) return;
-  filling ??= fill_more().catch(() => {}).finally(() => (filling = undefined));
+  if (typeof e.data?.fill !== "boolean") return;
+  // While someone has files open, the engines wait: the page lists what is
+  // fetched, and it should be only what those files needed.
+  paused = !e.data.fill;
+  if (paused) return;
+  filling ??= fill_more()
+    .then(async () => {
+      for (const tab of await self.clients.matchAll()) tab.postMessage({ kept: true });
+    })
+    .catch(() => {})
+    .finally(() => (filling = undefined));
   e.waitUntil(filling);
 });
 
@@ -77,7 +94,8 @@ const kept = async (url) => {
 // The page comes from the network while there is one, so a new build shows at
 // once; its cached copy is only ever the one that matches the cached files.
 async function page(request) {
-  const saved = (await caches.open(CACHE)).match("/");
+  const at = path(request.url);
+  const saved = (await caches.open(CACHE)).match(at === "/index.html" ? "/" : at);
   const slow = new Promise((ok) => setTimeout(ok, 5000)).then(() => saved);
   const fresh = fetch(request).then((res) => (res.ok ? res : saved.then((s) => s ?? res)));
   try {
@@ -106,7 +124,7 @@ self.addEventListener("fetch", (e) => {
   const url = new URL(e.request.url);
   if (e.request.method !== "GET" || url.origin !== location.origin) return;
   if (e.request.mode === "navigate") {
-    if (url.pathname === "/" || url.pathname === "/index.html") e.respondWith(page(e.request));
+    if (["/", "/index.html", ...MORE].includes(url.pathname)) e.respondWith(page(e.request));
   } else if (FILES.includes(url.pathname) || /\.(js|wasm|css|woff2|ttf|otf)$/.test(url.pathname)) {
     e.respondWith(part(e.request, e));
   }

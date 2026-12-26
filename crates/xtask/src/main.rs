@@ -4,6 +4,7 @@
 mod engines;
 mod licences;
 mod site;
+mod web;
 
 use std::error::Error;
 use std::path::PathBuf;
@@ -24,8 +25,23 @@ fn main() -> Outcome {
             site::build(dist.as_ref(), only)
         }
         Some("sizes") => site::sizes(after("--of").unwrap_or_else(|| "dist".into()).as_ref()),
-        _ => Err("usage: cargo xtask build [--only image,webp] [--out dist] | sizes".into()),
+        Some("carry") => web::carry(&address(&args)?, "dist".as_ref()),
+        Some("live") => {
+            let preview =
+                after("--preview").unwrap_or_else(|| "https://transfigure.pages.dev".into());
+            web::live(&address(&args)?, &preview, "dist".as_ref())
+        }
+        _ => Err(
+            "usage: cargo xtask build [--only image,webp] [--out dist] | sizes \
+                  | carry <live address> | live <address> [--preview <address>]"
+                .into(),
+        ),
     }
+}
+
+fn address(args: &[String]) -> Outcome<String> {
+    let address = args.get(1).filter(|a| a.starts_with("http"));
+    Ok(address.ok_or("which address?")?.clone())
 }
 
 fn root() -> PathBuf {

@@ -1,0 +1,64 @@
+@font-face{font-family:"Bricolage Grotesque";font-weight:200 800;font-display:swap;src:url(/fonts/bricolage-grotesque-latin.woff2) format("woff2");unicode-range:U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD}
+@font-face{font-family:"Bricolage Grotesque";font-weight:200 800;font-display:swap;src:url(/fonts/bricolage-grotesque-latin-ext.woff2) format("woff2");unicode-range:U+0100-02BA,U+02BD-02C5,U+02C7-02CC,U+02CE-02D7,U+02DD-02FF,U+1D00-1DBF,U+1E00-1E9F,U+1EF2-1EFF,U+2020,U+20A0-20AB,U+20AD-20C0,U+2113,U+2C60-2C7F,U+A720-A7FF}
+@font-face{font-family:"JetBrains Mono";font-weight:100 800;font-display:swap;src:url(/fonts/jetbrains-mono-var.woff2) format("woff2")}
+@property --seam{syntax:"<percentage>";inherits:true;initial-value:100%}
+
+/* Blue is what you have, red is what you get. Where both print they make the
+   ink, and the ink is every word and every button on the page. On paper the
+   two multiply to black; on a dark screen they add up to white. */
+:root{
+  color-scheme:light;
+  --paper:#f4f4ef; --sheet:#fff; --tint:#e6e7e0; --rule:#c9ccc5;
+  --blue:#0078bf; --blue-text:#00669f;
+  --red:#e8473c; --red-text:#bd2b20;
+  --ink:#00212d; --soft:#46575e; --on-ink:#f4f4ef;
+  --slab:#00212d; --on-slab:#fff;
+  --on-plate:#fff;   /* words printed on a plate are cut out of it, so they take the paper's side */
+  --over:multiply; --dye:multiply;
+  --sans:"Bricolage Grotesque",system-ui,sans-serif;
+  --mono:"JetBrains Mono",ui-monospace,Menlo,Consolas,monospace;
+  --glide:cubic-bezier(.2,.75,.2,1);
+  --strike:cubic-bezier(.6,0,.9,.35);
+  --approach:cubic-bezier(.12,.62,.3,1);
+  --edge:clamp(16px,2.8vw,48px);
+  --H:clamp(600px,100svh,1400px);
+  --band:72px; --top:84px; --go:76px;
+  --h1:clamp(2.5rem,min(5vw,8svh),5rem);
+  --col:calc(45vw - var(--edge)*2);
+  --title-b:calc(var(--top) + var(--h1)*1.9 + var(--go) + 118px);
+}
+@media (prefers-color-scheme:dark){:root{
+  color-scheme:dark;
+  --paper:#04141b; --sheet:#0a222c; --tint:#142d38; --rule:#29444f;
+  --blue:#2f9bf0; --blue-text:#55aff6;
+  --red:#ff6a55; --red-text:#ff8271;
+  --ink:#fff; --soft:#a6bac3; --on-ink:#04141b; --on-plate:#04141b;
+  --slab:#142d38; --on-slab:#fff;
+  --over:plus-lighter; --dye:color;
+}}
+@media (max-height:760px) and (min-width:900px){:root{--go:64px;--top:76px}.sheet.tall:not(.many){--maxh:calc(var(--H)*.6 - var(--band))!important}}
+
+*,*::before,*::after{box-sizing:border-box}
+html{scroll-behavior:smooth;-webkit-text-size-adjust:100%}
+body{margin:0;background:var(--paper);color:var(--ink);font:1.0625rem/1.5 var(--sans);-webkit-font-smoothing:antialiased;overflow-x:clip}
+h1,h2,h3,p,ul,dl,dd,figure{margin:0;padding:0}
+ul{list-style:none}
+h1,h2{font-weight:800;letter-spacing:-.045em;line-height:.95;text-wrap:balance}
+h2{font-size:clamp(2.1rem,4.4vw,4rem)}
+h3{font-size:1.25rem;font-weight:700;letter-spacing:-.02em;line-height:1.2}
+p{text-wrap:pretty}
+button,select,input{font:inherit;color:inherit;letter-spacing:inherit;border-radius:0}
+button{border:0;padding:0;background:none;cursor:pointer;-webkit-tap-highlight-color:transparent;touch-action:manipulation}
+a{color:inherit}
+svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:2.4;stroke-linecap:square;stroke-linejoin:miter;flex:none}
+[hidden]{display:none!important}
+::selection{background:var(--blue);color:var(--on-plate)}
+:focus-visible{outline:3px solid var(--ink);outline-offset:3px}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+.skip{position:absolute;left:12px;top:-80px;z-index:90;padding:14px 18px;background:var(--slab);color:var(--on-slab)}
+.skip:focus{top:12px}
+.mark{display:contents}
+.have{color:var(--blue-text)}.get{color:var(--red-text)}
+.link,.links a{display:inline-flex;align-items:center;min-height:44px;font-size:1.0625rem;font-weight:700;letter-spacing:-.015em;text-decoration:underline;text-decoration-thickness:3px;text-underline-offset:6px;text-decoration-color:var(--rule);transition:text-decoration-color .15s}
+.link:hover,.links a:hover{text-decoration-color:currentColor}
+.icon-btn{display:inline-grid;place-items:center;width:44px;height:44px;flex:none}

@@ -1,0 +1,38 @@
+<body data-view="start" data-home="{home}" data-samples="{samples}"{roll}>
+<a class="skip" href="#go">Skip to the converter</a>
+<input id="picker" type="file" multiple hidden tabindex="-1" aria-hidden="true">
+
+{mast}
+<main id="main">
+  <section id="start" class="sheet" aria-labelledby="title">
+    <div class="head">
+      <h1 id="title" class="title">{heading}</h1>
+      <p class="facts" id="facts">{facts}</p>
+      <div class="go" id="go"><button type="button" class="main" id="main-btn">{choose}</button></div>
+      <p class="links" id="links"><button type="button" class="link" data-act="samples">{try}</button><button type="button" class="link" data-act="folder">Choose a folder</button></p>
+    </div>
+    <p class="status" id="status" role="status"></p>
+    <div class="list" id="list" hidden></div>
+    <div class="notes" id="intro">
+      {intro}
+      <noscript><p><b>Your device does the converting, so this page needs JavaScript.</b></p></noscript>
+    </div>
+    <div class="notes" id="notes"></div>
+    <div class="art">
+      <button type="button" class="plates" id="hero-plates" tabindex="-1" aria-hidden="true">{plates}</button>
+      <div class="stage" id="stage"></div>
+      {pause}
+    </div>
+  </section>
+
+{sections}
+</main>
+
+{foot}
+<div class="flood" id="flood" aria-hidden="true">
+  <div class="flood-ink"></div>
+  <div class="flood-text"><b id="flood-n">Drop</b><p id="flood-what"></p><p id="flood-how"></p></div>
+  <i class="cross cross-x"></i><i class="cross cross-y"></i>
+  <svg class="cross-mark"><use href="#i-reg"/></svg>
+</div>
+</body>

@@ -1,0 +1,54 @@
+{
+  "heic-to-jpg": {
+    "before": 282084,
+    "after": 0
+  },
+  "webp-to-png": {
+    "before": 44560,
+    "after": 0
+  },
+  "webp-to-jpg": {
+    "before": 44560,
+    "after": 0
+  },
+  "jpg-to-pdf": {
+    "before": 116099,
+    "after": 0
+  },
+  "png-to-jpg": {
+    "before": 49776,
+    "after": 0
+  },
+  "m4a-to-mp3": {
+    "before": 143064,
+    "after": 0
+  },
+  "png-to-pdf": {
+    "before": 49776,
+    "after": 0
+  },
+  "wav-to-mp3": {
+    "before": 396944,
+    "after": 0
+  },
+  "svg-to-png": {
+    "before": 788,
+    "after": 0
+  },
+  "avif-to-jpg": {
+    "before": 53044,
+    "after": 0
+  },
+  "mp3-to-wav": {
+    "before": 145102,
+    "after": 0
+  },
+  "mp4-to-mp3": {
+    "before": 187717,
+    "after": 0
+  },
+  "markdown-to-pdf": {
+    "before": 252,
+    "after": 0
+  }
+}
